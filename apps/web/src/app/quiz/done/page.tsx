@@ -1,10 +1,10 @@
 import { redirect } from 'next/navigation';
 import s from '@/components/quiz/quiz.module.css';
 import Link from 'next/link';
-import { getSessionUser } from '@/lib/session';
+import { getSessionUserOrFail } from '@/lib/session';
 
 export default async function QuizDonePage() {
-  const user = await getSessionUser();
+  const user = await getSessionUserOrFail();
   if (!user) redirect('/quiz/review');
   return (
     <div className={s.done}>

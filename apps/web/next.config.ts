@@ -67,6 +67,9 @@ const config: NextConfig = {
     ];
   },
   poweredByHeader: false,
+  // next/image не используем (копии фото готовит API), а его адрес /_next/image включён по умолчанию и целиком читает
+  // в память любой файл сайта, в том числе видео. С unoptimized он отвечает 404
+  images: { unoptimized: true },
   // CSS страницы — только из её модулей. По умолчанию Next.js склеивает CSS разных разделов, и главная грузила стили
   // кабинета поставщика и админки (docs/PERF.md, «Этап 3»)
   experimental: { cssChunking: 'strict' },

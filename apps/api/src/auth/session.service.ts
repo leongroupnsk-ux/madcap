@@ -31,9 +31,15 @@ export class SessionService {
     });
   }
 
+  /** cookie-parser разбирает значения вида j:{…} в объекты — это не наш токен */
+  private token(req: Request): string | null {
+    const token: unknown = req.cookies?.[config.session.cookieName];
+    return typeof token === 'string' && token ? token : null;
+  }
+
   /** Пользователь по cookie; продлевает lastSeenAt не чаще раза в 10 минут. */
   async resolve(req: Request) {
-    const token: string | undefined = req.cookies?.[config.session.cookieName];
+    const token = this.token(req);
     if (!token) return null;
     const session = await this.prisma.session.findUnique({
       where: { tokenHash: sha256(token) },
@@ -51,7 +57,7 @@ export class SessionService {
   }
 
   async destroy(req: Request, res: Response): Promise<void> {
-    const token: string | undefined = req.cookies?.[config.session.cookieName];
+    const token = this.token(req);
     if (token) await this.prisma.session.deleteMany({ where: { tokenHash: sha256(token) } });
     res.clearCookie(config.session.cookieName, { path: '/' });
   }

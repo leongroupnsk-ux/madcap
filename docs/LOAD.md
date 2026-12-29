@@ -118,7 +118,7 @@
 - Затем:
 
 ```bash
-DATABASE_URL=postgresql://aesculap:aesculap@localhost:5432/aesculap_load \
+DATABASE_URL=postgresql://aesculap:aesculap@localhost:55442/aesculap_load \
   pnpm --filter @aesculap/api exec tsx scripts/load-users.ts 60 > load-users.json
 LOAD_USERS=load-users.json LOAD_ORIGIN=<WEB_ORIGIN API> node ops/load-site.mjs http://localhost:4010
 DATABASE_URL=…/aesculap_load pnpm --filter @aesculap/api exec tsx scripts/load-users.ts --clean && rm load-users.json
@@ -189,8 +189,8 @@ $C exec -T -e LOAD_USERS_ALLOW=1 api npx tsx scripts/load-users.ts --clean && rm
 ### Как повторить
 
 ```bash
-psql -d postgres -c "CREATE DATABASE aesculap_load OWNER aesculap"
-export DATABASE_URL=postgresql://aesculap:aesculap@localhost:5432/aesculap_load
+docker compose -f docker-compose.dev.yml exec postgres createdb -U aesculap aesculap_load   # база из `pnpm local:db`
+export DATABASE_URL=postgresql://aesculap:aesculap@localhost:55442/aesculap_load
 pnpm --filter @aesculap/api exec prisma migrate deploy && pnpm --filter @aesculap/api prisma:seed
 pnpm --filter @aesculap/api load:seed
 # API на 4200 с этой базой (NODE_ENV=production требует ALLOW_TEST_PROVIDERS=1 без боевых ключей), затем:

@@ -1,7 +1,7 @@
 import { NotificationsService } from '../notifications/notifications.service';
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { MIN_PHOTOS, toKopecks } from '@aesculap/shared';
-import { Prisma, type Gender, type ImportJob, type Supplier, type User } from '@prisma/client';
+import { Prisma, type Gender, type ImportJob, type ImportStatus, type Supplier, type User } from '@prisma/client';
 import { readFile } from 'node:fs/promises';
 import { AuditService } from '../common/audit.service';
 import { JobsService } from '../common/jobs.service';
@@ -16,9 +16,16 @@ import { MediaService } from '../products/media.service';
 import { RestockService } from '../favorites/restock.service';
 import { pickText, type RevisionData } from '../products/products.service';
 import { fetchRemote, RemoteFetchError } from '../products/remote-fetch';
-import { ParseError, parseCsv, parseXlsx, parseYml, type RawRow } from './parse';
+import { MAX_ROWS, ParseError, type RawRow } from './parse';
+import { parseInWorker } from './parse-worker';
 
-const MAX_ROWS = 10_000;
+/** Ссылок на фото у одной модели: в карточку попадают первые, остальные только удлиняли бы проверку */
+const MAX_PHOTO_LINKS = 20;
+/** 10 000 предложений с описаниями — до 15 МБ */
+const MAX_FEED_MB = 20;
+const FEED_RUNNING: ImportStatus[] = ['queued', 'checking', 'applying'];
+/** Синк самого большого фида занимает минуты; дольше двух часов — значит, его прервали */
+const FEED_STUCK_MS = 2 * 3_600_000;
 const MAX_ERRORS = 200;
 /** Проверка, каким фидам пора синхронизироваться, — раз в 10 минут; частота фида — 1, 6 или 24 ч (не чаще раза в час) */
 const FEED_TICK_MS = 10 * 60_000;
@@ -97,7 +104,12 @@ export class ImportService implements OnModuleInit {
   async syncFeed(supplierId: string, now = new Date()) {
     const supplier = await this.prisma.supplier.findUniqueOrThrow({ where: { id: supplierId } });
     if (!supplier.ymlFeedUrl) throw new BadRequestException({ message: 'Ссылка на фид не указана' });
-    const running = await this.prisma.importJob.findFirst({ where: { supplierId, source: 'yml', status: { in: ['queued', 'checking', 'applying'] } } });
+    // Перезапуск сервера посреди синка оставлял импорт «идущим» навсегда, и фид больше не обновлялся
+    await this.prisma.importJob.updateMany({
+      where: { supplierId, source: 'yml', status: { in: FEED_RUNNING }, createdAt: { lt: new Date(now.getTime() - FEED_STUCK_MS) } },
+      data: { status: 'failed', failReason: 'Синхронизация прервана. Запущена заново.' },
+    });
+    const running = await this.prisma.importJob.findFirst({ where: { supplierId, source: 'yml', status: { in: FEED_RUNNING } }, omit: { payload: true } });
     if (running) return this.view(running);
     await this.prisma.supplierFeedSchedule.upsert({ where: { supplierId }, create: { supplierId, lastRunAt: now }, update: { lastRunAt: now } });
     const job = await this.prisma.importJob.create({ data: { supplierId, source: 'yml', feedUrl: supplier.ymlFeedUrl, fileName: 'YML-фид', autoApply: true } });
@@ -139,7 +151,7 @@ export class ImportService implements OnModuleInit {
     const [supplier, sch, last] = await Promise.all([
       this.prisma.supplier.findUniqueOrThrow({ where: { id: supplierId }, select: { ymlFeedUrl: true } }),
       this.prisma.supplierFeedSchedule.findUnique({ where: { supplierId } }),
-      this.prisma.importJob.findFirst({ where: { supplierId, source: 'yml' }, orderBy: { createdAt: 'desc' } }),
+      this.prisma.importJob.findFirst({ where: { supplierId, source: 'yml' }, orderBy: { createdAt: 'desc' }, omit: { payload: true } }),
     ]);
     const everyHours = sch?.everyHours ?? 6;
     const paused = Boolean(sch?.pausedAt);
@@ -202,7 +214,9 @@ export class ImportService implements OnModuleInit {
 
   async check(jobId: string) {
     const job = await this.prisma.importJob.findUniqueOrThrow({ where: { id: jobId } });
-    await this.prisma.importJob.update({ where: { id: jobId }, data: { status: 'checking' } });
+    // Импорт уже закрыт как прерванный (syncFeed), пока задача ждала очереди: вместо него идёт новый
+    const taken = await this.prisma.importJob.updateMany({ where: { id: jobId, status: { in: ['queued', 'checking'] } }, data: { status: 'checking' } });
+    if (!taken.count) return;
     try {
       const rows = await this.readRows(job);
       if (rows.length > MAX_ROWS) throw new ParseError(`В файле ${rows.length} строк — больше ${MAX_ROWS}. Разбейте на части.`);
@@ -234,13 +248,13 @@ export class ImportService implements OnModuleInit {
 
   private async readRows(job: ImportJob): Promise<RawRow[]> {
     if (job.source === 'yml') {
-      const { data } = await fetchRemote(job.feedUrl!, 50 * 1048576, /xml|text\/plain|octet-stream/, 60_000).catch((e: Error) => {
+      const { data } = await fetchRemote(job.feedUrl!, MAX_FEED_MB * 1048576, /xml|text\/plain|octet-stream/, 60_000).catch((e: Error) => {
         throw new RemoteFetchError(`не удалось скачать фид: ${e.message}`);
       });
-      return parseYml(data.toString('utf8'));
+      return parseInWorker('yml', data);
     }
     const buffer = await readFile(this.storage.localPath(job.fileKey!));
-    return job.fileKey!.endsWith('.csv') ? parseCsv(buffer) : parseXlsx(buffer);
+    return parseInWorker(job.fileKey!.endsWith('.csv') ? 'csv' : 'xlsx', buffer);
   }
 
   private async validate(supplierId: string, rows: RawRow[]) {
@@ -290,7 +304,7 @@ export class ImportService implements OnModuleInit {
       const skuKey = lower(r.sku);
       if (skuKey && seenSku.has(skuKey)) err('sku', `SKU ${r.sku} повторяется в файле`);
       seenSku.add(skuKey);
-      const photos = (r.photos ?? '').split(/[|\s]+/).filter(Boolean);
+      const photos = [...new Set((r.photos ?? '').split(/[|\s]+/).filter(Boolean))].slice(0, MAX_PHOTO_LINKS);
       if (photos.some((u) => !/^https?:\/\//i.test(u))) err('photos', 'ссылки на фото должны начинаться с http(s)://');
 
       if (rowErrors.length) {
@@ -307,7 +321,7 @@ export class ImportService implements OnModuleInit {
         };
         groups.set(key, g);
       }
-      for (const u of photos) if (!g.photos.includes(u)) g.photos.push(u);
+      for (const u of photos) if (g.photos.length < MAX_PHOTO_LINKS && !g.photos.includes(u)) g.photos.push(u);
       g.variants.push({
         sku: r.sku!.trim(), size: r.size!.trim(), heightRange: r.height_range?.trim() || null, colorId: colorId!,
         price, oldPrice, stock, weightG: dims[0], lengthMm: dims[1], widthMm: dims[2], heightMm: dims[3],
@@ -320,8 +334,8 @@ export class ImportService implements OnModuleInit {
 
   async apply(jobId: string) {
     const job = await this.prisma.importJob.findUniqueOrThrow({ where: { id: jobId } });
-    if (job.status !== 'checked') return;
-    await this.prisma.importJob.update({ where: { id: jobId }, data: { status: 'applying' } });
+    const taken = await this.prisma.importJob.updateMany({ where: { id: jobId, status: 'checked' }, data: { status: 'applying' } });
+    if (!taken.count) return;
     const groups = (job.payload ?? []) as unknown as ProductGroup[];
     const source = job.source === 'yml' ? 'yml' : 'file';
     try {
@@ -430,12 +444,13 @@ export class ImportService implements OnModuleInit {
   // ─── чтение ──────────────────────────────────────────────────────────
 
   async list(supplierId: string) {
-    const jobs = await this.prisma.importJob.findMany({ where: { supplierId }, orderBy: { createdAt: 'desc' }, take: 30 });
+    // payload — разобранные товары, до десятка мегабайт на импорт: нужен только при применении, а экран опрашивает список раз в 2 секунды
+    const jobs = await this.prisma.importJob.findMany({ where: { supplierId }, orderBy: { createdAt: 'desc' }, take: 30, omit: { payload: true } });
     return jobs.map((j) => this.view(j));
   }
 
   private async getJob(supplierId: string, id: string) {
-    const job = await this.prisma.importJob.findFirst({ where: { id, supplierId } });
+    const job = await this.prisma.importJob.findFirst({ where: { id, supplierId }, omit: { payload: true } });
     if (!job) throw new NotFoundException();
     return job;
   }
@@ -451,7 +466,7 @@ export class ImportService implements OnModuleInit {
     return '﻿' + ['Строка;Поле;Ошибка', ...errors.map((e) => [e.row || '', e.field, e.message].map(esc).join(';'))].join('\r\n');
   }
 
-  view(j: ImportJob, withErrors = false) {
+  view(j: Omit<ImportJob, 'payload'>, withErrors = false) {
     return {
       id: j.id,
       source: j.source,

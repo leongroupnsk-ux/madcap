@@ -75,23 +75,40 @@ export function expandSynonyms(q: string, limit = 8): string[] {
   return [...out];
 }
 
-/** Расстояние Дамерау — Левенштейна (вставка, удаление, замена, перестановка соседних); с отсечкой по max. */
+// Строки таблицы расстояний — общие на все вызовы: функция синхронная, а вызывается десятки тысяч раз за запрос
+let rows = [new Uint16Array(128), new Uint16Array(128), new Uint16Array(128)];
+
+/**
+ * Расстояние Дамерау — Левенштейна (вставка, удаление, замена, перестановка соседних). Точное значение — до max,
+ * дальше — max + 1. Считается только полоса шириной max вокруг диагонали: за ней расстояние заведомо больше.
+ */
 export function editDistance(a: string, b: string, max = 3): number {
-  if (Math.abs(a.length - b.length) > max) return max + 1;
-  const d: number[][] = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
-  for (let j = 0; j <= b.length; j++) d[0][j] = j;
-  for (let i = 1; i <= a.length; i++) {
-    let rowMin = Infinity;
-    for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      let v = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, d[i - 2][j - 2] + 1);
-      d[i][j] = v;
-      rowMin = Math.min(rowMin, v);
+  const n = a.length;
+  const m = b.length;
+  if (Math.abs(n - m) > max) return max + 1;
+  if (m + 2 > rows[0].length) rows = rows.map(() => new Uint16Array(m + 64));
+  let [prev2, prev, cur] = rows;
+  const far = max + 1;
+  for (let j = 0; j <= m; j++) prev[j] = Math.min(j, far);
+  for (let i = 1; i <= n; i++) {
+    const from = Math.max(1, i - max);
+    const to = Math.min(m, i + max);
+    const ca = a.charCodeAt(i - 1);
+    cur[from - 1] = from === 1 ? Math.min(i, far) : far;
+    let rowMin = cur[from - 1];
+    for (let j = from; j <= to; j++) {
+      const cb = b.charCodeAt(j - 1);
+      let v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca === cb ? 0 : 1));
+      if (i > 1 && j > 1 && ca === b.charCodeAt(j - 2) && a.charCodeAt(i - 2) === cb) v = Math.min(v, prev2[j - 2] + 1);
+      if (v > far) v = far;
+      cur[j] = v;
+      if (v < rowMin) rowMin = v;
     }
-    if (rowMin > max) return max + 1;
+    if (to < m) cur[to + 1] = far;
+    if (rowMin > max) return far;
+    [prev2, prev, cur] = [prev, cur, prev2];
   }
-  return d[a.length][b.length];
+  return prev[m];
 }
 
 /**

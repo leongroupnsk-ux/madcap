@@ -12,18 +12,20 @@
 
 ## Запуск в dev
 
-Нужны Node 22+, pnpm 10, PostgreSQL и Redis на хосте (Docker не используется — на машине мало места).
+Нужны Node 22+, pnpm 10 и Docker (или OrbStack).
 
 ```bash
-pnpm install
-cp .env.example .env
-psql -d postgres -c "CREATE ROLE aesculap LOGIN PASSWORD 'aesculap' CREATEDB" -c "CREATE DATABASE aesculap OWNER aesculap"
-pnpm --filter @aesculap/shared build
-pnpm db:migrate
-pnpm db:seed
-pnpm db:demo   # демо-витрина: 2 поставщика (Москва и СПб), 25 товаров с фото из макета, статьи, подборка
-pnpm dev
+pnpm local        # всё сразу: зависимости, база, миграции, демо-данные, сайт и API
+pnpm local:test   # тестовая база и все тесты
+pnpm local:db     # только база, без запуска сайта
+pnpm local:stop   # остановить базу и Redis, данные остаются
 ```
+
+`pnpm local` можно запускать сколько угодно раз: существующие данные он не трогает. При первом запуске создаёт `.env` и демо-витрину: 2 поставщика (Москва и СПб), 25 товаров с фото из макета, статьи, подборка.
+
+PostgreSQL и Redis работают в своих контейнерах (`docker-compose.dev.yml`) на портах 55442 и 56389, поэтому не мешают другим проектам на той же машине и не зависят от них. Полностью стереть данные: `docker compose -f docker-compose.dev.yml down -v`.
+
+Если нужны свои PostgreSQL и Redis, пропишите их в `.env` (`DATABASE_URL`, `REDIS_URL`) сделайте на него ссылки из приложений (`ln -s ../../.env apps/api/.env`, `ln -s ../../.env apps/web/.env`; `pnpm local` создаёт их сама) и запускайте по шагам: `pnpm install`, `pnpm --filter @aesculap/shared build`, `pnpm db:migrate`, `pnpm db:seed`, `pnpm db:demo`, `pnpm dev`.
 
 Сайт — http://localhost:4000, кабинет поставщика — /supplier, админка — /admin, проверка API — http://localhost:4100/api/healthz.
 
@@ -91,12 +93,12 @@ pnpm --filter @aesculap/api admin:create admin@example.ru
 ## Тесты
 
 ```bash
-psql -d postgres -c "CREATE DATABASE aesculap_test OWNER aesculap"
-DATABASE_URL=postgresql://aesculap:aesculap@localhost:5432/aesculap_test pnpm --filter @aesculap/api exec prisma migrate deploy
-pnpm test
+pnpm local:test    # поднимет базу, применит миграции и запустит все тесты
+pnpm test          # только тесты, если база уже поднята и миграции применены
+pnpm audit:prod    # известные уязвимости в библиотеках боевого кода (то же проверяет CI)
 ```
 
-e2e-тесты API работают с базой `aesculap_test` и Redis db 6.
+e2e-тесты API стирают данные, поэтому работают только с базой, имя которой заканчивается на `_test`: по умолчанию `aesculap_test` на порту 55442 и Redis db 6. Другой адрес — `TEST_DATABASE_URL` и `TEST_REDIS_URL`.
 
 Браузерные e2e (Playwright, пакет `apps/e2e`) гоняются против запущенного dev-стенда (`pnpm dev`, база с `pnpm db:demo`):
 

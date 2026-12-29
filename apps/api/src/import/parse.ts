@@ -1,6 +1,8 @@
 import { parse as parseCsvSync } from 'csv-parse/sync';
 import ExcelJS from 'exceljs';
 import { XMLParser } from 'fast-xml-parser';
+import JSZip from 'jszip';
+import type { Readable } from 'node:stream';
 
 /** Каноническая строка импорта: одна строка = один вариант (SKU) товара. */
 export type RawRow = Partial<Record<ColumnKey, string>> & { __row: number };
@@ -46,22 +48,63 @@ for (const [alias, key] of [
 
 export class ParseError extends Error {}
 
-function mapRows(table: string[][]): RawRow[] {
-  const headerIdx = table.findIndex((r) => r.some((c) => HEADER_MAP.has(norm(c))));
+/** Строк товаров в одном файле или фиде */
+export const MAX_ROWS = 10_000;
+/** Запас на заголовок, пояснения над ним и пустые строки */
+const SPARE_ROWS = 1_000;
+const MAX_COLUMNS = 200;
+/** XLSX — архив: 20 МБ файла могут развернуться в гигабайты */
+const MAX_UNZIPPED = 100 * 1048576;
+const MAX_DESCRIPTION = 20_000;
+
+type Line = { n: number; cells: string[] };
+
+function mapRows(table: Line[]): RawRow[] {
+  const headerIdx = table.findIndex((r) => r.cells.slice(0, MAX_COLUMNS).some((c) => HEADER_MAP.has(norm(c))));
   if (headerIdx < 0) throw new ParseError('Не нашли строку заголовков. Скачайте шаблон и заполните его.');
-  const header = table[headerIdx].map((c) => HEADER_MAP.get(norm(c)) ?? null);
+  const header = table[headerIdx].cells.slice(0, MAX_COLUMNS).map((c) => HEADER_MAP.get(norm(c)) ?? null);
   const missing = COLUMNS.filter((c) => c.required && !header.includes(c.key)).map((c) => c.label);
   if (missing.length) throw new ParseError(`В файле нет обязательных колонок: ${missing.join(', ')}`);
   const rows: RawRow[] = [];
-  table.slice(headerIdx + 1).forEach((cells, i) => {
-    if (cells.every((c) => !c?.trim())) return;
-    const row: RawRow = { __row: headerIdx + i + 2 };
+  for (const { n, cells } of table.slice(headerIdx + 1)) {
+    if (cells.every((c) => !c?.trim())) continue;
+    const row: RawRow = { __row: n };
     header.forEach((key, col) => {
       if (key) row[key] = (cells[col] ?? '').trim();
     });
     rows.push(row);
-  });
+  }
   return rows;
+}
+
+const tooManyRows = () => new ParseError(`В файле больше ${MAX_ROWS} строк. Разбейте на части и удалите пустые строки в конце.`);
+
+/**
+ * Помещается ли содержимое архива в max байт: распаковываем со счётчиком и останавливаемся на пределе. Размерам
+ * в оглавлении не верим — их пишет тот, кто собрал файл. Библиотека та же, что внутри exceljs: список файлов совпадает.
+ * null — это не архив.
+ */
+export async function fitsUnzipped(file: Buffer, max: number): Promise<boolean | null> {
+  const zip = await JSZip.loadAsync(file).catch(() => null);
+  if (!zip) return null;
+  let left = max;
+  for (const entry of Object.values(zip.files)) {
+    if (entry.dir) continue;
+    const fits = await new Promise<boolean>((resolve) => {
+      const stream = entry.nodeStream() as Readable;
+      stream.on('data', (chunk: Buffer) => {
+        left -= chunk.length;
+        if (left >= 0) return;
+        stream.pause();
+        resolve(false);
+      });
+      stream.on('end', () => resolve(true));
+      // Повреждённый файл внутри архива: причину назовёт сам разбор
+      stream.on('error', () => resolve(true));
+    });
+    if (!fits) return false;
+  }
+  return true;
 }
 
 const cellText = (v: ExcelJS.CellValue): string => {
@@ -76,20 +119,29 @@ const cellText = (v: ExcelJS.CellValue): string => {
 };
 
 export async function parseXlsx(buffer: Buffer): Promise<RawRow[]> {
+  const fits = await fitsUnzipped(buffer, MAX_UNZIPPED);
+  if (fits === false) throw new ParseError('Файл слишком большой после распаковки. Удалите лишние листы, картинки и пустые оформленные строки.');
   const wb = new ExcelJS.Workbook();
   try {
-    await wb.xlsx.load(buffer as unknown as ArrayBuffer);
+    if (fits === null) throw new Error('не архив');
+    // Выпадающий список на всю колонку exceljs разворачивает в миллион объектов, а импорту он не нужен. Объединения
+    // ячеек нужны: строки под ними берут значение первой
+    await wb.xlsx.load(buffer as unknown as ArrayBuffer, { ignoreNodes: ['dataValidations', 'conditionalFormatting'] });
   } catch {
     throw new ParseError('Не удалось прочитать XLSX. Сохраните файл в Excel как «Книга Excel (.xlsx)».');
   }
   const ws = wb.worksheets.find((w) => w.name === 'Товары') ?? wb.worksheets[0];
   if (!ws) throw new ParseError('В файле нет листов');
-  const table: string[][] = [];
-  ws.eachRow({ includeEmpty: true }, (row) => {
+  const table: Line[] = [];
+  // columnCount каждый раз обходит весь лист — считаем один раз. Пустые оформленные строки (их бывает миллион) пропускаем
+  const columns = Math.min(ws.columnCount, MAX_COLUMNS);
+  ws.eachRow({ includeEmpty: false }, (row, n) => {
+    if (table.length > MAX_ROWS + SPARE_ROWS) return;
     const cells: string[] = [];
-    for (let c = 1; c <= ws.columnCount; c++) cells.push(cellText(row.getCell(c).value));
-    table.push(cells);
+    for (let c = 1; c <= columns; c++) cells.push(cellText(row.getCell(c).value));
+    table.push({ n, cells });
   });
+  if (table.length > MAX_ROWS + SPARE_ROWS) throw tooManyRows();
   return mapRows(table);
 }
 
@@ -98,8 +150,9 @@ export function parseCsv(buffer: Buffer): RawRow[] {
   const firstLine = text.split(/\r?\n/, 1)[0] ?? '';
   const delimiter = (firstLine.match(/;/g)?.length ?? 0) >= (firstLine.match(/,/g)?.length ?? 0) ? ';' : ',';
   try {
-    const table = parseCsvSync(text, { delimiter, relax_column_count: true, skip_empty_lines: false }) as string[][];
-    return mapRows(table);
+    const table = parseCsvSync(text, { delimiter, relax_column_count: true, skip_empty_lines: false, to: MAX_ROWS + SPARE_ROWS + 1 }) as string[][];
+    if (table.length > MAX_ROWS + SPARE_ROWS) throw tooManyRows();
+    return mapRows(table.map((cells, i) => ({ n: i + 1, cells })));
   } catch (e) {
     if (e instanceof ParseError) throw e;
     throw new ParseError('Не удалось прочитать CSV: проверьте кодировку (UTF-8) и разделитель (; или ,)');
@@ -121,7 +174,9 @@ export function parseYml(xml: string): RawRow[] {
   for (const c of shop.categories?.category ?? []) catNames.set(String(c['@_id']), String(c['#text'] ?? '').trim());
   const text = (v: unknown) => (v == null ? '' : typeof v === 'object' ? String((v as any)['#text'] ?? '') : String(v)).trim();
 
-  return (shop.offers?.offer ?? []).map((o: any, i: number): RawRow => {
+  const offers: any[] = shop.offers?.offer ?? [];
+  if (offers.length > MAX_ROWS) throw new ParseError(`В фиде больше ${MAX_ROWS} предложений`);
+  return offers.map((o: any, i: number): RawRow => {
     const params = new Map<string, string>();
     for (const p of o.param ?? []) params.set(norm(String(p['@_name'] ?? '')), text(p));
     const dims = text(o.dimensions).split('/').map((n) => Math.round(Number(n.replace(',', '.')) * 10));
@@ -138,7 +193,7 @@ export function parseYml(xml: string): RawRow[] {
       fabric: params.get(norm('Состав')) ?? params.get(norm('Материал')) ?? '',
       treatment: params.get(norm('Обработка')) ?? '',
       washing: params.get(norm('Стирка')) ?? params.get(norm('Уход')) ?? '',
-      description: text(o.description).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+      description: text(o.description).replace(/<[^<>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_DESCRIPTION),
       specialties: params.get(norm('Специальность')) ?? params.get(norm('Специальности')) ?? '',
       sku: text(o['@_id']),
       size: params.get(norm('Размер')) ?? '',
@@ -154,6 +209,14 @@ export function parseYml(xml: string): RawRow[] {
       photos: (o.picture ?? []).map(text).filter(Boolean).join('|'),
     };
   });
+}
+
+export type FileKind = 'xlsx' | 'csv' | 'yml';
+
+/** Вызывается в отдельном потоке — parse-worker.ts */
+export async function parseFile(kind: FileKind, data: Buffer): Promise<RawRow[]> {
+  if (kind === 'yml') return parseYml(data.toString('utf8'));
+  return kind === 'csv' ? parseCsv(data) : parseXlsx(data);
 }
 
 /** Шаблон XLSX: лист «Товары» с примером и лист «Инструкция». */

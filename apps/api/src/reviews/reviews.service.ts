@@ -2,9 +2,9 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { REVIEW_MAX_PHOTOS, type ReviewCreateInput, type ReviewSaveInput } from '@aesculap/shared';
 import type { Prisma, Review, User } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
-import sharp from 'sharp';
 import { AuditService } from '../common/audit.service';
 import { MailTemplatesService } from '../common/mail-templates.service';
+import { photoToWebp } from '../common/images';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
 import { StorageService } from '../common/storage.service';
@@ -65,15 +65,10 @@ export class ReviewsService {
 
   // ─── фото ────────────────────────────────────────────────────────────
 
-  /** Фото к отзыву: как обложки контента — поворот по EXIF, WebP до 1600 px; метаданные (EXIF, геометки) sharp не переносит */
+  /** Фото к отзыву — как обложки контента (common/images.ts) */
   async uploadPhoto(user: User, file: { buffer: Buffer; mimetype: string }) {
     if (!/^image\/(jpeg|png|webp|heic|heif|avif)$/.test(file.mimetype)) throw new BadRequestException({ message: 'Нужно изображение JPG, PNG или WebP' });
-    let data: Buffer;
-    try {
-      data = await sharp(file.buffer, { failOn: 'error' }).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).webp({ quality: 82 }).toBuffer();
-    } catch {
-      throw new BadRequestException({ message: 'Файл не похож на изображение' });
-    }
+    const data = await photoToWebp(file.buffer, 'Файл не похож на изображение');
     const key = `public/reviews/${randomUUID()}.webp`;
     await this.storage.put(key, data);
     await this.thumbs.ensureCover(key, data);

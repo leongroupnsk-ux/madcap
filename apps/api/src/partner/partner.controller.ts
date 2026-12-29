@@ -16,7 +16,7 @@ const rub = z.number().positive('цена должна быть больше 0')
 const uniqueSkus = <T extends { sku: string }>(items: T[], ctx: z.RefinementCtx) => {
   const seen = new Set<string>();
   items.forEach((it, i) => {
-    if (seen.has(it.sku)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['items', i, 'sku'], message: `SKU ${it.sku} повторяется в запросе` });
+    if (seen.has(it.sku)) ctx.addIssue({ code: 'custom', path: ['items', i, 'sku'], message: `SKU ${it.sku} повторяется в запросе` });
     seen.add(it.sku);
   });
 };

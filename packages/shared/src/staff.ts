@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 
 /** Роли сотрудников админки (ТЗ §8). Владелец (или роль не задана) — все права. */
 export const STAFF_ROLES = {

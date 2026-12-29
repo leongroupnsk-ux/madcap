@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { serverApi } from '@/lib/server-api';
-import { getSessionUser } from '@/lib/session';
+import { getSessionUserOrFail } from '@/lib/session';
 import type { Dictionaries } from '@/lib/types';
 import { Profile, type OrderRow, type ProfileData } from './Profile';
 
@@ -10,7 +10,7 @@ export const metadata: Metadata = { title: 'Мой профиль', robots: { in
 type Capsule = { count: number; total: number } | null;
 
 export default async function AccountPage({ searchParams }: { searchParams: Promise<{ welcome?: string }> }) {
-  const user = await getSessionUser();
+  const user = await getSessionUserOrFail();
   if (!user) redirect('/login?next=/account');
   const [{ welcome }, profile, consents, capsule, dict, orders] = await Promise.all([
     searchParams,

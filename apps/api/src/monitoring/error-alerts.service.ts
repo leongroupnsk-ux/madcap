@@ -16,12 +16,21 @@ const HOURLY_MAX = 20;
 export const DIGEST_EVERY_MS = 600_000;
 const K = { seen: 'erra:seen:', pending: 'erra:pending', label: 'erra:label', hour: 'erra:hour:' };
 
+/** Дальше этой длины текст не разбирается: в ошибку попадает и то, что прислал посетитель (заголовок до 16 КБ) */
+const SCRUB_INPUT = 2000;
+/** Обрезка по пробелу: половина адреса или токена на краю не распозналась бы как личные данные */
+function cut(text: string): string {
+  if (text.length <= SCRUB_INPUT) return text;
+  const space = text.lastIndexOf(' ', SCRUB_INPUT);
+  return space > 0 ? text.slice(0, space) : '<длинный текст>';
+}
+
 /**
  * Текст ошибки без персональных данных: сообщения уходят в Telegram (серверы вне РФ), поэтому адреса почты,
  * телефоны, длинные числа, идентификаторы, ссылки и токены заменяются метками. Полный текст — только в логе сервера.
  */
 export function scrub(text: string, max = 300): string {
-  return text
+  return cut(text)
     .replace(/https?:\/\/\S+/gi, '<ссылка>')
     .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '<почта>')
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ':id')

@@ -91,6 +91,9 @@ export async function fetchRemote(url: string, maxBytes: number, accept: RegExp,
       throw new RemoteFetchError(ctrl.signal.aborted ? 'превышено время ожидания' : 'не удалось скачать');
     } finally {
       clearTimeout(timer);
+      // Непрочитанный ответ (не тот тип, перенаправление, ошибка) держит соединение, а их к одному серверу 8:
+      // после восьми таких ссылок не скачивались бы и правильные. Для дочитанного ответа это ничего не меняет.
+      ctrl.abort();
     }
   }
   throw new RemoteFetchError('слишком много перенаправлений');

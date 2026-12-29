@@ -3,13 +3,18 @@
   "private": true,
   "packageManager": "pnpm@10.34.3",
   "scripts": {
-    "dev": "pnpm -r --parallel --filter ./apps/* dev",
+    "local": "bash ops/local.sh dev",
+    "local:db": "bash ops/local.sh db",
+    "local:test": "bash ops/local.sh test",
+    "local:stop": "bash ops/local.sh stop",
+    "dev": "pnpm -r --parallel --filter \"./apps/*\" dev",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "db:migrate": "pnpm --filter @aesculap/api prisma:migrate",
     "db:seed": "pnpm --filter @aesculap/api prisma:seed",
     "db:demo": "pnpm --filter @aesculap/api db:demo",
+    "audit:prod": "pnpm audit --prod --audit-level high",
     "e2e": "pnpm --filter @aesculap/e2e e2e"
   }
 }

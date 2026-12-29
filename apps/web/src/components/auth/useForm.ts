@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import type { ZodTypeAny, z } from 'zod';
+import type { ZodType, z } from 'zod';
 import { isApiError } from '@/lib/api';
 import { useCaptcha } from './Captcha';
 
@@ -13,7 +13,7 @@ export type FormContext = { headers?: Record<string, string> };
  * Если сервер попросил капчу (captcha_required), в форме появляется виджет — его надо вывести через `captcha`;
  * после решения запрос повторяется сам с последними введёнными значениями.
  */
-export function useForm<S extends ZodTypeAny>(schema: S, onValid: (data: z.infer<S>, ctx: FormContext) => Promise<void>) {
+export function useForm<S extends ZodType>(schema: S, onValid: (data: z.infer<S>, ctx: FormContext) => Promise<void>) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);

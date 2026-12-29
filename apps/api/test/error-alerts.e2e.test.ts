@@ -1,6 +1,8 @@
 import 'reflect-metadata';
-import { BadRequestException, Controller, Get, ServiceUnavailableException, type INestApplication } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Post, ServiceUnavailableException, UseInterceptors, type INestApplication } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
+import { connect, type AddressInfo } from 'node:net';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module';
@@ -21,6 +23,12 @@ class BoomController {
   @Get('cdek')
   cdek() {
     throw new ServiceUnavailableException({ message: 'СДЭК недоступен' });
+  }
+
+  @Post('upload')
+  @UseInterceptors(FileInterceptor('file'))
+  upload() {
+    throw new TypeError('не удалось сохранить файл');
   }
 
   @Get('bad')
@@ -90,6 +98,32 @@ describe('сообщения об ошибках в Telegram', () => {
     const sent = await waitSent(1);
     expect(sent).toHaveLength(1);
     expect(sent[0].text).toContain('ServiceUnavailableException: СДЭК недоступен');
+  });
+
+  it('неверное тело и оборванный покупателем запрос — не сбой', async () => {
+    const post = (type: string, body: string) => request(app.getHttpServer()).post('/api/auth/login').set('Origin', ORIGIN).set('Content-Type', type).send(body);
+    expect((await post(`application/json; charset=${'A'.repeat(12_000)}`, '{}')).status).toBe(415);
+    expect((await post('application/json', '{"email":')).status).toBe(400);
+    expect((await post('application/json', JSON.stringify({ email: 'x'.repeat(200_000) }))).status).toBe(413);
+
+    await app.listen(0);
+    const { port } = app.getHttpServer().address() as AddressInfo;
+    const cut = [
+      ['/api/client-errors', 'application/json', '{"message":"'],
+      ['/api/test-boom/upload', 'multipart/form-data; boundary=b', '--b\r\nContent-Disposition: form-data; name="file"; filename="a.jpg"\r\nContent-Type: image/jpeg\r\n\r\nначало'],
+    ];
+    for (const [path, type, start] of cut) {
+      const s = connect(port, '127.0.0.1');
+      await new Promise<void>((r) => s.once('connect', () => r()));
+      s.write(`POST ${path} HTTP/1.1\r\nHost: x\r\nOrigin: ${ORIGIN}\r\nContent-Type: ${type}\r\nContent-Length: 5000\r\n\r\n${start}`);
+      await new Promise((r) => setTimeout(r, 50));
+      s.destroy();
+    }
+    await new Promise((r) => setTimeout(r, 200));
+    expect(tg.sent).toHaveLength(0);
+    // Файл принят целиком, а сохранить его не вышло — это сбой, и сообщение приходит
+    expect((await request(app.getHttpServer()).post('/api/test-boom/upload').set('Origin', ORIGIN).attach('file', Buffer.from('x'), 'a.jpg')).status).toBe(500);
+    expect((await waitSent(1))[0].text).toContain('не удалось сохранить файл');
   });
 
   it('не больше 20 отдельных сообщений в час, остальное — в сводке', async () => {

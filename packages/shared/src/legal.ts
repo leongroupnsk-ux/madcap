@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 import type { ConsentType } from './enums.js';
 
 /** Юридические страницы сайта (ТЗ §8 «Витрина», §11) */

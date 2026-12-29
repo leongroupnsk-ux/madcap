@@ -10,6 +10,8 @@ import { Area, Roles } from '../auth/roles.guard';
 import { SessionService } from '../auth/session.service';
 import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
+import { RateLimitService } from '../common/rate-limit.service';
+import { uploadLimits } from '../common/upload';
 import { CapsuleService } from './capsule.service';
 import { PrivacyService } from './privacy.service';
 import { ProfileService } from './profile.service';
@@ -27,6 +29,7 @@ export class MeController {
     private readonly profiles: ProfileService,
     private readonly capsules: CapsuleService,
     private readonly privacy: PrivacyService,
+    private readonly limits: RateLimitService,
   ) {}
 
   @Get('profile')
@@ -53,9 +56,10 @@ export class MeController {
   }
 
   @Post('photos')
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1048576, files: 1 } }))
-  photo(@CurrentUser() user: User, @UploadedFile() file: Express.Multer.File | undefined, @Body('angle') angle?: string) {
+  @UseInterceptors(FileInterceptor('file', uploadLimits(10 * 1048576)))
+  async photo(@CurrentUser() user: User, @UploadedFile() file: Express.Multer.File | undefined, @Body('angle') angle?: string) {
     if (!file) throw new BadRequestException({ message: 'Выберите фото' });
+    await this.limits.hit('profile-photo', user.id, 30, 3600);
     return this.profiles.addPhoto(user, file, angle);
   }
 
@@ -63,7 +67,7 @@ export class MeController {
   @Header('Content-Type', 'image/webp')
   @Header('Cache-Control', 'private, no-store')
   async photoFile(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string) {
-    return new StreamableFile(await this.profiles.photoStream(user, id));
+    return new StreamableFile(await this.profiles.photoFile(user, id));
   }
 
   @Delete('photos/:id')
@@ -104,6 +108,8 @@ export class MeController {
   @Post('delete')
   @HttpCode(200)
   async remove(@CurrentUser() user: User, @Body(new ZodPipe(deleteSchema)) body: { password: string }, @Res({ passthrough: true }) res: Response) {
+    // Проверка пароля — тяжёлый расчёт, а с чужой сессией здесь можно было бы подбирать пароль
+    await this.limits.hit('account-delete', user.id, 5, 900);
     const r = await this.privacy.deleteAccount(user, { password: body.password });
     res.clearCookie('sid', { path: '/' });
     return r;

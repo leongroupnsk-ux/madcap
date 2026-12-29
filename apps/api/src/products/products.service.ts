@@ -115,7 +115,7 @@ export class ProductsService {
       this.prisma.product.count({ where: { supplierId, moderationStatus: 'pending' } }),
       this.prisma.productRevision.count({ where: { status: 'pending', product: { supplierId } } }),
       this.prisma.product.count({ where: { supplierId, moderationStatus: 'published', variants: { none: { stock: { gt: 0 } } } } }),
-      this.prisma.importJob.findFirst({ where: { supplierId }, orderBy: { createdAt: 'desc' } }),
+      this.prisma.importJob.findFirst({ where: { supplierId }, orderBy: { createdAt: 'desc' }, omit: { payload: true } }),
     ]);
     return {
       total,

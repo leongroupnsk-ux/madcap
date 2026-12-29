@@ -129,6 +129,8 @@ test.describe('вёрстка админки 1440', () => {
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await expect(page.locator('main table').first()).toBeVisible();
       await page.waitForLoadState('networkidle');
+      // Кроме демо-владельца в базе разработчика могут быть свои администраторы — на снимке только демо-владелец
+      if (a.name === 'admin-system') await page.locator('main tbody tr').filter({ hasNotText: 'demo.admin@example.ru' }).evaluateAll((rows) => rows.forEach((r) => r.remove()));
       await settle(page);
       const top = a.aboveTable ? (await page.locator('main table').first().boundingBox())!.y : 0;
       await expect(page).toHaveScreenshot(`${a.name}-1440.png`, {

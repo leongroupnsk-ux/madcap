@@ -1,14 +1,14 @@
 import { STAFF_ROLES } from '@aesculap/shared';
 import { redirect } from 'next/navigation';
 import s from '@/components/admin/admin.module.css';
-import { getSessionUser } from '@/lib/session';
+import { getSessionUserOrFail } from '@/lib/session';
 import { AdminSecurity } from './AdminSecurity';
 
 export const metadata = { title: 'Профиль и безопасность' };
 
 /** Профиль сотрудника админки: роль и двухфакторная защита (обязательна для ролей из настроек безопасности). */
 export default async function AdminSecurityPage() {
-  const user = await getSessionUser();
+  const user = await getSessionUserOrFail();
   if (!user) redirect('/login?next=/admin/security');
   return (
     <>

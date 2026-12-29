@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 
 export const PASSWORD_MIN = 8;
 
@@ -13,7 +13,7 @@ export const registerSchema = z
     email: emailSchema,
     password: passwordSchema,
     passwordRepeat: z.string(),
-    acceptTerms: z.literal(true, { errorMap: () => ({ message: 'Нужно согласие с политикой и офертой' }) }),
+    acceptTerms: z.literal(true, { error: 'Нужно согласие с политикой и офертой' }),
   })
   .refine((v) => v.password === v.passwordRepeat, { path: ['passwordRepeat'], message: 'Пароли не совпадают' });
 export type RegisterInput = z.infer<typeof registerSchema>;

@@ -32,7 +32,7 @@ export function SearchBox() {
     const ctrl = new AbortController();
     const t = setTimeout(() => {
       fetch(`/api/catalog/suggest?q=${encodeURIComponent(q.trim())}`, { signal: ctrl.signal })
-        .then((r) => r.json())
+        .then((r) => (r.ok ? r.json() : null))
         .then(setData)
         .catch(() => undefined);
     }, 200);

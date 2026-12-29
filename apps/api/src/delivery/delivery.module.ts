@@ -33,14 +33,17 @@ class DeliveryController {
     return this.addresses.suggest(q, typeof city === 'string' ? city : undefined);
   }
 
+  /** Каждый новый город — запрос в СДЭК: лимит на адрес, чтобы случайными городами не выжгли квоту API */
   @Get('cities')
-  cities(@Query('q') q = '') {
-    return this.delivery.cities(String(q).slice(0, 60));
+  async cities(@Query('q') q: unknown, @Req() req: Request) {
+    await this.limits.hit('delivery-cities', req.ip ?? 'unknown', 120, 60);
+    return this.delivery.cities(typeof q === 'string' ? q.slice(0, 60) : '');
   }
 
   @Get('points')
-  points(@Query('cityCode', ParseIntPipe) cityCode: number) {
-    if (cityCode <= 0) throw new BadRequestException();
+  async points(@Query('cityCode', ParseIntPipe) cityCode: number, @Req() req: Request) {
+    if (cityCode <= 0 || cityCode > 9_999_999) throw new BadRequestException();
+    await this.limits.hit('delivery-points', req.ip ?? 'unknown', 60, 60);
     return this.delivery.points(cityCode);
   }
 }

@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 
 /** Корзина (ТЗ §6.1): строки одинаковы у гостя и у вошедшего. */
 export const cartLineSchema = z.object({

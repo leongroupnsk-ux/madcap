@@ -17,6 +17,12 @@ type Props = {
 
 const FILTER_KEYS = ['gender', 'size', 'color', 'brand', 'specialty', 'height', 'priceFrom', 'priceTo', 'sale', 'fit'];
 
+/** Номера страниц: первая, последняя и по две вокруг текущей — длина ряда не зависит от размера каталога */
+function pagerItems(page: number, pages: number): number[] {
+  const near = [1, page - 2, page - 1, page, page + 1, page + 2, pages];
+  return [...new Set(near)].filter((p) => p >= 1 && p <= pages).sort((a, b) => a - b);
+}
+
 /** Каталог, раздел и поиск — кадры .Catalog / .Catalog-rope макета: надзаголовок, заголовок, чипы с сортировкой, сетка. */
 export function CatalogView({ data, basePath, params, title, crumbs, chips }: Props) {
   const active = FILTER_KEYS.reduce((n, k) => n + (params[k] ? (Array.isArray(params[k]) ? params[k]!.length : 1) : 0), 0);
@@ -75,17 +81,18 @@ export function CatalogView({ data, basePath, params, title, crumbs, chips }: Pr
           <LoadMore initial={data.items} page={data.page} pages={data.pages} />
           {data.pages > 1 && (
             <nav className={c.pager} aria-label="Страницы">
-              {Array.from({ length: data.pages }, (_, i) => i + 1).map((p) =>
-                p === data.page ? (
-                  <span key={p} aria-current="page">
-                    {p}
-                  </span>
-                ) : (
-                  <Link key={p} href={pageHref(p)} rel={p === data.page + 1 ? 'next' : p === data.page - 1 ? 'prev' : undefined}>
-                    {p}
-                  </Link>
-                ),
-              )}
+              {pagerItems(data.page, data.pages).map((p, i, all) => (
+                <Fragment key={p}>
+                  {i > 0 && p - all[i - 1] > 1 && <span aria-hidden>…</span>}
+                  {p === data.page ? (
+                    <span aria-current="page">{p}</span>
+                  ) : (
+                    <Link href={pageHref(p)} rel={p === data.page + 1 ? 'next' : p === data.page - 1 ? 'prev' : undefined}>
+                      {p}
+                    </Link>
+                  )}
+                </Fragment>
+              ))}
             </nav>
           )}
         </>

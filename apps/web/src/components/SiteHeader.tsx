@@ -3,6 +3,7 @@ import { Suspense } from 'react';
 import { DEFAULT_STOREFRONT, type MenuItem } from '@aesculap/shared';
 import { serverApi } from '@/lib/server-api';
 import { getSessionUser } from '@/lib/session';
+import { within } from '@/lib/within';
 import { CartCount } from './CartCount';
 import { FavoritesCount } from './FavoritesCount';
 import { CatalogMenu, type MegaMenuData } from './CatalogMenu';
@@ -15,7 +16,7 @@ const API = process.env.API_INTERNAL_URL ?? 'http://localhost:4100';
 
 /** Публичные данные без сессии — кэшируются на 5 минут, чтобы шапка не ходила в API на каждой странице */
 async function publicApi<T>(path: string): Promise<T | null> {
-  const res = await fetch(`${API}/api${path}`, { next: { revalidate: 300 } }).catch(() => null);
+  const res = await within(5_000, fetch(`${API}/api${path}`, { next: { revalidate: 300 } }));
   return res?.ok ? ((await res.json().catch(() => null)) as T | null) : null;
 }
 

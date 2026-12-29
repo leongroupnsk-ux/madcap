@@ -1,0 +1,29 @@
+# База и Redis только для этого проекта: свои порты (55442 и 56389) и свои данные, чтобы не зависеть от PostgreSQL и Redis
+# других проектов на той же машине. Запускается командами `pnpm local…` (ops/local.sh). На сервере — docker-compose.prod.yml.
+name: aesculap-dev
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: aesculap
+      POSTGRES_PASSWORD: aesculap
+      POSTGRES_DB: aesculap
+    ports: ['127.0.0.1:55442:5432']
+    volumes: ['pgdata:/var/lib/postgresql/data']
+    # -h localhost: во время первого запуска образ поднимает временный сервер только на сокете, он не считается готовым
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h localhost -U aesculap']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    command: ['redis-server', '--save', '', '--appendonly', 'no']
+    ports: ['127.0.0.1:56389:6379']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+volumes:
+  pgdata:

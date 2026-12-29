@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 
 /** Таблица размеров платформы по умолчанию (прототип, модалка «Таблица размеров»); бренд может задать свою. */
 export const DEFAULT_SIZE_CHART = {

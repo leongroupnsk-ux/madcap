@@ -1,6 +1,6 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 
-const date = z.coerce.date({ invalid_type_error: 'Укажите дату' });
+const date = z.coerce.date({ error: 'Укажите дату' });
 
 /** Акция платформы (ТЗ §8): создаёт админ */
 export const promotionSchema = z

@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
+import type { NextFunction, Request, Response } from 'express';
 
 /** Общая настройка приложения — для main.ts и e2e-тестов. */
 export function setupApp(app: INestApplication): void {
@@ -13,6 +14,11 @@ export function setupApp(app: INestApplication): void {
   // сайта и API наружу не опубликованы.
   express.set('trust proxy', 'loopback, uniquelocal');
   express.disable('x-powered-by');
+  // Нулевой байт в адресе PostgreSQL не принимает, и запрос заканчивался ответом 500 и сообщением о сбое
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (/%00/.test(req.url)) res.status(400).json({ statusCode: 400, message: 'Некорректный адрес запроса' });
+    else next();
+  });
   app.use(cookieParser());
   app.setGlobalPrefix('api');
 }

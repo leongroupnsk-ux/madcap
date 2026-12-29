@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 import { emailSchema } from './auth.js';
 import { isValidInn } from './inn.js';
 
@@ -22,7 +22,7 @@ export const supplierApplicationSchema = z.object({
   phone: phoneSchema,
   email: emailSchema,
   assortment: z.string().trim().min(3, 'Опишите ассортимент').max(1000),
-  acceptPdn: z.literal(true, { errorMap: () => ({ message: 'Нужно согласие на обработку данных' }) }),
+  acceptPdn: z.literal(true, { error: 'Нужно согласие на обработку данных' }),
 });
 export type SupplierApplicationInput = z.infer<typeof supplierApplicationSchema>;
 

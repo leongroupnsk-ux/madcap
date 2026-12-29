@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Header, HttpCode, Param, ParseUUIDPipe, Post, Put, StreamableFile, UploadedFile, UseInterceptors, BadRequestException } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { uploadLimits } from '../common/upload';
 import type { User } from '@prisma/client';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth.guard';
@@ -40,7 +41,7 @@ export class ImportController {
   }
 
   @Post('file')
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 20 * 1048576, files: 1 } }))
+  @UseInterceptors(FileInterceptor('file', uploadLimits(20 * 1048576)))
   upload(@UploadedFile() file: Express.Multer.File | undefined, @CurrentSupplier() ctx: SupplierContext, @CurrentUser() user: User) {
     if (!file) throw new BadRequestException({ message: 'Выберите файл' });
     // multer отдаёт имя в latin1 — восстанавливаем кириллицу

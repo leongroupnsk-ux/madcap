@@ -271,6 +271,7 @@ export function LoadMore({ initial, page, pages }: { initial: Card[]; page: numb
   const [items, setItems] = useState(initial);
   const [last, setLast] = useState(page);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     setItems(initial);
     setLast(page);
@@ -295,15 +296,22 @@ export function LoadMore({ initial, page, pages }: { initial: Card[]; page: numb
               const q = new URLSearchParams(params);
               q.set('page', String(last + 1));
               if (category) q.set('category', category);
-              const res = await fetch(`/api/catalog/products?${q}`);
-              const data = (await res.json()) as CatalogList;
-              setItems((prev) => [...prev, ...data.items.filter((x) => !prev.some((p) => p.id === x.id))]);
-              setLast(data.page);
+              const data = await fetch(`/api/catalog/products?${q}`)
+                .then((r) => (r.ok ? (r.json() as Promise<CatalogList>) : null))
+                .catch(() => null);
+              setFailed(!data);
+              if (data) {
+                setItems((prev) => [...prev, ...data.items.filter((x) => !prev.some((p) => p.id === x.id))]);
+                setLast(data.page);
+              }
               setBusy(false);
             }}
           >
             {busy ? 'Загружаем…' : 'Показать ещё'}
           </button>
+          <p role="status" className={c.moreFailed}>
+            {failed && 'Не получилось загрузить. Попробуйте ещё раз через минуту.'}
+          </p>
         </div>
       )}
     </>

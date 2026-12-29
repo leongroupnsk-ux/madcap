@@ -1,13 +1,18 @@
 import swc from 'unplugin-swc';
 import { defineConfig } from 'vitest/config';
 
+// Тесты стирают данные, поэтому работают только с базой, имя которой заканчивается на _test.
+// По умолчанию — контейнеры проекта (docker-compose.dev.yml, `pnpm local:test`); в CI адреса задаются переменными.
+const databaseUrl = process.env.TEST_DATABASE_URL ?? 'postgresql://aesculap:aesculap@localhost:55442/aesculap_test';
+if (!new URL(databaseUrl).pathname.endsWith('_test')) throw new Error('Тесты стирают данные: имя базы в TEST_DATABASE_URL должно заканчиваться на _test');
+
 // swc нужен, чтобы сохранялись метаданные декораторов для DI Nest.
 export default defineConfig({
   plugins: [swc.vite({ module: { type: 'es6' } })],
   test: {
     env: {
-      DATABASE_URL: 'postgresql://aesculap:aesculap@localhost:5432/aesculap_test',
-      REDIS_URL: 'redis://localhost:6379/6',
+      DATABASE_URL: databaseUrl,
+      REDIS_URL: process.env.TEST_REDIS_URL ?? 'redis://localhost:56389/6',
       WEB_ORIGIN: 'http://localhost:4000',
       MAIL_DRIVER: 'console',
       JOBS_INLINE: '1',

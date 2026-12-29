@@ -9,3 +9,19 @@ onlyBuiltDependencies:
   - argon2
   - esbuild
   - sharp
+# Исправленные версии вложенных библиотек: сами пакеты (prisma, exceljs, next, argon2…) ещё просят уязвимые.
+# Когда `pnpm why <имя>` покажет исправленную версию без этой строки, её можно убрать. Проверка — `pnpm audit:prod`.
+overrides:
+  body-parser@2: ^2.4.0
+  multer@2: ^2.5.0
+  cross-spawn@7: ^7.1.2
+  domutils@3: ^4.1.2
+  domutils@4: ^4.1.2
+  semver@7: ^7.8.6
+  exceljs>unzipper: ^0.12.5
+  exceljs>uuid: ^11.1.1
+  next>postcss: ^8.5.35
+  '@prisma/config>deepmerge-ts': ^8.0.3
+  '@prisma/config>effect': ^3.22.6
+# Только что вышедшие версии ставим через неделю: за это время подменённые или сломанные обычно отзывают
+minimumReleaseAge: 10080

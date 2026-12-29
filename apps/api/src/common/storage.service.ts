@@ -1,9 +1,7 @@
-import { Injectable } from '@nestjs/common';
-import { createReadStream } from 'node:fs';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
-import type { Readable } from 'node:stream';
 import { IMAGE_WIDTHS, type ImageSet, THUMB_WIDTH, CARD_WIDTHS, thumbOf, variantKey } from './image-keys';
 
 /**
@@ -13,7 +11,7 @@ import { IMAGE_WIDTHS, type ImageSet, THUMB_WIDTH, CARD_WIDTHS, thumbOf, variant
  */
 @Injectable()
 export class StorageService {
-  private readonly root = resolve(process.env.STORAGE_LOCAL_DIR ?? './.storage');
+  readonly root = resolve(process.env.STORAGE_LOCAL_DIR ?? './.storage');
 
   private path(key: string): string {
     if (!/^(public|private)\/[\w./-]+$/.test(key) || key.includes('..')) throw new Error(`Недопустимый ключ ${key}`);
@@ -27,23 +25,36 @@ export class StorageService {
     await mkdir(dirname(full), { recursive: true });
     // Через временный файл: параллельный запрос не получит недописанную копию
     const tmp = `${full}.${randomUUID()}.tmp`;
-    await writeFile(tmp, data);
-    await rename(tmp, full);
+    try {
+      await writeFile(tmp, data);
+      await rename(tmp, full);
+    } catch (e) {
+      // Диск заполнен: недописанный файл занял бы последнее место и попал в бэкап
+      await rm(tmp, { force: true }).catch(() => undefined);
+      throw e;
+    }
   }
 
   read(key: string): Promise<Buffer> {
     return readFile(this.path(key));
   }
 
-  async exists(key: string): Promise<boolean> {
-    return stat(this.path(key)).then(
-      () => true,
-      () => false,
-    );
+  /** Содержимое файла для ответа: файла уже нет — 404, а не ошибка сервера */
+  async readOr404(key: string): Promise<Buffer> {
+    try {
+      return await this.read(key);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new NotFoundException();
+      throw e;
+    }
   }
 
-  stream(key: string): Readable {
-    return createReadStream(this.path(key));
+  /** Есть ли такой файл. Папка файлом не считается: чтение папки заканчивается ошибкой */
+  async exists(key: string): Promise<boolean> {
+    return stat(this.path(key)).then(
+      (s) => s.isFile(),
+      () => false,
+    );
   }
 
   localPath(key: string): string {

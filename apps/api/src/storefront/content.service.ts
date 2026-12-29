@@ -4,9 +4,9 @@ import type { ArticleSaveInput, CollectionSaveInput } from '@aesculap/shared';
 import type { Article, Collection, Supplier, User } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import sanitizeHtml from 'sanitize-html';
-import sharp from 'sharp';
 import { AuditService } from '../common/audit.service';
 import { MailService } from '../common/mail.service';
+import { photoToWebp } from '../common/images';
 import { PrismaService } from '../common/prisma.service';
 import { shortId, slugify } from '../common/slug';
 import { StorageService } from '../common/storage.service';
@@ -46,12 +46,7 @@ export class ContentService {
 
   async uploadImage(file: { buffer: Buffer; mimetype: string }) {
     if (!/^image\/(jpeg|png|webp|heic|heif|avif)$/.test(file.mimetype)) throw new BadRequestException({ message: 'Нужно изображение JPG, PNG или WebP' });
-    let data: Buffer;
-    try {
-      data = await sharp(file.buffer).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).webp({ quality: 82 }).toBuffer();
-    } catch {
-      throw new BadRequestException({ message: 'Файл не похож на изображение' });
-    }
+    const data = await photoToWebp(file.buffer, 'Файл не похож на изображение');
     const key = `public/content/${randomUUID()}.webp`;
     await this.storage.put(key, data);
     await this.thumbs.ensureCover(key, data);

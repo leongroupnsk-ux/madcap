@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 
 /** Слоты капсулы (ТЗ §5.2) — к ним привязаны категории и правила специальностей */
 export const CAPSULE_SLOTS = { top: 'Топ', pants: 'Брюки', gown: 'Халат', shoes: 'Обувь', accessory: 'Аксессуар' } as const;

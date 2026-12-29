@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 import { addressSchema, recipientSchema } from './orders.js';
 import { SHOE_SIZES } from './profile.js';
 import { SIZES } from './supplier.js';
@@ -13,7 +13,7 @@ export const PREMIUM_BUDGETS = [
 ] as const;
 export type PremiumBudgetId = (typeof PREMIUM_BUDGETS)[number]['id'];
 
-const opt = <T extends z.ZodTypeAny>(t: T) => t.nullable().optional();
+const opt = <T extends z.ZodType>(t: T) => t.nullable().optional();
 
 /**
  * Ответы премиум-анкеты (7 шагов). Поля совпадают с обычной анкетой профиля, кроме
@@ -39,17 +39,17 @@ export type PremiumAnswers = z.infer<typeof premiumAnswersSchema>;
 /** Обязательные поля по шагам 1–6 — для кнопки «Далее»; шаг 7 — проверка всех ответов. */
 export const PREMIUM_QUIZ_STEPS = [
   z.object({
-    gender: z.enum(['female', 'male'], { errorMap: () => ({ message: 'Выберите вариант' }) }),
-    name: z.string({ required_error: 'Как к вам обращаться' }).trim().min(1, 'Как к вам обращаться'),
-    age: z.coerce.number({ invalid_type_error: 'Укажите возраст' }).int().min(16, 'Возраст от 16 лет').max(80, 'Возраст до 80 лет'),
+    gender: z.enum(['female', 'male'], { error: 'Выберите вариант' }),
+    name: z.string({ error: 'Как к вам обращаться' }).trim().min(1, 'Как к вам обращаться'),
+    age: z.coerce.number({ error: 'Укажите возраст' }).int().min(16, 'Возраст от 16 лет').max(80, 'Возраст до 80 лет'),
   }),
   z.object({
-    heightCm: z.coerce.number({ invalid_type_error: 'Укажите рост' }).int().min(140, 'Рост от 140 см').max(210, 'Рост до 210 см'),
-    sizeTop: z.enum(SIZES, { errorMap: () => ({ message: 'Выберите размер верха' }) }),
+    heightCm: z.coerce.number({ error: 'Укажите рост' }).int().min(140, 'Рост от 140 см').max(210, 'Рост до 210 см'),
+    sizeTop: z.enum(SIZES, { error: 'Выберите размер верха' }),
   }),
   z.object({}),
-  z.object({ specialtyGroupIds: z.array(z.string(), { required_error: 'Выберите, где вы работаете' }).min(1, 'Выберите, где вы работаете') }),
-  z.object({ budgetRange: z.string({ required_error: 'Выберите бюджет' }).min(1, 'Выберите бюджет') }),
+  z.object({ specialtyGroupIds: z.array(z.string(), { error: 'Выберите, где вы работаете' }).min(1, 'Выберите, где вы работаете') }),
+  z.object({ budgetRange: z.string({ error: 'Выберите бюджет' }).min(1, 'Выберите бюджет') }),
   z.object({}),
 ] as const;
 
@@ -63,7 +63,7 @@ export const premiumCompleteSchema = z.object({
 });
 
 /** Замены вещей гостя: слот → выбранный вариант товара. Хранятся в браузере, сервер их проверяет. */
-const overridesSchema = z.record(z.enum(['top', 'pants', 'gown', 'shoes', 'accessory']), z.string().uuid()).default({});
+const overridesSchema = z.partialRecord(z.enum(['top', 'pants', 'gown', 'shoes', 'accessory']), z.string().uuid()).default({});
 
 export const premiumCapsuleRequestSchema = z.object({
   answers: premiumAnswersSchema,
@@ -74,7 +74,7 @@ export type PremiumCapsuleRequest = z.infer<typeof premiumCapsuleRequestSchema>;
 
 /** Телефон РФ: любые пробелы, скобки и дефисы, затем ровно +7 и 10 цифр. */
 export const ruPhoneSchema = z
-  .string({ required_error: 'Укажите телефон' })
+  .string({ error: 'Укажите телефон' })
   .trim()
   .transform((v) => v.replace(/[\s()-]/g, ''))
   .refine((v) => /^\+7\d{10}$/.test(v), 'Телефон в формате +7 (999) 123-45-67');
@@ -84,10 +84,10 @@ export type PremiumContact = keyof typeof PREMIUM_CONTACTS;
 
 /** Заявка «Оставить заявку» (кадр premium-call-me). Капсулу сервер пересчитывает сам по ответам и заменам. */
 export const premiumLeadSchema = z.object({
-  name: z.string({ required_error: 'Как к вам обращаться' }).trim().min(2, 'Имя — от 2 символов').max(60, 'Имя — до 60 символов'),
+  name: z.string({ error: 'Как к вам обращаться' }).trim().min(2, 'Имя — от 2 символов').max(60, 'Имя — до 60 символов'),
   phone: ruPhoneSchema,
-  contact: z.enum(['phone', 'whatsapp', 'telegram'], { errorMap: () => ({ message: 'Выберите способ связи' }) }),
-  consent: z.literal(true, { errorMap: () => ({ message: 'Нужно согласие с политикой конфиденциальности' }) }),
+  contact: z.enum(['phone', 'whatsapp', 'telegram'], { error: 'Выберите способ связи' }),
+  consent: z.literal(true, { error: 'Нужно согласие с политикой конфиденциальности' }),
   answers: premiumAnswersSchema,
   variantNo: z.coerce.number().int().min(1).max(3).default(1),
   overrides: overridesSchema,
@@ -129,8 +129,8 @@ export type PremiumMessageStatus = keyof typeof PREMIUM_MESSAGE_STATUSES;
  * whatsapp — заметка «написал в WhatsApp: …» (официального API нет, отправлено вне системы).
  */
 export const premiumMessageSchema = z.object({
-  channel: z.enum(['telegram', 'whatsapp'], { errorMap: () => ({ message: 'Выберите канал' }) }),
-  text: z.string({ required_error: 'Введите текст' }).trim().min(1, 'Введите текст').max(4000, 'До 4000 символов'),
+  channel: z.enum(['telegram', 'whatsapp'], { error: 'Выберите канал' }),
+  text: z.string({ error: 'Введите текст' }).trim().min(1, 'Введите текст').max(4000, 'До 4000 символов'),
 });
 export type PremiumMessageInput = z.infer<typeof premiumMessageSchema>;
 

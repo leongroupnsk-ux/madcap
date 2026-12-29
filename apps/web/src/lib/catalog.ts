@@ -92,8 +92,11 @@ export function toQuery(params: Record<string, string | string[] | undefined>) {
   return q;
 }
 
+/** Параметры, которые понимает каталог: метки рекламы и прочее из адреса страницы в API не передаются */
+const CATALOG_PARAMS = ['category', 'q', 'gender', 'size', 'color', 'brand', 'specialty', 'height', 'priceFrom', 'priceTo', 'sale', 'fit', 'sort', 'page', 'perPage'];
+
 export async function fetchCatalog(params: Record<string, string | string[] | undefined>) {
-  return serverApi<CatalogList>(`/catalog/products?${toQuery(params)}`);
+  return serverApi<CatalogList>(`/catalog/products?${toQuery(Object.fromEntries(CATALOG_PARAMS.map((k) => [k, params[k]])))}`);
 }
 
 /** Абсолютный адрес сайта для canonical, sitemap и разметки. */

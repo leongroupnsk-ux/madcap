@@ -100,7 +100,7 @@ export class StylistService {
     const ph = await this.prisma.profilePhoto.findFirst({ where: { id: photoId, profileId: r.userId } });
     if (!ph) throw new NotFoundException();
     await this.audit.log(staff.id, 'stylist.photo', 'stylist_request', r.id, { photoId });
-    return this.storage.stream(ph.storageKey);
+    return this.storage.readOr404(ph.storageKey);
   }
 
   async answer(id: string, answer: string, staff: User) {

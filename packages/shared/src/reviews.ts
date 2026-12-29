@@ -1,10 +1,10 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 import { REVIEW_FITS, REVIEW_MAX_PHOTOS } from './reviews-labels.js';
 
 /** Отзыв покупателя: оценка 1–5, текст 10–2000 символов, посадка, до 3 фото (ключи из загрузки) */
 export const reviewSaveSchema = z.object({
   rating: z.number().int().min(1, 'Поставьте оценку').max(5),
-  fit: z.enum(REVIEW_FITS, { errorMap: () => ({ message: 'Отметьте, подошёл ли размер' }) }),
+  fit: z.enum(REVIEW_FITS, { error: 'Отметьте, подошёл ли размер' }),
   text: z.string().trim().min(10, 'Напишите хотя бы 10 символов').max(2000, 'Не больше 2000 символов'),
   photos: z.array(z.string().max(200)).max(REVIEW_MAX_PHOTOS, `Не больше ${REVIEW_MAX_PHOTOS} фото`).default([]),
 });

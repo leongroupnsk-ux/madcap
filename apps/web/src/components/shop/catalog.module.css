@@ -152,8 +152,15 @@
 }
 .more {
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
   margin-top: 32px;
+}
+.moreFailed {
+  color: var(--c-text-muted);
+}
+.moreFailed:not(:empty) {
+  margin-top: 12px;
 }
 .moreBtn {
   height: 48px;
@@ -192,7 +199,10 @@
   text-decoration: none;
   color: var(--c-text);
 }
-.pager span {
+.pager span[aria-hidden] {
+  border-color: transparent;
+}
+.pager span[aria-current] {
   background: var(--c-primary);
   border-color: var(--c-primary);
   color: #fff;

@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod.js';
 import { HEIGHT_RANGES, SIZES } from './supplier.js';
 
 /** Бюджет на всю капсулу (ТЗ §5.1, шаг 5). Границы в рублях. */
@@ -50,7 +50,7 @@ export function heightRangeOf(heightCm?: number | null): string | null {
   return heightCm < 158 ? HEIGHT_RANGES[0] : HEIGHT_RANGES[HEIGHT_RANGES.length - 1];
 }
 
-const opt = <T extends z.ZodTypeAny>(t: T) => t.nullable().optional();
+const opt = <T extends z.ZodType>(t: T) => t.nullable().optional();
 
 /** Обновление профиля частями — по шагам анкеты (ТЗ §5.1). */
 export const profileUpdateSchema = z.object({
@@ -74,11 +74,11 @@ export type ProfileUpdate = z.infer<typeof profileUpdateSchema>;
 
 /** Обязательные поля по шагам — для кнопки «Далее». */
 export const QUIZ_STEPS = [
-  z.object({ gender: z.enum(['female', 'male'], { errorMap: () => ({ message: 'Выберите вариант' }) }), name: z.string({ required_error: 'Как к вам обращаться' }).trim().min(1, 'Как к вам обращаться'), age: z.coerce.number({ invalid_type_error: 'Укажите возраст' }).int().min(16, 'Возраст от 16 лет').max(80, 'Возраст до 80 лет') }),
-  z.object({ heightCm: z.coerce.number({ invalid_type_error: 'Укажите рост' }).int().min(140, 'Рост от 140 см').max(210, 'Рост до 210 см'), sizeTop: z.enum(SIZES, { errorMap: () => ({ message: 'Выберите размер верха' }) }) }),
+  z.object({ gender: z.enum(['female', 'male'], { error: 'Выберите вариант' }), name: z.string({ error: 'Как к вам обращаться' }).trim().min(1, 'Как к вам обращаться'), age: z.coerce.number({ error: 'Укажите возраст' }).int().min(16, 'Возраст от 16 лет').max(80, 'Возраст до 80 лет') }),
+  z.object({ heightCm: z.coerce.number({ error: 'Укажите рост' }).int().min(140, 'Рост от 140 см').max(210, 'Рост до 210 см'), sizeTop: z.enum(SIZES, { error: 'Выберите размер верха' }) }),
   z.object({}),
   z.object({ specialtyIds: z.array(z.string()).min(1, 'Выберите хотя бы одну специальность') }),
-  z.object({ budgetRange: z.string({ required_error: 'Выберите бюджет' }).min(1, 'Выберите бюджет') }),
+  z.object({ budgetRange: z.string({ error: 'Выберите бюджет' }).min(1, 'Выберите бюджет') }),
   z.object({}),
 ] as const;
 

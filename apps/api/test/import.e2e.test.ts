@@ -143,6 +143,16 @@ describe('импорт каталога', () => {
     p = await prisma.product.findFirstOrThrow({ include: { variants: true, media: true } });
     expect(p.variants.find((v) => v.sku === 'H-M')!.stock).toBe(9);
     expect(p.variants.find((v) => v.sku === 'H-L')!.stock).toBe(0);
+
+    // Синк прервал перезапуск сервера: недавний ещё считается идущим, а зависший не мешает следующему
+    const stuck = await prisma.importJob.create({ data: { supplierId, source: 'yml', status: 'applying', feedUrl: `${server.base}/feed.xml`, fileName: 'YML-фид', autoApply: true } });
+    const sync = async () => (await sup.post('/api/supplier/import/feed/sync').set('Origin', ORIGIN)).body as { id: string };
+    expect((await sync()).id).toBe(stuck.id);
+    await prisma.importJob.update({ where: { id: stuck.id }, data: { createdAt: new Date(Date.now() - 3 * 3_600_000) } });
+    const next = await sync();
+    expect(next.id).not.toBe(stuck.id);
+    expect(await prisma.importJob.findUniqueOrThrow({ where: { id: next.id } })).toMatchObject({ status: 'applied' });
+    expect(await prisma.importJob.findUniqueOrThrow({ where: { id: stuck.id } })).toMatchObject({ status: 'failed' });
   });
 
   it('SSRF: фид на внутренний адрес отклоняется', async () => {

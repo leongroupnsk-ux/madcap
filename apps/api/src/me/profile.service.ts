@@ -2,9 +2,9 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { BUDGETS, COLOR_TYPES, MAX_PROFILE_PHOTOS, bodyTypeOf, colorTypeOf, heightRangeOf, type ProfileUpdate } from '@aesculap/shared';
 import type { BuyerProfile, ConsentType, PhotoAngle, User } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
-import sharp from 'sharp';
 import { AuditService } from '../common/audit.service';
 import { LegalService } from '../common/legal.service';
+import { photoToWebp } from '../common/images';
 import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
 
@@ -20,7 +20,13 @@ export class ProfileService {
   ) {}
 
   private async ensure(userId: string) {
-    return this.prisma.buyerProfile.upsert({ where: { userId }, update: {}, create: { userId }, include: { specialties: true, photos: true } });
+    const include = { specialties: true, photos: true } as const;
+    const found = await this.prisma.buyerProfile.findUnique({ where: { userId }, include });
+    if (found) return found;
+    // Сразу после регистрации страница кабинета спрашивает профиль несколькими запросами. С include Prisma выполняет
+    // upsert как чтение и вставку, поэтому параллельный запрос получал ошибку уникальности и ответ 500
+    await this.prisma.buyerProfile.createMany({ data: [{ userId }], skipDuplicates: true });
+    return this.prisma.buyerProfile.findUniqueOrThrow({ where: { userId }, include });
   }
 
   async get(user: User) {
@@ -115,13 +121,7 @@ export class ProfileService {
     if (profile.photos.length >= MAX_PROFILE_PHOTOS) throw new BadRequestException({ message: `Не больше ${MAX_PROFILE_PHOTOS} фото` });
     if (!/^image\/(jpeg|png|webp|heic|heif)$/.test(file.mimetype)) throw new BadRequestException({ message: 'Нужно фото JPG, PNG или HEIC' });
     if (file.buffer.length > 10 * 1048576) throw new BadRequestException({ message: 'Фото больше 10 МБ' });
-    let data: Buffer;
-    try {
-      // rotate() применяет ориентацию, а метаданные (EXIF, геометки) sharp не переносит.
-      data = await sharp(file.buffer).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).webp({ quality: 82 }).toBuffer();
-    } catch {
-      throw new BadRequestException({ message: 'Файл не похож на фото' });
-    }
+    const data = await photoToWebp(file.buffer, 'Файл не похож на фото');
     const id = randomUUID();
     const key = `private/profiles/${user.id}/${id}.webp`;
     await this.storage.put(key, data);
@@ -131,10 +131,10 @@ export class ProfileService {
   }
 
   /** Фото видит только владелец (ТЗ §11). */
-  async photoStream(user: User, id: string) {
+  async photoFile(user: User, id: string): Promise<Buffer> {
     const photo = await this.prisma.profilePhoto.findFirst({ where: { id, profileId: user.id } });
     if (!photo) throw new NotFoundException();
-    return this.storage.stream(photo.storageKey);
+    return this.storage.readOr404(photo.storageKey);
   }
 
   async deletePhoto(user: User, id: string) {

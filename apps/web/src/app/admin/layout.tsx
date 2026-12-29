@@ -5,13 +5,13 @@ import Link from 'next/link';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import sh from '@/components/admin/shell.module.css';
-import { getSessionUser } from '@/lib/session';
+import { getSessionUserOrFail } from '@/lib/session';
 import { AdminNav, AdminSection } from './AdminNav';
 
 export const metadata: Metadata = { title: { default: 'Админка', template: '%s — админка' }, robots: { index: false } };
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
-  const user = await getSessionUser();
+  const user = await getSessionUserOrFail();
   if (!user) redirect('/login?next=/admin');
   if (user.role !== 'admin') redirect('/');
   // Обязательная 2FA не включена — вся админка, кроме страницы её настройки, закрыта (сервер отвечает twofa_setup_required)

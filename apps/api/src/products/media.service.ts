@@ -11,6 +11,7 @@ import sharp from 'sharp';
 import { JobsService } from '../common/jobs.service';
 import { PrismaService } from '../common/prisma.service';
 import { photoVariantKeys, thumbOf } from '../common/image-keys';
+import { withImage } from '../common/images';
 import { StorageService } from '../common/storage.service';
 import { ThumbsService } from '../common/thumbs.service';
 import { fetchRemote } from './remote-fetch';
@@ -54,21 +55,17 @@ export class MediaService implements OnModuleInit {
 
   /** Фото → WebP до 2000 px + превью 600 px + копии 320/640/1200 для srcset; метаданные (EXIF, геометки) не переносятся. */
   private async storePhoto(productId: string, input: Buffer) {
-    let img: ReturnType<typeof sharp>;
-    let meta: Awaited<ReturnType<ReturnType<typeof sharp>['metadata']>>;
-    try {
-      img = sharp(input, { failOn: 'error' }).rotate();
-      meta = await img.metadata();
-    } catch {
-      throw new BadRequestException({ message: 'Файл не похож на изображение' });
-    }
-    if (!meta.width || !meta.height || meta.width < 400 || meta.height < 400) {
-      throw new BadRequestException({ message: 'Фото должно быть не меньше 400×400 px' });
-    }
+    const { full, thumb } = await withImage(input, 'Файл не похож на изображение', async (img, meta) => {
+      if (!meta.width || !meta.height || meta.width < 400 || meta.height < 400) {
+        throw new BadRequestException({ message: 'Фото должно быть не меньше 400×400 px' });
+      }
+      return {
+        full: await img.clone().resize({ width: 2000, height: 2000, fit: 'inside', withoutEnlargement: true }).webp({ quality: 82 }).toBuffer({ resolveWithObject: true }),
+        thumb: await img.clone().resize({ width: 600, height: 800, fit: 'cover' }).webp({ quality: 78 }).toBuffer(),
+      };
+    });
     const id = randomUUID();
     const key = `public/products/${productId}/${id}.webp`;
-    const full = await img.clone().resize({ width: 2000, height: 2000, fit: 'inside', withoutEnlargement: true }).webp({ quality: 82 }).toBuffer({ resolveWithObject: true });
-    const thumb = await img.clone().resize({ width: 600, height: 800, fit: 'cover' }).webp({ quality: 78 }).toBuffer();
     await this.storage.put(key, full.data);
     await this.storage.put(thumbKey(key), thumb);
     await this.thumbs.ensurePhoto(key, full.data, thumb);

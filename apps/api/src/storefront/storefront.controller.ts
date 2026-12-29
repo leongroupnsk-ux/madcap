@@ -9,10 +9,12 @@ import { Area, Roles } from '../auth/roles.guard';
 import { SessionService } from '../auth/session.service';
 import { PrismaService } from '../common/prisma.service';
 import { RateLimitService } from '../common/rate-limit.service';
+import { uploadLimits } from '../common/upload';
 import { ZodPipe } from '../common/zod.pipe';
 import { CurrentSupplier, SupplierAccess, type SupplierContext } from '../suppliers/supplier.guard';
 import { CapsuleService } from '../me/capsule.service';
-import { CatalogService, type CatalogQuery, type FitContext } from './catalog.service';
+import { isUuid, type CatalogQuery } from './catalog-query';
+import { CatalogService, type FitContext } from './catalog.service';
 import { ContentService } from './content.service';
 
 /** Публичная витрина: без авторизации (ТЗ §4). */
@@ -55,6 +57,7 @@ export class StorefrontController {
 
   @Get('catalog/products')
   async list(@Query() q: CatalogQuery, @Req() req: Request) {
+    if (q.q) await this.searchLimit(req);
     return this.catalog.list(q, await this.fit(req));
   }
 
@@ -92,7 +95,7 @@ export class StorefrontController {
       if (addr) city = { code: addr.cityCode, name: addr.city, source: 'address' };
     }
     city ??= code && name ? { code, name, source: 'stored' } : { code: 44, name: 'Москва', source: 'default' };
-    const vid = typeof variantId === 'string' && /^[0-9a-f-]{36}$/.test(variantId) ? variantId : undefined;
+    const vid = typeof variantId === 'string' && isUuid(variantId) ? variantId : undefined;
     return { city, ...(await this.catalog.deliveryEstimate(slug, vid, city.code)) };
   }
 
@@ -103,13 +106,22 @@ export class StorefrontController {
   }
 
   @Get('catalog/suggest')
-  suggest(@Query('q') q = '') {
-    return this.catalog.suggest(q.slice(0, 100));
+  async suggest(@Query('q') q: unknown, @Req() req: Request) {
+    await this.searchLimit(req);
+    return this.catalog.suggest(typeof q === 'string' ? q.slice(0, 100) : '');
+  }
+
+  /**
+   * Поиск — самый дорогой публичный запрос (словарь опечаток, триграммы). 240 в минуту с адреса: подсказки идут
+   * по мере набора, а из одной клиники за общим адресом ищут сразу несколько человек.
+   */
+  private searchLimit(req: Request) {
+    return this.limits.hit('search', req.ip ?? 'unknown', 240, 60);
   }
 
   @Get('catalog/variants')
-  variants(@Query('ids') ids = '') {
-    return this.catalog.variants(ids.split(',').filter((x) => /^[0-9a-f-]{36}$/.test(x)));
+  variants(@Query('ids') ids: unknown) {
+    return this.catalog.variants(typeof ids === 'string' ? ids.split(',').filter(isUuid) : []);
   }
 
   @Get('catalog/sitemap')
@@ -145,7 +157,7 @@ export class SupplierContentController {
   }
 
   @Post('image')
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1048576, files: 1 } }))
+  @UseInterceptors(FileInterceptor('file', uploadLimits(10 * 1048576)))
   image(@UploadedFile() file: Express.Multer.File | undefined) {
     if (!file) throw new BadRequestException({ message: 'Выберите файл' });
     return this.content.uploadImage(file);
@@ -207,7 +219,7 @@ export class AdminEditorialController {
   }
 
   @Post('image')
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1048576, files: 1 } }))
+  @UseInterceptors(FileInterceptor('file', uploadLimits(10 * 1048576)))
   image(@UploadedFile() file: Express.Multer.File | undefined) {
     if (!file) throw new BadRequestException({ message: 'Выберите файл' });
     return this.content.uploadImage(file);

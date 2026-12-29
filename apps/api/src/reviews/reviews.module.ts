@@ -1,5 +1,6 @@
 import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Module, Param, ParseUUIDPipe, Post, Put, Query, Req, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { uploadLimits } from '../common/upload';
 import { rejectSchema, reviewCreateSchema, reviewReplySchema, reviewSaveSchema, type ReviewCreateInput, type ReviewSaveInput } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import type { Request } from 'express';
@@ -34,7 +35,7 @@ class MeReviewsController {
   }
 
   @Post('photos')
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1048576, files: 1 } }))
+  @UseInterceptors(FileInterceptor('file', uploadLimits(10 * 1048576)))
   async photo(@CurrentUser() user: User, @UploadedFile() file: Express.Multer.File | undefined) {
     if (!file) throw new BadRequestException({ message: 'Выберите фото' });
     await this.rateLimit.hit('review-photo', user.id, 30, 3600);

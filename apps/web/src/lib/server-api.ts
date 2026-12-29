@@ -1,8 +1,11 @@
 import 'server-only';
 import { cookies, headers } from 'next/headers';
 import { notFound } from 'next/navigation';
+import { within } from './within';
 
 const API = process.env.API_INTERNAL_URL ?? 'http://localhost:4100';
+/** Дольше страница не ждёт: показывает экран «Не получилось загрузить» с повтором */
+const API_TIMEOUT_MS = 15_000;
 
 /** Запрос к API из серверного компонента с cookie сессии пользователя. */
 export async function serverApi<T>(path: string): Promise<{ status: number; data: T | null }> {
@@ -12,15 +15,16 @@ export async function serverApi<T>(path: string): Promise<{ status: number; data
   // для лимитов на IP и того же счётчика: без него все запросы страниц приходят в API с адреса сайта
   const ua = h.get('user-agent')?.slice(0, 400);
   const ip = h.get('x-forwarded-for');
-  const res = await fetch(`${API}/api${path}`, {
+  const res = await within(API_TIMEOUT_MS, fetch(`${API}/api${path}`, {
     headers: { ...(sid ? { cookie: `sid=${sid}` } : {}), ...(ua ? { 'X-Client-UA': ua } : {}), ...(ip ? { 'X-Forwarded-For': ip } : {}) },
     cache: 'no-store',
-  }).catch(() => null);
+  }));
   if (!res) return { status: 503, data: null };
   if (!res.ok) return { status: res.status, data: null };
   // Ответ null контроллер Nest отдаёт пустым телом (200, Content-Length: 0) — например, /me/capsule без капсулы.
   // res.json() на пустом теле падает «Unexpected end of JSON input» и роняет всю страницу (найдено e2e на /account).
-  const text = await res.text();
+  const text = await within(API_TIMEOUT_MS, res.text());
+  if (text === null) return { status: 503, data: null };
   return { status: res.status, data: text ? (JSON.parse(text) as T) : null };
 }
 
