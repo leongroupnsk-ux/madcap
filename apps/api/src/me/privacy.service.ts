@@ -145,7 +145,7 @@ export class PrivacyService implements OnApplicationBootstrap {
     // Неоплаченные заказы отменит таймер оплаты и вернёт резерв; файлы фото удаляем сразу.
     for (const ph of photos) await this.storage.remove(ph.storageKey).catch(() => undefined);
     await this.audit.log(opts.byAdmin?.id ?? user.id, opts.byAdmin ? 'user.delete.admin' : 'user.delete', 'user', user.id, { photos: photos.length, reviews });
-    await this.mail.send('privacy.account_deleted', user.email, {}).catch(() => undefined);
+    await this.mail.later('privacy.account_deleted', user.email, {});
     return { ok: true };
   }
 
@@ -164,7 +164,7 @@ export class PrivacyService implements OnApplicationBootstrap {
     }
     for (const [id, email] of users) {
       await this.audit.log(null, 'privacy.photos.expired', 'user', id);
-      await this.mail.send('privacy.photos_deleted', email, {}).catch(() => undefined);
+      await this.mail.later('privacy.photos_deleted', email, {});
     }
     if (stale.length) this.logger.log(`Удалено фото по сроку хранения: ${stale.length}`);
     return { photos: stale.length, users: users.size };

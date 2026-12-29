@@ -1,6 +1,8 @@
 import type { INestApplication } from '@nestjs/common';
 import * as argon2 from 'argon2';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { JobsService } from '../src/common/jobs.service';
+import { NewsletterService } from '../src/newsletter/newsletter.service';
 import { PrismaService } from '../src/common/prisma.service';
 import { PASSWORD, ORIGIN, agent, bootApp, mails, makeSupplier, makeUser, resetDb, tokenFrom, type Agent } from './helpers';
 
@@ -120,6 +122,32 @@ describe('рассылка покупателям по акции (ТЗ §7.7, �
     // Пока рассылка идёт, второй запуск отклоняется
     await prisma.newsletterCampaign.update({ where: { promotionId }, data: { status: 'running' } });
     expect((await start()).status).toBe(409);
+  });
+
+  it('очередь недоступна — рассылка не числится идущей, её можно запустить снова', async () => {
+    const jobs = app.get(JobsService) as unknown as { inline: boolean };
+    const enqueue = vi.spyOn(app.get(JobsService), 'enqueue').mockRejectedValue(new Error('Redis недоступен'));
+    jobs.inline = false;
+    const res = await start();
+    jobs.inline = true;
+    enqueue.mockRestore();
+    expect(res.status).toBe(503);
+    expect(res.body.message).toMatch(/Запустите рассылку ещё раз/);
+    expect((await prisma.newsletterCampaign.findUniqueOrThrow({ where: { promotionId } })).status).toBe('failed');
+    expect((await start()).status).toBeLessThan(300);
+  });
+
+  it('сбой базы посреди рассылки не теряет получателей: задача падает и повторяется; ошибки считаются за последнюю попытку', async () => {
+    for (const n of ['a', 'b', 'c']) await buyer(`${n}@example.ru`);
+    const svc = app.get(NewsletterService) as unknown as { deliver: (...x: unknown[]) => Promise<void>; run(id: string): Promise<void> };
+    const deliver = vi.spyOn(svc, 'deliver').mockRejectedValueOnce(new Error("Can't reach database server"));
+    await prisma.newsletterCampaign.create({ data: { promotionId, status: 'queued', total: 3, failed: 3 } });
+    await expect(svc.run(promotionId)).rejects.toThrow(/database/);
+    expect(await prisma.newsletterCampaign.findUniqueOrThrow({ where: { promotionId } })).toMatchObject({ status: 'failed', failed: 0 });
+    deliver.mockRestore();
+    await svc.run(promotionId);
+    expect(letters()).toHaveLength(3);
+    expect(await prisma.newsletterCampaign.findUniqueOrThrow({ where: { promotionId } })).toMatchObject({ status: 'done', sent: 3, failed: 0 });
   });
 
   it('без отметки «рассылка» в акции и по завершённой акции не запускается', async () => {

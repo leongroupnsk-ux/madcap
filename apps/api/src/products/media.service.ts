@@ -3,7 +3,7 @@ import { MAX_PHOTO_MB, MAX_PHOTOS, MAX_VIDEO_MB, MAX_VIDEO_SECONDS } from '@aesc
 import type { ProductMedia } from '@prisma/client';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -12,6 +12,7 @@ import { JobsService } from '../common/jobs.service';
 import { PrismaService } from '../common/prisma.service';
 import { photoVariantKeys, thumbOf } from '../common/image-keys';
 import { withImage } from '../common/images';
+import { cleanUploads } from '../common/upload';
 import { StorageService } from '../common/storage.service';
 import { ThumbsService } from '../common/thumbs.service';
 import { fetchRemote } from './remote-fetch';
@@ -32,7 +33,8 @@ export class MediaService implements OnModuleInit {
     private readonly thumbs: ThumbsService,
   ) {}
 
-  onModuleInit() {
+  async onModuleInit() {
+    await cleanUploads().catch((e: Error) => this.logger.warn(`временные загрузки: ${e.message}`));
     this.jobs.register('media:poster', (d: { mediaId: string }) => this.makePoster(d.mediaId));
   }
 
@@ -106,36 +108,31 @@ export class MediaService implements OnModuleInit {
   }
 
   /** Видео mp4 ≤ 100 МБ и ≤ 60 с, без перекодирования; постер — фоновой задачей (ТЗ §7.3). */
-  async addVideo(productId: string, data: Buffer): Promise<ProductMedia> {
-    if (data.length > MAX_VIDEO_MB * 1048576) throw new BadRequestException({ message: `Видео больше ${MAX_VIDEO_MB} МБ` });
+  async addVideo(productId: string, file: string): Promise<ProductMedia> {
+    const { size } = await stat(file);
+    if (size > MAX_VIDEO_MB * 1048576) throw new BadRequestException({ message: `Видео больше ${MAX_VIDEO_MB} МБ` });
     const counts = await this.countMedia(productId);
     if (counts.video >= MAX_VIDEOS) throw new BadRequestException({ message: `Не больше ${MAX_VIDEOS} видео` });
-    const dir = await mkdtemp(join(tmpdir(), 'aesc-'));
+    let probe: { format?: { duration?: string; format_name?: string }; streams?: { codec_type: string; width?: number; height?: number }[] };
     try {
-      const file = join(dir, 'in.mp4');
-      await writeFile(file, data);
-      let probe: { format?: { duration?: string; format_name?: string }; streams?: { codec_type: string; width?: number; height?: number }[] };
-      try {
-        const { stdout } = await run('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { timeout: 20_000 });
-        probe = JSON.parse(stdout);
-      } catch {
-        throw new BadRequestException({ message: 'Не удалось прочитать видео. Нужен файл mp4.' });
-      }
-      const duration = Number(probe.format?.duration ?? 0);
-      const video = probe.streams?.find((s) => s.codec_type === 'video');
-      if (!probe.format?.format_name?.includes('mp4') || !video) throw new BadRequestException({ message: 'Нужен файл mp4 с видеодорожкой' });
-      if (duration > MAX_VIDEO_SECONDS + 0.5) throw new BadRequestException({ message: `Видео длиннее ${MAX_VIDEO_SECONDS} секунд` });
-      const id = randomUUID();
-      const key = `public/products/${productId}/${id}.mp4`;
-      await this.storage.put(key, data);
-      const media = await this.prisma.productMedia.create({
-        data: { id, productId, type: 'video', storageKey: key, position: 200 + counts.video, durationS: duration, width: video.width, height: video.height, sizeBytes: data.length },
-      });
-      await this.jobs.enqueue('media:poster', { mediaId: id });
-      return media;
-    } finally {
-      await rm(dir, { recursive: true, force: true });
+      const { stdout } = await run('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { timeout: 20_000 });
+      probe = JSON.parse(stdout);
+    } catch {
+      throw new BadRequestException({ message: 'Не удалось прочитать видео. Нужен файл mp4.' });
     }
+    const duration = Number(probe.format?.duration ?? 0);
+    const video = probe.streams?.find((s) => s.codec_type === 'video');
+    if (!probe.format?.format_name?.includes('mp4') || !video) throw new BadRequestException({ message: 'Нужен файл mp4 с видеодорожкой' });
+    if (duration > MAX_VIDEO_SECONDS + 0.5) throw new BadRequestException({ message: `Видео длиннее ${MAX_VIDEO_SECONDS} секунд` });
+    const id = randomUUID();
+    const key = `public/products/${productId}/${id}.mp4`;
+    await this.storage.putFile(key, file);
+    const media = await this.prisma.productMedia.create({
+      data: { id, productId, type: 'video', storageKey: key, position: 200 + counts.video, durationS: duration, width: video.width, height: video.height, sizeBytes: size },
+    });
+    // Видео уже сохранено: без постера оно работает, а ошибка здесь заставила бы загружать его второй раз
+    await this.jobs.enqueue('media:poster', { mediaId: id }).catch((e: Error) => this.logger.error(`Постер для ${id}: ${e.message}`));
+    return media;
   }
 
   private async makePoster(mediaId: string) {

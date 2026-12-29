@@ -98,11 +98,9 @@ export class PremiumMessagesService implements OnModuleInit {
     await this.prisma.premiumLeadMessage.create({ data: { leadId: lead.id, direction: 'incoming', channel: 'telegram', text: text.slice(0, MAX_TEXT), status: 'received' } });
     // Одно письмо на серию: следующее — после того как менеджер прочитал предыдущие
     if (config.alertEmail && unreadBefore === 0) {
-      await this.mail
-        .send('premium.lead_message', config.alertEmail, {
+      await this.mail.later('premium.lead_message', config.alertEmail, {
           'lead.name': lead.name, 'lead.no': premiumLeadNo(lead.no), text: text.slice(0, 1000), adminUrl: `${config.webOrigin}/admin/premium/${lead.id}`,
-        })
-        .catch((e: Error) => this.logger.error(`premium message mail: ${e.message}`));
+        });
     }
     return true;
   }

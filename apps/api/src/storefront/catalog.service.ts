@@ -66,16 +66,16 @@ export class CatalogService {
   /** Короткий кэш в Redis для тяжёлых расчётов выдачи (ТЗ §11: p95 каталога ≤ 300 мс). */
   async cached<T>(key: string, ttlS: number, load: () => Promise<T>): Promise<T> {
     if (process.env.CATALOG_CACHE === 'off') return load();
-    const ver = (await this.redis.client.get(CATALOG_VERSION_KEY)) ?? '0';
+    const ver = (await this.redis.soft((c) => c.get(CATALOG_VERSION_KEY))) ?? '0';
     const k = `catalog:v${ver}:${key}`;
     // Одновременные промахи по одному ключу ждут один расчёт, а не считают его каждый (лавина на холодном кэше).
     const running = this.inflight.get(k);
     if (running) return running as Promise<T>;
     const task = (async () => {
-      const hit = await this.redis.client.get(k);
-      if (hit) return JSON.parse(hit) as T;
+      const hit = await this.redis.cacheGet<T>(k);
+      if (hit !== undefined) return hit;
       const value = await load();
-      await this.redis.client.set(k, JSON.stringify(value), 'EX', ttlS);
+      await this.redis.cacheSet(k, value, ttlS);
       return value;
     })().finally(() => this.inflight.delete(k));
     this.inflight.set(k, task);

@@ -21,12 +21,20 @@ export type CreateDeliveryOrder = {
 
 export type DeliveryOrderState = { trackNo: string | null; statusCode: string | null; status: ShipmentStatus | null; statusName: string | null };
 
+/** Проверка заказа СДЭК идёт уже после ответа на создание: pending — ещё не закончена */
+export type DeliveryOrderCheck = { state: 'ok' | 'pending' } | { state: 'invalid'; reason: string };
+
+/** Ошибки методов: ExternalUnavailable — итог неизвестен (таймаут, 5xx, мусор в ответе), ExternalRefused — явный отказ. */
 export interface DeliveryProvider {
   readonly name: 'fake' | 'cdek';
   cities(query: string): Promise<City[]>;
   points(cityCode: number): Promise<Point[]>;
   quote(fromCityCode: number, toCityCode: number, parcel: Parcel): Promise<Quote[]>;
   createOrder(input: CreateDeliveryOrder): Promise<{ uuid: string }>;
+  /** Итог проверки созданного заказа; ждёт её недолго */
+  checkOrder(uuid: string): Promise<DeliveryOrderCheck>;
+  /** Заказ по нашему номеру отправления — если ответ на создание не дошёл; null — такого нет */
+  findOrder(number: string): Promise<string | null>;
   getOrder(uuid: string): Promise<DeliveryOrderState>;
   /** PDF накладной (waybill) или этикеток (barcode) */
   print(uuid: string, kind: 'waybill' | 'barcode'): Promise<Buffer>;

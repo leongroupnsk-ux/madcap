@@ -28,10 +28,10 @@ export class DeliveryService {
   ) {}
 
   private async cached<T>(key: string, ttlS: number, load: () => Promise<T>): Promise<T> {
-    const hit = await this.redis.client.get(key);
-    if (hit) return JSON.parse(hit) as T;
+    const hit = await this.redis.cacheGet<T>(key);
+    if (hit !== undefined) return hit;
     const value = await load();
-    await this.redis.client.set(key, JSON.stringify(value), 'EX', ttlS);
+    await this.redis.cacheSet(key, value, ttlS);
     return value;
   }
 
@@ -56,13 +56,10 @@ export class DeliveryService {
    * Ошибка СДЭК не кэшируется: следующий запрос попробует снова.
    */
   async estimate(from: number, to: number, parcel: Parcel): Promise<{ pvz: Quote | null; courier: Quote | null }> {
-    const key = `dlv:${this.provider.name}:estimate:${from}:${to}:${parcel.weightG}`;
-    const hit = await this.redis.client.get(key);
-    if (hit) return JSON.parse(hit) as { pvz: Quote | null; courier: Quote | null };
-    const quotes = await this.provider.quote(from, to, parcel);
-    const cheapest = (type: Quote['type']) => quotes.filter((q) => q.type === type).sort((a, b) => a.price - b.price)[0] ?? null;
-    const value = { pvz: cheapest('pvz'), courier: cheapest('courier') };
-    await this.redis.client.set(key, JSON.stringify(value), 'EX', 3600);
-    return value;
+    return this.cached(`dlv:${this.provider.name}:estimate:${from}:${to}:${parcel.weightG}`, 3600, async () => {
+      const quotes = await this.provider.quote(from, to, parcel);
+      const cheapest = (type: Quote['type']) => quotes.filter((q) => q.type === type).sort((a, b) => a.price - b.price)[0] ?? null;
+      return { pvz: cheapest('pvz'), courier: cheapest('courier') };
+    });
   }
 }

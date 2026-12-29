@@ -1,6 +1,6 @@
 'use client';
 
-import { SHIPMENT_STATUS_LABEL, formatRub } from '@aesculap/shared';
+import { SHIPMENT_STATUS_LABEL, dateRu, formatRub } from '@aesculap/shared';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
@@ -211,7 +211,7 @@ export function OrdersTable() {
                   </td>
                   <td data-label="Доставка">
                     {r.deliveryType === 'pvz' ? 'ПВЗ СДЭК' : 'Курьер'} · {r.address}
-                    <div className={s.sub}>{r.eta ? new Date(r.eta).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' }) : `оплачен ${new Date(r.paidAt ?? r.createdAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}`}</div>
+                    <div className={s.sub}>{r.eta ? dateRu(r.eta) : `оплачен ${dateRu(r.paidAt ?? r.createdAt)}`}</div>
                   </td>
                   <td data-label="Статус">
                     <StatusBadge status={r.status} overdue={r.overdue} />

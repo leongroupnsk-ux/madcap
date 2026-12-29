@@ -1,5 +1,6 @@
 'use client';
 
+import { dateTimeRu } from '@aesculap/shared/format';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
@@ -7,7 +8,7 @@ import { Alert, Chip } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 
 type Row = { id: string; name: string; question: string; sharePhotos: boolean; createdAt: string; answeredAt: string | null };
-const date = (d: string) => new Date(d).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+const date = (d: string) => dateTimeRu(d);
 
 /** Очередь вопросов покупателей стилисту (ТЗ §8) */
 export default function AdminStylistPage() {

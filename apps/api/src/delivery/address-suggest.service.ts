@@ -61,8 +61,8 @@ export class AddressSuggestService {
     const inCity = city?.trim().slice(0, 60) || undefined;
     if (!this.enabled || query.length < 3) return [];
     const key = `dadata:addr:${sha256(`${inCity ?? ''}|${query.toLowerCase()}`)}`;
-    const hit = await this.redis.client.get(key);
-    if (hit) return JSON.parse(hit) as AddressSuggestion[];
+    const hit = await this.redis.cacheGet<AddressSuggestion[]>(key);
+    if (hit) return hit;
 
     const rows = await this.call<{ suggestions?: DadataAddress[] }>('/suggest/address', {
       query,
@@ -91,7 +91,7 @@ export class AddressSuggestService {
         cityCode: await this.cdekCityCode(d.settlement_kladr_id ?? d.city_kladr_id ?? null, cityName, d.region_with_type ?? null),
       });
     }
-    await this.redis.client.set(key, JSON.stringify(list), 'EX', CACHE_TTL);
+    await this.redis.cacheSet(key, list, CACHE_TTL);
     return list;
   }
 
@@ -102,11 +102,11 @@ export class AddressSuggestService {
   private async cdekCityCode(kladr: string | null, city: string, region: string | null): Promise<number | null> {
     if (kladr) {
       const key = `dadata:cdek:${kladr}`;
-      const cached = await this.redis.client.get(key);
+      const cached = await this.redis.soft((c) => c.get(key));
       if (cached) return cached === '0' ? null : Number(cached);
       const res = await this.call<{ suggestions?: { data?: { cdek_id?: string | null } }[] }>('/findById/delivery', { query: kladr });
       const id = Number(res?.suggestions?.[0]?.data?.cdek_id);
-      if (res) await this.redis.client.set(key, Number.isFinite(id) && id > 0 ? String(id) : '0', 'EX', CDEK_ID_TTL);
+      if (res) await this.redis.soft((c) => c.set(key, Number.isFinite(id) && id > 0 ? String(id) : '0', 'EX', CDEK_ID_TTL));
       if (Number.isFinite(id) && id > 0) return id;
     }
     try {

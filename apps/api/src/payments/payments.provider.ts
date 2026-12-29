@@ -30,6 +30,8 @@ export type PaymentState = {
   /** «Карта •••• 1234» / «СБП» */
   method: string | null;
   metadata: Record<string, string>;
+  /** Сколько по этому платежу уже возвращено */
+  refunded: number;
 };
 
 export type CreateRefund = {
@@ -42,11 +44,30 @@ export type CreateRefund = {
   receipt: Receipt;
 };
 
+export type RefundState = {
+  id: string;
+  status: 'pending' | 'succeeded' | 'canceled';
+  /** Почему возврат отменён (только у canceled) */
+  cancelReason?: string | null;
+};
+
+/**
+ * Возврат из списка платёжки. key — наш ключ, с которым он создавался; null — создан не нами или в кабинете.
+ * accounts — магазины поставщиков, с которых списаны деньги; пусто — платёжка их не назвала.
+ */
+export type ListedRefund = RefundState & { amount: number; key: string | null; createdAt: Date; accounts: string[] };
+
+/**
+ * Ошибки методов: ExternalUnavailable — итог неизвестен (таймаут, 5xx), ExternalRefused — явный отказ (4xx).
+ */
 export interface PaymentsProvider {
   readonly name: 'fake' | 'yookassa';
   createPayment(input: CreatePayment): Promise<{ id: string; status: PaymentState['status']; confirmationUrl: string | null }>;
   getPayment(id: string): Promise<PaymentState>;
-  createRefund(input: CreateRefund): Promise<{ id: string; status: 'pending' | 'succeeded' | 'canceled' }>;
+  createRefund(input: CreateRefund): Promise<RefundState>;
+  getRefund(id: string): Promise<RefundState>;
+  /** Все возвраты по платежу: так находим возврат, ответ на создание которого не дошёл */
+  listRefunds(paymentId: string): Promise<ListedRefund[]>;
 }
 
 export const PAYMENTS_PROVIDER = Symbol('PAYMENTS_PROVIDER');

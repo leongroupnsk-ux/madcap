@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { mskInput } from '@aesculap/shared';
 import type { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/common/prisma.service';
@@ -167,7 +169,7 @@ describe('заказ, оплата, доставка, возвраты и вып
 
     const pay2 = (await supA.agent.get('/api/supplier/payouts')).body;
     expect(pay2.items.map((p: any) => p.transferred).sort()).toEqual([-360000, 720000].sort());
-    const month = new Date().toISOString().slice(0, 7);
+    const month = mskInput(new Date()).slice(0, 7);
     const csv = await supA.agent.get(`/api/supplier/payouts/report?month=${month}`).expect(200);
     expect(csv.text).toContain('Возврат');
     expect(csv.text).toContain('7200,00');
@@ -206,7 +208,11 @@ describe('заказ, оплата, доставка, возвраты и вып
 
     await pay(confirmationUrl);
     expect((await buyer.get(`/api/orders/${number}`)).body.status).toBe('cancelled');
-    expect(await prisma.refund.findFirstOrThrow()).toMatchObject({ amount: o.total, reason: 'Повторный или поздний платёж' });
+    // По возврату на каждое отправление: деньги за товар и доставку списываются с того магазина, куда ушли
+    const back = await prisma.refund.findMany({ where: { orderId: o.id } });
+    expect(back).toHaveLength(2);
+    expect(back.reduce((sum, r) => sum + r.amount, 0)).toBe(o.total);
+    for (const r of back) expect(r).toMatchObject({ status: 'succeeded', reason: 'Повторный или поздний платёж' });
   });
 
   it('неуспешная оплата → повторная попытка новым платежом', async () => {
@@ -280,10 +286,10 @@ describe('заказ, оплата, доставка, возвраты и вып
     // Отправление 2: частичный возврат за брак и доставка — только один раз
     const view = (await admin.get(`/api/admin/orders/${number}`)).body;
     const itemB = view.shipments[1].items[0];
-    const refunded = await admin.post(`/api/admin/orders/${number}/shipments/2/refund`).set('Origin', ORIGIN).send({ items: [{ itemId: itemB.id, qty: 1 }], withDelivery: true, reason: 'Брак шва' }).expect(200);
+    const refunded = await admin.post(`/api/admin/orders/${number}/shipments/2/refund`).set('Origin', ORIGIN).send({ requestId: randomUUID(), items: [{ itemId: itemB.id, qty: 1 }], withDelivery: true, reason: 'Брак шва' }).expect(200);
     expect(refunded.body.shipments[1].items[0].returnedQty).toBe(1);
-    expect((await admin.post(`/api/admin/orders/${number}/shipments/2/refund`).set('Origin', ORIGIN).send({ items: [], withDelivery: true, reason: 'Ещё раз' })).status).toBe(400);
-    expect((await admin.post(`/api/admin/orders/${number}/shipments/2/refund`).set('Origin', ORIGIN).send({ items: [{ itemId: itemB.id, qty: 1 }], reason: 'Сверх' })).status).toBe(400);
+    expect((await admin.post(`/api/admin/orders/${number}/shipments/2/refund`).set('Origin', ORIGIN).send({ requestId: randomUUID(), items: [], withDelivery: true, reason: 'Ещё раз' })).status).toBe(400);
+    expect((await admin.post(`/api/admin/orders/${number}/shipments/2/refund`).set('Origin', ORIGIN).send({ requestId: randomUUID(), items: [{ itemId: itemB.id, qty: 1 }], reason: 'Сверх' })).status).toBe(400);
     const sB = await shipmentOf(supB.supplierId);
     expect(refunded.body.refunds.at(-1).amount).toBe(300000 + sB.deliveryPrice);
     expect(await prisma.auditLog.count({ where: { action: { in: ['order.cancel.admin', 'order.refund.admin', 'order.payment.sync'] } } })).toBe(3);
@@ -351,7 +357,7 @@ describe('заказ, оплата, доставка, возвраты и вып
     await admin.post(`/api/admin/payouts/registry/${reg.id}/paid`).set('Origin', ORIGIN).expect(200);
     expect((await admin.post(`/api/admin/payouts/registry/${reg.id}/paid`).set('Origin', ORIGIN)).status).toBe(400);
     expect((await admin.post(`/api/admin/payouts/registry/${reg.id}/cancel`).set('Origin', ORIGIN)).status).toBe(400);
-    const report = await supA.agent.get(`/api/supplier/payouts/report?month=${new Date().toISOString().slice(0, 7)}`).expect(200);
+    const report = await supA.agent.get(`/api/supplier/payouts/report?month=${mskInput(new Date()).slice(0, 7)}`).expect(200);
     expect(report.text).toContain(`Реестр ${reg.number}, оплачен`);
 
     // Обратно на сплит: новые заказы снова с transfers

@@ -1,6 +1,6 @@
 'use client';
 
-import { formatRub, plural } from '@aesculap/shared/format';
+import { dateRu, formatRub, plural } from '@aesculap/shared/format';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { addToCart } from '@/lib/cart';
@@ -92,7 +92,7 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
       </div>
       {product.promo && (
         <div className={p.promo}>
-          Акция «{product.promo.badge}» — цена действует до {new Date(product.promo.endsAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}
+          Акция «{product.promo.badge}» — цена действует до {dateRu(product.promo.endsAt)}
         </div>
       )}
 

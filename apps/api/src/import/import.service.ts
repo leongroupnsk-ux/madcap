@@ -1,10 +1,10 @@
 import { NotificationsService } from '../notifications/notifications.service';
-import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { MIN_PHOTOS, toKopecks } from '@aesculap/shared';
 import { Prisma, type Gender, type ImportJob, type ImportStatus, type Supplier, type User } from '@prisma/client';
 import { readFile } from 'node:fs/promises';
 import { AuditService } from '../common/audit.service';
-import { JobsService } from '../common/jobs.service';
+import { JobsService, type JobRun } from '../common/jobs.service';
 import { MailService } from '../common/mail.service';
 import { RateLimitService } from '../common/rate-limit.service';
 import { repriceSales } from '../promotions/price';
@@ -23,9 +23,12 @@ import { parseInWorker } from './parse-worker';
 const MAX_PHOTO_LINKS = 20;
 /** 10 000 предложений с описаниями — до 15 МБ */
 const MAX_FEED_MB = 20;
-const FEED_RUNNING: ImportStatus[] = ['queued', 'checking', 'applying'];
-/** Синк самого большого фида занимает минуты; дольше двух часов — значит, его прервали */
-const FEED_STUCK_MS = 2 * 3_600_000;
+const RUNNING: ImportStatus[] = ['queued', 'checking', 'applying'];
+/** Самый большой импорт занимает минуты; шаг длится дольше двух часов — значит, его прервали */
+const STUCK_MS = 2 * 3_600_000;
+/** Фото качается с чужого сервера: сбой там — ещё две попытки, через минуту и через две */
+const PHOTO_ATTEMPTS = 3;
+const PHOTO_BACKOFF_MS = 60_000;
 const MAX_ERRORS = 200;
 /** Проверка, каким фидам пора синхронизироваться, — раз в 10 минут; частота фида — 1, 6 или 24 ч (не чаще раза в час) */
 const FEED_TICK_MS = 10 * 60_000;
@@ -53,6 +56,9 @@ const num = (s: string | undefined) => Number((s ?? '').replace(/\s/g, '').repla
 export class ImportService implements OnModuleInit {
   private readonly logger = new Logger('Import');
 
+  /** Шаги импортов, которые идут сейчас: «check:<id>», «apply:<id>» */
+  private readonly running = new Set<string>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
@@ -66,15 +72,63 @@ export class ImportService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    this.jobs.register('import:check', (d: { jobId: string }) => this.check(d.jobId));
-    this.jobs.register('import:apply', (d: { jobId: string }) => this.apply(d.jobId));
-    this.jobs.register('import:photo', (d: { jobId: string; productId: string; url: string }) => this.fetchPhoto(d));
+    this.jobs.register('import:check', (d: { jobId: string }, run: JobRun) => this.alone(`check:${d.jobId}`, () => this.check(d.jobId, run.resumed)));
+    this.jobs.register('import:apply', (d: { jobId: string }, run: JobRun) => this.alone(`apply:${d.jobId}`, () => this.apply(d.jobId, run.resumed)));
+    this.jobs.register('import:photo', (d: { jobId: string; productId: string; url: string }, run: JobRun) => this.fetchPhoto(d, run.last), { lane: 'photos' });
     // Имя задачи прежнее: планировщик в Redis обновится с «раз в 6 ч» на «раз в 10 мин»
-    this.jobs.register('yml:sync-all', () => this.syncDueFeeds().then(() => undefined));
+    this.jobs.register('yml:sync-all', async () => {
+      await this.closeInterrupted();
+      await this.syncDueFeeds();
+    });
     await this.jobs.repeat('yml:sync-all', FEED_TICK_MS);
   }
 
   // ─── запуск ──────────────────────────────────────────────────────────
+
+  /**
+   * Долгий обрыв связи с Redis — и очередь считает задачу брошенной и отдаёт её второй раз, хотя первая ещё пишет
+   * товары. Вторая уходит: сервер API один, и всё, что идёт, видно здесь. Шаги различаются: запись может начаться
+   * раньше, чем поставившая её проверка завершится.
+   */
+  private async alone(step: string, run: () => Promise<void>) {
+    if (this.running.has(step)) return;
+    this.running.add(step);
+    try {
+      await run();
+    } finally {
+      this.running.delete(step);
+    }
+  }
+
+  /**
+   * Перезапуск сервера посреди импорта продолжает его с того же шага (очередь отдаёт прерванную задачу снова). Если не
+   * вышло и это, импорт остался бы «идущим» навсегда: через два часа закрываем его, и поставщик может начать заново.
+   */
+  async closeInterrupted(now = new Date(), supplierId?: string) {
+    const old = new Date(now.getTime() - STUCK_MS);
+    const r = await this.prisma.importJob.updateMany({
+      where: {
+        ...(supplierId ? { supplierId } : {}),
+        status: { in: RUNNING },
+        OR: [{ stepAt: { lt: old } }, { stepAt: null, createdAt: { lt: old } }],
+      },
+      data: { status: 'failed', failReason: 'Импорт прерван. Запустите его ещё раз.' },
+    });
+    if (r.count) this.logger.warn(`Прерванных импортов закрыто: ${r.count}`);
+  }
+
+  /** Очередь недоступна — импорт не начнётся: сразу говорим об этом, а не оставляем его «в очереди» */
+  private async start(name: 'import:check' | 'import:apply', jobId: string) {
+    try {
+      // Проверка, не сумевшая даже начаться (перезапускалась база), повторяется 7 минут: иначе импорт остался бы «в очереди»
+      await this.jobs.enqueue(name, { jobId }, name === 'import:check' ? { attempts: 5, backoffMs: 30_000 } : { attempts: 1 });
+    } catch (e) {
+      if (this.jobs.inline) throw e;
+      this.logger.error(`${name} ${jobId}: ${(e as Error).message}`);
+      if (name === 'import:check') await this.prisma.importJob.updateMany({ where: { id: jobId, status: 'queued' }, data: { status: 'failed', failReason: 'Сервис импорта временно недоступен. Повторите через несколько минут.' } });
+      throw new ServiceUnavailableException({ message: 'Сервис импорта временно недоступен. Повторите через несколько минут.' });
+    }
+  }
 
   async uploadFile(supplier: Supplier, file: { originalname: string; buffer: Buffer }, actor: User) {
     const ext = file.originalname.toLowerCase().split('.').pop();
@@ -84,7 +138,7 @@ export class ImportService implements OnModuleInit {
     await this.storage.put(fileKey, file.buffer);
     await this.prisma.importJob.update({ where: { id: job.id }, data: { fileKey } });
     await this.audit.log(actor.id, 'import.upload', 'import_job', job.id, { fileName: job.fileName });
-    await this.jobs.enqueue('import:check', { jobId: job.id }, { attempts: 1 });
+    await this.start('import:check', job.id);
     return this.view(await this.prisma.importJob.findUniqueOrThrow({ where: { id: job.id } }));
   }
 
@@ -105,15 +159,13 @@ export class ImportService implements OnModuleInit {
     const supplier = await this.prisma.supplier.findUniqueOrThrow({ where: { id: supplierId } });
     if (!supplier.ymlFeedUrl) throw new BadRequestException({ message: 'Ссылка на фид не указана' });
     // Перезапуск сервера посреди синка оставлял импорт «идущим» навсегда, и фид больше не обновлялся
-    await this.prisma.importJob.updateMany({
-      where: { supplierId, source: 'yml', status: { in: FEED_RUNNING }, createdAt: { lt: new Date(now.getTime() - FEED_STUCK_MS) } },
-      data: { status: 'failed', failReason: 'Синхронизация прервана. Запущена заново.' },
-    });
-    const running = await this.prisma.importJob.findFirst({ where: { supplierId, source: 'yml', status: { in: FEED_RUNNING } }, omit: { payload: true } });
+    await this.closeInterrupted(now, supplierId);
+    const running = await this.prisma.importJob.findFirst({ where: { supplierId, source: 'yml', status: { in: RUNNING } }, omit: { payload: true } });
     if (running) return this.view(running);
-    await this.prisma.supplierFeedSchedule.upsert({ where: { supplierId }, create: { supplierId, lastRunAt: now }, update: { lastRunAt: now } });
     const job = await this.prisma.importJob.create({ data: { supplierId, source: 'yml', feedUrl: supplier.ymlFeedUrl, fileName: 'YML-фид', autoApply: true } });
-    await this.jobs.enqueue('import:check', { jobId: job.id }, { attempts: 1 });
+    await this.start('import:check', job.id);
+    // Только после постановки: иначе минутный сбой очереди отложил бы фид на весь срок, до суток
+    await this.prisma.supplierFeedSchedule.upsert({ where: { supplierId }, create: { supplierId, lastRunAt: now }, update: { lastRunAt: now } });
     return this.view(await this.prisma.importJob.findUniqueOrThrow({ where: { id: job.id } }));
   }
 
@@ -206,16 +258,18 @@ export class ImportService implements OnModuleInit {
     if (job.status !== 'checked') throw new BadRequestException({ message: 'Импорт ещё не проверен или уже применён' });
     if (job.totalRows - job.errorRows === 0) throw new BadRequestException({ message: 'Нет строк без ошибок' });
     await this.audit.log(actor.id, 'import.apply', 'import_job', jobId);
-    await this.jobs.enqueue('import:apply', { jobId }, { attempts: 1 });
+    await this.start('import:apply', jobId);
     return this.view(await this.getJob(supplier.id, jobId));
   }
 
   // ─── проверка (dry-run) ──────────────────────────────────────────────
 
-  async check(jobId: string) {
+  async check(jobId: string, resumed = false) {
     const job = await this.prisma.importJob.findUniqueOrThrow({ where: { id: jobId } });
+    // Прервались между проверкой и записью — остаётся поставить запись в очередь
+    if (resumed && job.status === 'checked' && job.autoApply && job.totalRows > job.errorRows) return this.queueApply(jobId);
     // Импорт уже закрыт как прерванный (syncFeed), пока задача ждала очереди: вместо него идёт новый
-    const taken = await this.prisma.importJob.updateMany({ where: { id: jobId, status: { in: ['queued', 'checking'] } }, data: { status: 'checking' } });
+    const taken = await this.prisma.importJob.updateMany({ where: { id: jobId, status: { in: ['queued', 'checking'] } }, data: { status: 'checking', stepAt: new Date() } });
     if (!taken.count) return;
     try {
       const rows = await this.readRows(job);
@@ -237,13 +291,17 @@ export class ImportService implements OnModuleInit {
         },
       });
       if (job.autoApply && validRows === 0) throw new ParseError(rows.length ? 'в фиде нет ни одной строки без ошибок' : 'в фиде нет товаров');
-      if (job.autoApply) await this.jobs.enqueue('import:apply', { jobId }, { attempts: 1 });
+      if (job.autoApply) await this.queueApply(jobId);
     } catch (e) {
       const message = e instanceof ParseError || e instanceof RemoteFetchError ? e.message : 'Внутренняя ошибка при чтении файла';
       if (!(e instanceof ParseError || e instanceof RemoteFetchError)) this.logger.error(`check ${jobId}: ${(e as Error).stack}`);
       await this.prisma.importJob.update({ where: { id: jobId }, data: { status: 'failed', failReason: message } });
       if (job.source === 'yml') await this.feedFailed(job.supplierId, message);
     }
+  }
+
+  private queueApply(jobId: string) {
+    return this.jobs.enqueue('import:apply', { jobId }, { attempts: 1, patient: true });
   }
 
   private async readRows(job: ImportJob): Promise<RawRow[]> {
@@ -332,9 +390,10 @@ export class ImportService implements OnModuleInit {
 
   // ─── применение ──────────────────────────────────────────────────────
 
-  async apply(jobId: string) {
+  /** resumed — запись прервал перезапуск: продолжаем. Товары пишутся по внешнему коду, повтор их не удваивает. */
+  async apply(jobId: string, resumed = false) {
     const job = await this.prisma.importJob.findUniqueOrThrow({ where: { id: jobId } });
-    const taken = await this.prisma.importJob.updateMany({ where: { id: jobId, status: 'checked' }, data: { status: 'applying' } });
+    const taken = await this.prisma.importJob.updateMany({ where: { id: jobId, status: resumed ? { in: ['checked', 'applying'] } : 'checked' }, data: { status: 'applying', stepAt: new Date() } });
     if (!taken.count) return;
     const groups = (job.payload ?? []) as unknown as ProductGroup[];
     const source = job.source === 'yml' ? 'yml' : 'file';
@@ -345,7 +404,7 @@ export class ImportService implements OnModuleInit {
         brandIds.set(lower(g.brand), brandId);
         await this.applyGroup(job, g, brandId, source);
       }
-      if (job.source === 'yml') {
+      if (job.source === 'yml' && groups.length) {
         // Позиции, пропавшие из полного фида, — нет в наличии.
         const skus = groups.flatMap((g) => g.variants.map((v) => v.sku));
         await this.prisma.productVariant.updateMany({ where: { product: { supplierId: job.supplierId, source: 'yml' }, sku: { notIn: skus } }, data: { stock: 0 } });
@@ -426,15 +485,17 @@ export class ImportService implements OnModuleInit {
     if (canTouchMedia) {
       const have = new Set(product.media.map((m) => m.sourceUrl));
       for (const url of g.photos.slice(0, 8)) {
-        if (!have.has(url)) await this.jobs.enqueue('import:photo', { jobId: job.id, productId: product.id, url }, { attempts: 2 });
+        if (!have.has(url)) await this.jobs.enqueue('import:photo', { jobId: job.id, productId: product.id, url }, { attempts: PHOTO_ATTEMPTS, backoffMs: PHOTO_BACKOFF_MS, patient: true });
       }
     }
   }
 
-  private async fetchPhoto(d: { jobId: string; productId: string; url: string }) {
+  private async fetchPhoto(d: { jobId: string; productId: string; url: string }, last: boolean) {
     try {
       await this.media.addPhotoFromUrl(d.productId, d.url);
     } catch (e) {
+      // Чужой сервер не ответил — попробуем позже; в отчёт пишем, когда попытки кончились
+      if (e instanceof RemoteFetchError && e.transient && !last) throw e;
       const message = e instanceof RemoteFetchError || e instanceof BadRequestException ? (e instanceof BadRequestException ? String((e.getResponse() as { message?: string }).message) : e.message) : 'не удалось обработать';
       const entry = JSON.stringify([{ row: 0, field: 'photos', message: `${d.url} — ${message}` }]);
       await this.prisma.$executeRaw`UPDATE import_jobs SET errors = errors || ${entry}::jsonb WHERE id = ${d.jobId}::uuid AND jsonb_array_length(errors) < ${MAX_ERRORS}`;

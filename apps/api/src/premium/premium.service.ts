@@ -183,14 +183,11 @@ export class PremiumService {
     // Telegram: одноразовая ссылка на бота — на экране подтверждения и в письме (если есть аккаунт с email)
     const tg = input.contact === 'telegram' ? await this.messages.issueLink(lead.id) : null;
     if (tg && user && !user.deletedAt) {
-      await this.mail
-        .send('premium.lead_telegram', user.email, { name: input.name, 'lead.no': premiumLeadNo(lead.no), telegramUrl: tg.url, days: String(PREMIUM_TELEGRAM_LINK_DAYS) })
-        .catch((e) => this.logger.error(`premium telegram mail: ${e.message}`));
+      await this.mail.later('premium.lead_telegram', user.email, { name: input.name, 'lead.no': premiumLeadNo(lead.no), telegramUrl: tg.url, days: String(PREMIUM_TELEGRAM_LINK_DAYS) });
     }
     if (config.alertEmail) {
       const lines = snapshot.items.map((i) => `• ${i.slotLabel}: ${i.title} (${i.brand}), ${i.color}, ${i.size} — ${formatRub(i.price)}`);
-      await this.mail
-        .send('premium.lead_manager', config.alertEmail, {
+      await this.mail.later('premium.lead_manager', config.alertEmail, {
           'lead.name': `${input.name} (заявка ${premiumLeadNo(lead.no)})`,
           'lead.phone': input.phone,
           'lead.contact': PREMIUM_CONTACTS[input.contact],
@@ -198,8 +195,7 @@ export class PremiumService {
           items: lines.join('\n'),
           total: formatRub(snapshot.total),
           adminUrl: `${config.webOrigin}/admin/premium/${lead.id}`,
-        })
-        .catch((e) => this.logger.error(`premium lead mail: ${e.message}`));
+        });
     }
     return { id: lead.id, no: lead.no, ok: true, telegramUrl: tg?.url ?? null };
   }

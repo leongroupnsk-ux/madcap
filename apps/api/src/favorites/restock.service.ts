@@ -3,6 +3,8 @@ import type { Prisma, User } from '@prisma/client';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { AuditService } from '../common/audit.service';
 import { JobsService } from '../common/jobs.service';
+import { eachUntilOutage, reasonOf } from '../common/external';
+import { MailRejected } from '../common/mail.service';
 import { MailTemplatesService } from '../common/mail-templates.service';
 import { PrismaService } from '../common/prisma.service';
 import { config } from '../config';
@@ -77,14 +79,12 @@ export class RestockService implements OnApplicationBootstrap {
     });
     // Гостю — подтверждение со ссылкой отписки: если email ввёл кто-то другой, владелец адреса отпишется в один клик
     if (!user) {
-      await this.mail
-        .send('restock.confirm', email, {
+      await this.mail.later('restock.confirm', email, {
           'product.title': variant.product.title,
           variant: variantLabel(variant),
           productUrl: `${config.webOrigin}/product/${variant.product.slug}`,
           unsubscribeUrl: `${config.webOrigin}/restock/unsubscribe?token=${restockToken(sub.id)}`,
-        })
-        .catch((e: Error) => this.logger.warn(`Подтверждение подписки ${sub.id}: ${e.message}`));
+        });
     }
     return { ok: true, email: user ? email : maskEmail(email) };
   }
@@ -157,27 +157,32 @@ export class RestockService implements OnApplicationBootstrap {
       take: 1000,
     });
     let sent = 0;
-    for (const s of due) {
-      // Сначала «занять» подписку — параллельная задача не пришлёт второе письмо
-      const claimed = await this.prisma.restockSubscription.updateMany({ where: { id: s.id, ...OPEN }, data: { notifiedAt: new Date() } });
-      if (!claimed.count) continue;
-      const url = `${config.webOrigin}/product/${s.variant.product.slug}`;
-      try {
-        await this.mail.send(
-          'restock.available',
-          s.email,
-          { 'product.title': s.variant.product.title, variant: variantLabel(s.variant), productUrl: url, unsubscribeUrl: `${config.webOrigin}/restock/unsubscribe?token=${restockToken(s.id)}` },
-          {
-            headers: { 'List-Unsubscribe': `<${config.webOrigin}/api/restock/unsubscribe?token=${restockToken(s.id)}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' },
-          },
-        );
-        sent++;
-      } catch (e) {
-        // Письмо не ушло — подписка снова открыта, следующая проверка повторит
-        await this.prisma.restockSubscription.update({ where: { id: s.id }, data: { notifiedAt: null } });
-        this.logger.warn(`Письмо о поступлении ${s.id}: ${(e as Error).message}`);
-      }
-    }
+    const all = await eachUntilOutage(
+      due,
+      async (s) => {
+        // Сначала «занять» подписку — параллельная задача не пришлёт второе письмо
+        const claimed = await this.prisma.restockSubscription.updateMany({ where: { id: s.id, ...OPEN }, data: { notifiedAt: new Date() } });
+        if (!claimed.count) return;
+        const url = `${config.webOrigin}/product/${s.variant.product.slug}`;
+        try {
+          await this.mail.send(
+            'restock.available',
+            s.email,
+            { 'product.title': s.variant.product.title, variant: variantLabel(s.variant), productUrl: url, unsubscribeUrl: `${config.webOrigin}/restock/unsubscribe?token=${restockToken(s.id)}` },
+            {
+              headers: { 'List-Unsubscribe': `<${config.webOrigin}/api/restock/unsubscribe?token=${restockToken(s.id)}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' },
+            },
+          );
+          sent++;
+        } catch (e) {
+          // Адреса нет — подписка закрыта. Письмо не ушло — она снова открыта, следующая проверка повторит
+          if (!(e instanceof MailRejected)) await this.prisma.restockSubscription.update({ where: { id: s.id }, data: { notifiedAt: null } });
+          throw e;
+        }
+      },
+      (s, e) => this.logger.warn(`Письмо о поступлении ${s.id}: ${reasonOf(e)}`),
+    );
+    if (!all) this.logger.warn('Почта недоступна: остальные письма о поступлении уйдут при следующей проверке');
     if (sent) this.logger.log(`Письма о поступлении: ${sent}`);
     return { sent };
   }

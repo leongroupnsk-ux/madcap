@@ -1,6 +1,7 @@
 import { BadGatewayException, Logger } from '@nestjs/common';
+import { ExternalRefused, ExternalUnavailable } from '../common/external';
 import { config } from '../config';
-import { mapCdekStatus, type City, type CreateDeliveryOrder, type DeliveryOrderState, type DeliveryProvider, type Parcel, type Point, type Quote } from './delivery.provider';
+import { mapCdekStatus, type City, type CreateDeliveryOrder, type DeliveryOrderCheck, type DeliveryOrderState, type DeliveryProvider, type Parcel, type Point, type Quote } from './delivery.provider';
 
 /** Тарифы «Посылка»: склад-склад (до ПВЗ) и склад-дверь (курьер); запасные — «Экспресс». */
 const TARIFFS = { pvz: [136, 483], courier: [137, 482] } as const;
@@ -17,33 +18,44 @@ export class CdekProvider implements DeliveryProvider {
   private async auth(): Promise<string> {
     if (this.token && this.token.until > Date.now()) return this.token.value;
     const { cdekUrl, cdekClientId, cdekSecret } = config.delivery;
-    const res = await fetch(`${cdekUrl}/oauth/token`, {
+    const body = await this.request<{ access_token: string; expires_in: number }>(`${cdekUrl}/oauth/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ grant_type: 'client_credentials', client_id: cdekClientId, client_secret: cdekSecret }),
       signal: AbortSignal.timeout(15000),
     });
-    if (!res.ok) throw new BadGatewayException({ message: 'СДЭК: не удалось авторизоваться' });
-    const body = (await res.json()) as { access_token: string; expires_in: number };
     this.token = { value: body.access_token, until: Date.now() + (body.expires_in - 60) * 1000 };
     return body.access_token;
   }
 
   private async call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
-    const res = await fetch(`${config.delivery.cdekUrl}${path}`, {
+    const token = await this.auth();
+    return this.request<T>(`${config.delivery.cdekUrl}${path}`, {
       method,
-      headers: { Authorization: `Bearer ${await this.auth()}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(20000),
     });
-    const text = await res.text();
-    const json = text ? JSON.parse(text) : {};
-    if (!res.ok) {
-      const err = json?.requests?.[0]?.errors?.[0]?.message ?? json?.errors?.[0]?.message ?? res.statusText;
-      this.logger.warn(`${method} ${path} → ${res.status}: ${err}`);
-      throw new BadGatewayException({ message: `СДЭК: ${err}` });
+  }
+
+  private async request<T>(url: string, init: RequestInit): Promise<T> {
+    const what = `${init.method} ${url.slice(config.delivery.cdekUrl.length)}`;
+    let res: Response;
+    let json: any;
+    try {
+      res = await fetch(url, init);
+      const text = await res.text();
+      // При сбоях СДЭК отвечает страницей HTML — это тоже «нет ответа»
+      json = text ? JSON.parse(text) : {};
+    } catch (e) {
+      this.logger.warn(`${what} → нет ответа: ${(e as Error).message}`);
+      throw new ExternalUnavailable('СДЭК не отвечает, попробуйте через несколько минут', `СДЭК не ответил: ${(e as Error).message}`);
     }
-    return json as T;
+    if (res.ok) return json as T;
+    const err = json?.requests?.[0]?.errors?.[0]?.message ?? json?.errors?.[0]?.message ?? res.statusText;
+    this.logger.warn(`${what} → ${res.status}: ${err}`);
+    if (res.status >= 500 || res.status === 408 || res.status === 429) throw new ExternalUnavailable('СДЭК не отвечает, попробуйте через несколько минут', `СДЭК ответил ${res.status}: ${err}`);
+    throw new ExternalRefused(`СДЭК: ${err}`, res.status);
   }
 
   async cities(query: string): Promise<City[]> {
@@ -106,16 +118,32 @@ export class CdekProvider implements DeliveryProvider {
         },
       ],
     });
-    if (!res.entity?.uuid) throw new BadGatewayException({ message: 'СДЭК не вернул идентификатор заказа' });
-    // Заказ проверяется асинхронно: ждём итог, чтобы не сохранить заказ, который СДЭК отклонил.
+    // Без номера в ответе неизвестно, создан ли заказ: следующая попытка сначала поищет его по нашему номеру
+    if (!res.entity?.uuid) throw new ExternalUnavailable('СДЭК не вернул идентификатор заказа, попробуйте через несколько минут');
+    return { uuid: res.entity.uuid };
+  }
+
+  async checkOrder(uuid: string): Promise<DeliveryOrderCheck> {
     for (let i = 0; i < 10; i++) {
       await sleep(700);
-      const st = await this.call<{ requests?: { type: string; state: string; errors?: { message: string }[] }[] }>('GET', `/orders/${res.entity.uuid}`);
+      const st = await this.call<{ requests?: { type: string; state: string; errors?: { message: string }[] }[] }>('GET', `/orders/${uuid}`);
       const create = st.requests?.find((r) => r.type === 'CREATE');
-      if (create?.state === 'INVALID') throw new BadGatewayException({ message: `СДЭК отклонил заказ: ${create.errors?.map((e) => e.message).join('; ') ?? 'ошибка проверки'}` });
-      if (create?.state === 'SUCCESSFUL') break;
+      if (create?.state === 'INVALID') return { state: 'invalid', reason: create.errors?.map((e) => e.message).join('; ') || 'ошибка проверки' };
+      if (create?.state === 'SUCCESSFUL') return { state: 'ok' };
     }
-    return { uuid: res.entity.uuid };
+    return { state: 'pending' };
+  }
+
+  async findOrder(number: string): Promise<string | null> {
+    try {
+      const st = await this.call<{ entity?: { uuid?: string }; requests?: { type: string; state: string }[] }>('GET', `/orders?im_number=${encodeURIComponent(number)}`);
+      if (st.requests?.some((r) => r.type === 'CREATE' && r.state === 'INVALID')) return null;
+      return st.entity?.uuid ?? null;
+    } catch (e) {
+      // Заказа с таким номером нет — СДЭК отвечает отказом. Другой отказ (ключи, права) ничего о заказе не говорит
+      if (e instanceof ExternalRefused && (e.httpStatus === 400 || e.httpStatus === 404)) return null;
+      throw e;
+    }
   }
 
   async getOrder(uuid: string): Promise<DeliveryOrderState> {

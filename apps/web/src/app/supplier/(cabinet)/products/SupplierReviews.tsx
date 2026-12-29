@@ -1,6 +1,6 @@
 'use client';
 
-import { plural } from '@aesculap/shared/format';
+import { dateRu, plural } from '@aesculap/shared/format';
 import { REVIEW_FIT_LABEL } from '@aesculap/shared/reviews-labels';
 import { useEffect, useId, useState } from 'react';
 import { Stars } from '@/components/shop/Stars';
@@ -11,7 +11,7 @@ import { api, isApiError } from '@/lib/api';
 type Item = { id: string; author: string; rating: number; fit: 'small' | 'true_to_size' | 'large'; text: string; publishedAt: string; photos: { url: string | null }[]; reply: string | null; replyAt: string | null };
 type Data = { count: number; avg: number | null; items: Item[] };
 
-const day = (d: string) => new Date(d).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+const day = (d: string) => dateRu(d, { day: 'numeric', month: 'long', year: 'numeric' });
 
 /**
  * Отзывы покупателей на товар в кабинете (только чтение): одобренные модератором отзывы

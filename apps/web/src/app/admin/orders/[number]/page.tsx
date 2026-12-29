@@ -1,9 +1,9 @@
 'use client';
 
-import { ORDER_STATUS_LABEL, SHIPMENT_STATUS_LABEL, cdekTrackUrl, formatRub } from '@aesculap/shared';
+import { ORDER_STATUS_LABEL, SHIPMENT_STATUS_LABEL, cdekTrackUrl, formatRub, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
@@ -17,9 +17,18 @@ type Shipment = {
 type Order = {
   number: string; status: string; paymentStatus: string; paymentId: string | null; paymentMethod: string | null; settlement: 'split' | 'registry'; createdAt: string; paidAt: string | null; expiresAt: string; cancelReason: string | null;
   goodsTotal: number; deliveryTotal: number; total: number; customer: { email: string; name: string; phone: string; recipientEmail: string; deleted: boolean };
-  refunds: { id: string; amount: number; reason: string; status: string; providerRefundId: string | null; createdAt: string }[]; shipments: Shipment[];
+  refunds: { id: string; amount: number; reason: string; status: string; providerRefundId: string | null; lastError: string | null; nextAttemptAt: string | null; createdAt: string; held: boolean }[]; shipments: Shipment[];
 };
-const when = (d: string) => new Date(d).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const when = (d: string) => dateTimeRu(d, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+/** Возврат ждёт ЮKassa: ещё не отправлен, отправлен без ответа или принят, но деньги не ушли */
+const refundState = (r: Order['refunds'][number]) => {
+  if (r.status === 'succeeded') return 'возвращено';
+  if (r.status === 'canceled') return `отклонён${r.lastError ? `: ${r.lastError}` : ''}`;
+  if (r.providerRefundId) return 'принят ЮKassa, деньги в пути';
+  if (r.held) return `${r.lastError}.`;
+  return `${r.lastError ?? 'отправляется'}${r.nextAttemptAt ? ` · следующая попытка ${when(r.nextAttemptAt)}` : ''}`;
+};
+const EVENT_LABEL: Record<string, string> = { ...SHIPMENT_STATUS_LABEL, refund_manual: 'Возврат от поддержки', track: 'Трек-номер', return_requested: 'Запрошен возврат', return_approved: 'Возврат принят', return_rejected: 'Возврат отклонён' };
 const CLOSED = ['delivered', 'cancelled', 'rejected', 'awaiting_payment'];
 
 /** Карточка заказа для поддержки (ТЗ §8): всё о заказе, ручная отмена и возврат, перечитывание платежа. */
@@ -28,26 +37,45 @@ export default function AdminOrderPage() {
   const [o, setO] = useState<Order | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cancel, setCancel] = useState<{ no: number; reason: string } | null>(null);
-  const [refund, setRefund] = useState<{ sh: Shipment; qty: Record<string, number>; withDelivery: boolean; reason: string } | null>(null);
+  const [refund, setRefund] = useState<{ no: number; qty: Record<string, number>; withDelivery: boolean; reason: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  // Номер формы возврата держим, пока сервер не подтвердил итог: если ответ потерялся, та же форма не вернёт деньги дважды
+  const forms = useRef(new Map<number, string>());
 
   useEffect(() => {
     api<Order>(`/admin/orders/${number}`).then(setO).catch((e) => setError(isApiError(e) ? e.message : 'Ошибка'));
   }, [number]);
 
-  const run = async (fn: () => Promise<Order>) => {
+  const run = async (fn: () => Promise<Order>, form?: number) => {
     setBusy(true);
     setError(null);
     try {
       setO(await fn());
       return true;
     } catch (e) {
-      setError(isApiError(e) ? (e.errors ? Object.values(e.errors)[0] : e.message) : 'Нет связи с сервером');
+      const known = isApiError(e) && e.status < 500;
+      // Прежний возврат из этой формы уже прошёл: следующее нажатие — новый возврат, а не повтор
+      if (isApiError(e) && e.status === 409 && form !== undefined) forms.current.delete(form);
+      // Итог неизвестен или отрицательный: показываем заказ таким, какой он на сервере
+      const fresh = await api<Order>(`/admin/orders/${number}`).catch(() => null);
+      if (fresh) setO(fresh);
+      const text = isApiError(e) ? (e.errors ? Object.values(e.errors)[0] : e.message) : 'Нет связи с сервером';
+      setError(known ? text : `${text}. Проверьте блок «Деньги»: операция могла пройти.`);
       return false;
     } finally {
       setBusy(false);
     }
   };
+
+  const formId = (no: number) => {
+    if (!forms.current.has(no)) forms.current.set(no, crypto.randomUUID());
+    return forms.current.get(no);
+  };
+  const openRefund = (no: number) => {
+    setError(null);
+    setRefund({ no, qty: {}, withDelivery: false, reason: '' });
+  };
+  const refunding = refund && o?.shipments.find((x) => x.no === refund.no);
 
   if (!o) return error ? <Alert tone="error">{error}</Alert> : null;
   return (
@@ -85,12 +113,12 @@ export default function AdminOrderPage() {
                 <div className={s.actions}>
                   <span className={`${s.badge} ${s[`b_s_${sh.status}`] ?? ''}`}>{SHIPMENT_STATUS_LABEL[sh.status]}</span>
                   {o.status === 'paid' && (
-                    <Button variant="outline" disabled={busy} onClick={() => setRefund({ sh, qty: {}, withDelivery: false, reason: '' })}>
+                    <Button variant="outline" disabled={busy} onClick={() => openRefund(sh.no)}>
                       Возврат
                     </Button>
                   )}
                   {!CLOSED.includes(sh.status) && (
-                    <Button variant="ghost" disabled={busy} onClick={() => setCancel({ no: sh.no, reason: '' })}>
+                    <Button variant="ghost" disabled={busy} onClick={() => (setError(null), setCancel({ no: sh.no, reason: '' }))}>
                       Отменить
                     </Button>
                   )}
@@ -133,7 +161,7 @@ export default function AdminOrderPage() {
                 {sh.events.map((e, n) => (
                   <li key={n}>
                     <span>
-                      {SHIPMENT_STATUS_LABEL[e.status] ?? e.status}
+                      {EVENT_LABEL[e.status] ?? e.status}
                       {e.note && <span className={s.muted}> · {e.note}</span>}
                     </span>
                     <span className={s.muted}>{when(e.at)}</span>
@@ -194,7 +222,28 @@ export default function AdminOrderPage() {
                     <span>
                       −{formatRub(r.amount)} <span className={s.muted}>· {r.reason}</span>
                     </span>
-                    <span className={s.muted}>{r.status}</span>
+                    <span className={r.status === 'canceled' || (r.status === 'pending' && r.lastError) ? s.neg : s.muted} style={{ wordBreak: 'break-word' }}>
+                      {refundState(r)}
+                      {r.held && (
+                        <>
+                          {' '}
+                          <button type="button" className={s.link} disabled={busy} onClick={() => run(() => api<Order>(`/admin/orders/${o.number}/refunds/${r.id}/resolve`, { returned: true }))}>
+                            Деньги уже вернули
+                          </button>{' '}
+                          <button type="button" className={s.link} disabled={busy} onClick={() => run(() => api<Order>(`/admin/orders/${o.number}/refunds/${r.id}/resolve`, { returned: false }))}>
+                            Отправить
+                          </button>
+                        </>
+                      )}
+                      {r.status === 'pending' && !r.held && (
+                        <>
+                          {' '}
+                          <button type="button" className={s.link} disabled={busy} onClick={() => run(() => api<Order>(`/admin/orders/${o.number}/refunds/${r.id}/retry`, {}))}>
+                            Повторить
+                          </button>
+                        </>
+                      )}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -209,6 +258,7 @@ export default function AdminOrderPage() {
             Покупателю вернутся деньги за товары и доставку. Если посылка уже у СДЭК, отмену заказа в СДЭК и возврат посылки оформите в личном кабинете СДЭК.
           </p>
           <Field label="Причина" value={cancel.reason} onChange={(e) => setCancel({ ...cancel, reason: e.target.value })} />
+          {error && <Alert tone="error">{error}</Alert>}
           <div style={{ marginTop: 12 }}>
             <Button disabled={busy || cancel.reason.trim().length < 3} onClick={async () => (await run(() => api<Order>(`/admin/orders/${o.number}/shipments/${cancel.no}/cancel`, { reason: cancel.reason }))) && setCancel(null)}>
               Отменить отправление
@@ -217,10 +267,10 @@ export default function AdminOrderPage() {
         </Modal>
       )}
 
-      {refund && (
-        <Modal eyebrow={`Отправление ${refund.sh.no}`} title="Частичный возврат" onClose={() => setRefund(null)}>
+      {refund && refunding && (
+        <Modal eyebrow={`Отправление ${refund.no}`} title="Частичный возврат" onClose={() => setRefund(null)}>
           <div style={{ display: 'grid', gap: 10 }}>
-            {refund.sh.items
+            {refunding.items
               .filter((i) => i.qty > i.returnedQty)
               .map((i) => (
                 <label key={i.id} style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: 14 }}>
@@ -238,7 +288,7 @@ export default function AdminOrderPage() {
               ))}
             <label style={{ display: 'flex', gap: 8, fontSize: 14 }}>
               <input type="checkbox" checked={refund.withDelivery} onChange={(e) => setRefund({ ...refund, withDelivery: e.target.checked })} />
-              Вернуть доставку ({formatRub(refund.sh.deliveryPrice)})
+              Вернуть доставку ({formatRub(refunding.deliveryPrice)})
             </label>
             <Field label="Причина" value={refund.reason} onChange={(e) => setRefund({ ...refund, reason: e.target.value })} placeholder="Брак шва" />
             {error && <Alert tone="error">{error}</Alert>}
@@ -248,7 +298,10 @@ export default function AdminOrderPage() {
                 const items = Object.entries(refund.qty)
                   .filter(([, q]) => q > 0)
                   .map(([itemId, qty]) => ({ itemId, qty }));
-                if (await run(() => api<Order>(`/admin/orders/${o.number}/shipments/${refund.sh.no}/refund`, { items, withDelivery: refund.withDelivery, reason: refund.reason }))) setRefund(null);
+                const body = { requestId: formId(refund.no), items, withDelivery: refund.withDelivery, reason: refund.reason };
+                if (!(await run(() => api<Order>(`/admin/orders/${o.number}/shipments/${refund.no}/refund`, body), refund.no))) return;
+                forms.current.delete(refund.no);
+                setRefund(null);
               }}
             >
               Вернуть деньги

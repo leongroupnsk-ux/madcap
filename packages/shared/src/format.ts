@@ -12,3 +12,30 @@ export const plural = (n: number, one: string, few: string, many: string) => {
   if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
   return many;
 };
+
+/**
+ * Даты магазина — московские, где бы ни были сервер (он живёт по UTC) и покупатель: иначе страница, собранная сервером,
+ * и та же страница в браузере показывают разные числа, а письмо расходится с сайтом.
+ */
+export const dateRu = (d: string | Date, opts: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' }) =>
+  new Date(d).toLocaleDateString('ru-RU', { ...opts, timeZone: 'Europe/Moscow' });
+/** «12:04» по Москве */
+export const timeRu = (d: string | Date) => new Date(d).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
+
+/** Дата и время вместе; вид — как у toLocaleString: { dateStyle: 'short', timeStyle: 'short' } */
+export const dateTimeRu = (d: string | Date, opts: Intl.DateTimeFormatOptions = { dateStyle: 'short', timeStyle: 'short' }) =>
+  new Date(d).toLocaleString('ru-RU', { ...opts, timeZone: 'Europe/Moscow' });
+
+/** Москва — UTC+3 круглый год */
+const MSK_MS = 3 * 3_600_000;
+/** Год, месяц (с нуля) и порядковый номер московских суток — чтобы сравнивать даты */
+export const mskParts = (d: string | Date) => {
+  const at = new Date(new Date(d).getTime() + MSK_MS);
+  return { year: at.getUTCFullYear(), month: at.getUTCMonth(), date: at.getUTCDate(), day: Math.floor(at.getTime() / 86_400_000) };
+};
+/** Начало месяца по Москве; month — с нуля, 12 — январь следующего года */
+export const mskMonthStart = (year: number, month: number) => new Date(Date.UTC(year, month, 1) - MSK_MS);
+/** «2026-12-31T23:59» по Москве — значение поля datetime-local; первые 10 знаков — для поля date */
+export const mskInput = (d: string | Date) => new Date(new Date(d).getTime() + MSK_MS).toISOString().slice(0, 16);
+/** Обратно: московское время из поля datetime-local */
+export const fromMskInput = (v: string) => new Date(`${v}:00+03:00`);

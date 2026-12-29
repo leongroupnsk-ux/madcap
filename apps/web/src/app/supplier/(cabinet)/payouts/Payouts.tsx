@@ -1,6 +1,6 @@
 'use client';
 
-import { formatRub, payoutDetailsSchema } from '@aesculap/shared';
+import { dateRu, formatRub, mskInput, mskParts, payoutDetailsSchema, timeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
@@ -24,23 +24,22 @@ type RunningPromo = { name: string; commissionBp: number; phase: string };
 
 /** «сегодня 12:04», «вчера 18:22», «25 авг 09:10» — как в макете */
 function when(d: string) {
-  const at = new Date(d);
-  const time = at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
+  const time = timeRu(d);
+  const days = mskParts(new Date()).day - mskParts(d).day;
   if (days === 0) return `сегодня ${time}`;
   if (days === 1) return `вчера ${time}`;
-  return `${at.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }).replace('.', '')} ${time}`;
+  return `${dateRu(d, { day: 'numeric', month: 'short' }).replace('.', '')} ${time}`;
 }
 /** Счёт приходит из API уже замаскированным */
 const account = (a: string) => a;
-const iso = (d: Date) => d.toISOString().slice(0, 10);
+const iso = (d: Date) => mskInput(d).slice(0, 10);
 
 /** Выплаты поставщика (ТЗ §7.8): статус онбординга ЮKassa, перечисления по сплиту, отчёт агента, реквизиты. */
 export function Payouts() {
   const [data, setData] = useState<Data | null>(null);
   const [from, setFrom] = useState(iso(new Date(Date.now() - 30 * 86400000)));
   const [to, setTo] = useState(iso(new Date()));
-  const [month, setMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [month, setMonth] = useState(mskInput(new Date()).slice(0, 7));
   const [edit, setEdit] = useState(false);
   const [form, setForm] = useState({ legalName: '', inn: '', account: '', bik: '' });
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -107,7 +106,7 @@ export function Payouts() {
           <span className={s.cashHint}>{promo && promo.commissionBp < data.commissionBp ? `на время «${promo.name}» — ${promo.commissionBp / 100}%` : 'удерживается при оплате; в акциях может быть ниже'}</span>
         </div>
         <div className={s.cashCard}>
-          <span className={s.cashLabel}>Перечислено за {MONTH[now.getMonth()]}</span>
+          <span className={s.cashLabel}>Перечислено за {MONTH[mskParts(now).month]}</span>
           <b className={s.cashValue}>{formatRub(data.monthTransferred)}</b>
           <span className={`${s.cashHint} ${s.cashHintStrong}`}>{manual ? 'часть выплат — реестром платформы' : 'сплит в момент оплаты, без реестров'}</span>
         </div>

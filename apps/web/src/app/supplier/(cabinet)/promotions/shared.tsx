@@ -1,3 +1,4 @@
+import { dateRu } from '@aesculap/shared/format';
 import s from '@/components/supplier/cabinet.module.css';
 
 export type Promo = {
@@ -7,8 +8,8 @@ export type Promo = {
   stats: { products: number; pending: number; soldWeek: number };
 };
 
-export const day = (d: string) => new Date(d).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
-const short = (d: string) => new Date(d).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' });
+export const day = (d: string) => dateRu(d);
+const short = (d: string) => dateRu(d, { day: '2-digit', month: '2-digit' });
 
 /** Фаза акции — пилюля в карточке (на тёмной карточке — полупрозрачная белая, как в макете) */
 export function PhaseBadge({ p, dark }: { p: Promo; dark?: boolean }) {

@@ -1,6 +1,7 @@
-import { BadGatewayException, Logger } from '@nestjs/common';
+import { Logger } from '@nestjs/common';
+import { ExternalRefused, ExternalUnavailable } from '../common/external';
 import { config } from '../config';
-import { kop, money, type CreatePayment, type CreateRefund, type PaymentState, type PaymentsProvider, type Receipt, type Transfer } from './payments.provider';
+import { kop, money, type CreatePayment, type CreateRefund, type ListedRefund, type PaymentState, type PaymentsProvider, type Receipt, type RefundState, type Transfer } from './payments.provider';
 
 const API = 'https://api.yookassa.ru/v3';
 
@@ -43,22 +44,33 @@ export class YooKassaProvider implements PaymentsProvider {
 
   private async call<T>(method: 'GET' | 'POST', path: string, body?: unknown, idempotenceKey?: string): Promise<T> {
     const { yookassaShopId, yookassaSecret } = config.payments;
-    const res = await fetch(`${API}${path}`, {
-      method,
-      headers: {
-        Authorization: `Basic ${Buffer.from(`${yookassaShopId}:${yookassaSecret}`).toString('base64')}`,
-        ...(body ? { 'Content-Type': 'application/json' } : {}),
-        ...(idempotenceKey ? { 'Idempotence-Key': idempotenceKey } : {}),
-      },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(20000),
-    });
-    const json = (await res.json().catch(() => ({}))) as any;
-    if (!res.ok) {
-      this.logger.warn(`${method} ${path} → ${res.status}: ${json?.description ?? res.statusText}`);
-      throw new BadGatewayException({ message: 'Платёжный сервис временно недоступен, попробуйте ещё раз' });
+    const down = 'Платёжный сервис временно недоступен, попробуйте ещё раз';
+    let res: Response;
+    let json: any;
+    try {
+      res = await fetch(`${API}${path}`, {
+        method,
+        headers: {
+          Authorization: `Basic ${Buffer.from(`${yookassaShopId}:${yookassaSecret}`).toString('base64')}`,
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+          ...(idempotenceKey ? { 'Idempotence-Key': idempotenceKey } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(20000),
+      });
+      json = await res.json();
+    } catch (e) {
+      // Ответа нет или он оборвался: запрос мог и выполниться
+      this.logger.warn(`${method} ${path} → нет ответа: ${(e as Error).message}`);
+      const slow = (e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError';
+      throw new ExternalUnavailable(down, slow ? 'ЮKassa не ответила за 20 секунд' : e instanceof SyntaxError ? 'ЮKassa прислала непонятный ответ' : 'нет связи с ЮKassa');
     }
-    return json as T;
+    if (res.ok) return json as T;
+    const detail = `ЮKassa ответила ${res.status}: ${json?.description ?? res.statusText}`;
+    this.logger.warn(`${method} ${path} → ${detail}`);
+    // 4xx — запрос не выполнен. 408, 429 и 5xx — «результат неизвестен», их повторяют с тем же ключом
+    if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) throw new ExternalRefused(down, res.status, detail);
+    throw new ExternalUnavailable(down, detail);
   }
 
   async createPayment(p: CreatePayment) {
@@ -82,16 +94,49 @@ export class YooKassaProvider implements PaymentsProvider {
 
   async getPayment(id: string): Promise<PaymentState> {
     const res = await this.call<any>('GET', `/payments/${encodeURIComponent(id)}`);
-    return { id: res.id, status: res.status, amount: kop(res.amount.value), method: methodLabel(res.payment_method), metadata: res.metadata ?? {} };
+    return {
+      id: res.id, status: res.status, amount: kop(res.amount.value), method: methodLabel(res.payment_method), metadata: res.metadata ?? {},
+      refunded: res.refunded_amount ? kop(res.refunded_amount.value) : 0,
+    };
   }
 
-  async createRefund(r: CreateRefund) {
+  async createRefund(r: CreateRefund): Promise<RefundState> {
     const res = await this.call<any>(
       'POST',
       '/refunds',
-      { payment_id: r.paymentId, amount: money(r.amount), description: r.description.slice(0, 250), ...(r.sources.length ? { sources: r.sources.map(transferBody) } : {}), receipt: receiptBody(r.receipt) },
+      {
+        payment_id: r.paymentId,
+        amount: money(r.amount),
+        description: r.description.slice(0, 250),
+        ...(r.sources.length ? { sources: r.sources.map(transferBody) } : {}),
+        receipt: receiptBody(r.receipt),
+        // По этой метке находим возврат, если ответ не дошёл, а ключ идемпотентности уже истёк
+        metadata: { refundKey: r.idempotenceKey },
+      },
       r.idempotenceKey,
     );
-    return { id: res.id as string, status: res.status };
+    return this.refundState(res);
+  }
+
+  async getRefund(id: string): Promise<RefundState> {
+    return this.refundState(await this.call<any>('GET', `/refunds/${encodeURIComponent(id)}`));
+  }
+
+  async listRefunds(paymentId: string): Promise<ListedRefund[]> {
+    const out: ListedRefund[] = [];
+    let cursor: string | undefined;
+    // По 100 на странице; больше десяти страниц возвратов у одного платежа не бывает
+    for (let page = 0; page < 10; page++) {
+      const q = new URLSearchParams({ payment_id: paymentId, limit: '100', ...(cursor ? { cursor } : {}) });
+      const res = await this.call<any>('GET', `/refunds?${q}`);
+      for (const r of res.items ?? []) out.push({ ...this.refundState(r), amount: kop(r.amount.value), key: r.metadata?.refundKey ?? null, createdAt: new Date(r.created_at), accounts: (r.sources ?? []).map((x: any) => String(x.account_id)) });
+      cursor = res.next_cursor;
+      if (!cursor) break;
+    }
+    return out;
+  }
+
+  private refundState(r: any): RefundState {
+    return { id: r.id, status: r.status, cancelReason: r.cancellation_details?.reason ?? null };
   }
 }

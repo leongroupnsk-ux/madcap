@@ -19,6 +19,6 @@ export class AlertService {
     const now = Date.now();
     if ((this.last.get(subject) ?? 0) > now - 600_000) return;
     this.last.set(subject, now);
-    await this.mail.send('system.alert', config.alertEmail, { subject, text }).catch((e) => this.logger.error(`alert mail: ${e.message}`));
+    await this.mail.later('system.alert', config.alertEmail, { subject, text });
   }
 }

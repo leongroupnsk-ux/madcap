@@ -1,6 +1,6 @@
 'use client';
 
-import { plural } from '@aesculap/shared/format';
+import { dateRu, plural } from '@aesculap/shared/format';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -15,7 +15,7 @@ const ago = (d: string) => {
   if (min < 1) return 'только что';
   if (min < 60) return `${min} мин назад`;
   if (min < 1440) return `${Math.round(min / 60)} ч назад`;
-  return new Date(d).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+  return dateRu(d, { day: 'numeric', month: 'short' });
 };
 
 /** Закрытие всплывающей панели шапки по клику мимо, Escape и переходу на другую страницу. */

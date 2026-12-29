@@ -1,7 +1,7 @@
 import { CanActivate, ExecutionContext, ForbiddenException, HttpException, HttpStatus, Injectable, UnauthorizedException, createParamDecorator } from '@nestjs/common';
 import type { PartnerApiKey, Supplier } from '@prisma/client';
 import type { Request, Response } from 'express';
-import { RedisService } from '../common/redis.service';
+import { RateLimitService } from '../common/rate-limit.service';
 import { config } from '../config';
 import { PartnerKeysService } from './partner-keys.service';
 
@@ -16,7 +16,7 @@ type Req = Request & { partner?: PartnerContext };
 export class PartnerKeyGuard implements CanActivate {
   constructor(
     private readonly keys: PartnerKeysService,
-    private readonly redis: RedisService,
+    private readonly limits: RateLimitService,
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
@@ -29,13 +29,10 @@ export class PartnerKeyGuard implements CanActivate {
     if (key.supplier.status !== 'active') throw new ForbiddenException({ message: 'Кабинет поставщика не активен или заблокирован' });
 
     const limit = config.partnerApi.rpm;
-    const bucket = `rl:partner:${key.id}`;
-    const count = await this.redis.client.incr(bucket);
-    if (count === 1) await this.redis.client.expire(bucket, 60);
+    const { count, ttl } = await this.limits.count(`rl:partner:${key.id}`, 60);
     res.setHeader('X-RateLimit-Limit', String(limit));
     res.setHeader('X-RateLimit-Remaining', String(Math.max(0, limit - count)));
     if (count > limit) {
-      const ttl = Math.max(1, await this.redis.client.ttl(bucket));
       res.setHeader('Retry-After', String(ttl));
       throw new HttpException({ message: `Превышен лимит ${limit} запросов в минуту для ключа. Повторите через ${ttl} с.` }, HttpStatus.TOO_MANY_REQUESTS);
     }

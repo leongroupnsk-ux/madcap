@@ -1,6 +1,6 @@
 'use client';
 
-import { addressSchema, formatRub, type AddressInput } from '@aesculap/shared';
+import { addressSchema, dateRu, formatRub, mskParts, type AddressInput } from '@aesculap/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { useEscape } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -25,10 +25,10 @@ export function addressText(a: AddressInput) {
 export function deliveryDates(q: Pick<Quote, 'periodMin' | 'periodMax'>) {
   const at = (d: number) => new Date(Date.now() + d * 86400000);
   const max = at(q.periodMax);
-  const full = max.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+  const full = dateRu(max);
   if (q.periodMin === q.periodMax) return full;
   const min = at(q.periodMin);
-  return min.getMonth() === max.getMonth() ? `${min.getDate()}–${full}` : `${min.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })} – ${full}`;
+  return mskParts(min).month === mskParts(max).month ? `${mskParts(min).date}–${full}` : `${dateRu(min)} – ${full}`;
 }
 
 const clean = (a: SavedAddress): AddressInput => {

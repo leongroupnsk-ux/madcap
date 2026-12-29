@@ -1,6 +1,6 @@
 'use client';
 
-import { SHIPMENT_STATUS_LABEL, cdekTrackUrl, formatRub } from '@aesculap/shared';
+import { SHIPMENT_STATUS_LABEL, cdekTrackUrl, formatRub, dateRu, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
@@ -17,8 +17,8 @@ type Detail = {
   returns: { id: string; status: string; amount: number; reason: string; rejectReason: string | null; createdAt: string; items: { itemId: string; qty: number; title: string }[] }[];
 };
 
-const EVENT_LABEL: Record<string, string> = { ...SHIPMENT_STATUS_LABEL, track: 'Трек-номер', return_requested: 'Запрошен возврат', return_approved: 'Возврат принят', return_rejected: 'Возврат отклонён' };
-const when = (d: string) => new Date(d).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const EVENT_LABEL: Record<string, string> = { ...SHIPMENT_STATUS_LABEL, refund_manual: 'Возврат от поддержки', track: 'Трек-номер', return_requested: 'Запрошен возврат', return_approved: 'Возврат принят', return_rejected: 'Возврат отклонён' };
+const when = (d: string) => dateTimeRu(d, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 /** Детали отправления в кабинете поставщика (ТЗ §7.5). */
 export function ShipmentDetail({ id }: { id: string }) {
@@ -129,7 +129,7 @@ export function ShipmentDetail({ id }: { id: string }) {
                   <div key={r.id} className={s.returnRow}>
                     <div>
                       <span className={`${s.badge} ${s[`b_${r.status === 'requested' ? 'requested' : r.status === 'approved' ? 'approved' : 'rejected'}`]}`}>
-                        {r.status === 'requested' ? 'Ждёт решения' : r.status === 'approved' ? 'Принят, деньги возвращены' : 'Отклонён'}
+                        {r.status === 'requested' ? 'Ждёт решения' : r.status === 'approved' ? 'Принят, деньги возвращаются' : 'Отклонён'}
                       </span>{' '}
                       <span className={s.muted}>{when(r.createdAt)}</span>
                     </div>
@@ -189,7 +189,7 @@ export function ShipmentDetail({ id }: { id: string }) {
             <p className={s.cardMain}>
               {d.deliveryType === 'pvz' ? 'ПВЗ СДЭК' : 'Курьер СДЭК'} · {d.address}
             </p>
-            {d.eta && <p className={s.cardText}>Ожидаемая дата: {new Date(d.eta).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}</p>}
+            {d.eta && <p className={s.cardText}>Ожидаемая дата: {dateRu(d.eta)}</p>}
             {d.trackNo && (
               <p className={s.cardText}>
                 Трек:{' '}

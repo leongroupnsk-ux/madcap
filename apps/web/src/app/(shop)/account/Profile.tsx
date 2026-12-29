@@ -1,6 +1,6 @@
 'use client';
 
-import { formatRub, plural } from '@aesculap/shared/format';
+import { dateRu, formatRub, mskParts, plural } from '@aesculap/shared/format';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
@@ -29,13 +29,11 @@ const SKIN: Record<string, string> = { warm: 'Тёплый', cold: 'Холодн
 
 /** «сегодня», «вчера» или «3 июня» (год — только если не текущий) */
 function when(d: string) {
-  const at = new Date(d);
-  const now = new Date();
-  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diff = Math.round((day(now) - day(at)) / 86_400_000);
-  if (diff === 0) return 'сегодня';
-  if (diff === 1) return 'вчера';
-  return at.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', ...(at.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
+  const at = mskParts(d);
+  const now = mskParts(new Date());
+  if (at.day === now.day) return 'сегодня';
+  if (at.day === now.day - 1) return 'вчера';
+  return dateRu(d, { day: 'numeric', month: 'long', ...(at.year !== now.year ? { year: 'numeric' } : {}) });
 }
 
 export type OrderRow = { number: string; createdAt: string; status: string; total: number; shipments: number; delivery: string; shipmentStatuses: string[] };

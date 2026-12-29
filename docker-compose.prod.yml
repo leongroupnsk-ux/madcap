@@ -30,7 +30,10 @@ services:
     logging: *logging
     image: redis:7-alpine
     restart: unless-stopped
-    command: ['redis-server', '--appendonly', 'yes']
+    # Предел памяти: переполненный Redis отвечает на запись ошибкой, и сайт работает без кэша. Вытеснять записи нельзя —
+    # вместе с кэшем здесь очередь задач
+    command: ['redis-server', '--appendonly', 'yes', '--maxmemory', '512mb', '--maxmemory-policy', 'noeviction']
+    mem_limit: 1g
     volumes: [redisdata:/data]
     healthcheck:
       test: ['CMD', 'redis-cli', 'ping']
@@ -48,6 +51,8 @@ services:
       WEB_ORIGIN: https://${DOMAIN:?задайте DOMAIN}
       SITE_URL: https://${DOMAIN}
     volumes: [storage:/data/storage]
+    # Предел памяти: разбор файла импорта (до 768 МБ) или утечка перезапустят API, а не положат весь сервер с базой
+    mem_limit: 1800m
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -71,6 +76,7 @@ services:
       OPERATOR_OGRN: ${OPERATOR_OGRN:-}
       OPERATOR_ADDRESS: ${OPERATOR_ADDRESS:-}
       OPERATOR_EMAIL: ${OPERATOR_EMAIL:-}
+    mem_limit: 1g
     depends_on:
       api: { condition: service_healthy }
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { plural } from '@aesculap/shared/format';
+import { dateRu, plural } from '@aesculap/shared/format';
 import { REVIEW_FIT_LABEL, REVIEW_FIT_SUMMARY } from '@aesculap/shared/reviews-labels';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
@@ -11,7 +11,7 @@ import { ReviewForm, type MyReview } from './ReviewForm';
 import { Stars } from './Stars';
 import r from './reviews.module.css';
 
-const date = (d: string) => new Date(d).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }).replace(/\s*г\.$/, '');
+const date = (d: string) => dateRu(d, { day: 'numeric', month: 'long', year: 'numeric' }).replace(/\s*г\.$/, '');
 const avgText = (v: number) => v.toLocaleString('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
 /**

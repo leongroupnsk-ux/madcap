@@ -1,6 +1,6 @@
 'use client';
 
-import { PHOTO_ANGLES } from '@aesculap/shared';
+import { PHOTO_ANGLES, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -42,7 +42,7 @@ export default function AdminStylistRequestPage() {
           </div>
           <h1>{pr?.name ?? 'Вопрос покупателя'}</h1>
           <div className={s.muted}>
-            {STATUS[d.status]} · {new Date(d.createdAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })}
+            {STATUS[d.status]} · {dateTimeRu(d.createdAt)}
           </div>
         </div>
       </div>

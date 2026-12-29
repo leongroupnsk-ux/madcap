@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { IMAGE_WIDTHS, type ImageSet, THUMB_WIDTH, CARD_WIDTHS, thumbOf, variantKey } from './image-keys';
 
@@ -20,19 +20,28 @@ export class StorageService {
     return full;
   }
 
-  async put(key: string, data: Buffer): Promise<void> {
+  put(key: string, data: Buffer): Promise<void> {
+    return this.write(key, (tmp) => writeFile(tmp, data));
+  }
+
+  private async write(key: string, fill: (tmp: string) => Promise<void>): Promise<void> {
     const full = this.path(key);
     await mkdir(dirname(full), { recursive: true });
     // Через временный файл: параллельный запрос не получит недописанную копию
     const tmp = `${full}.${randomUUID()}.tmp`;
     try {
-      await writeFile(tmp, data);
+      await fill(tmp);
       await rename(tmp, full);
     } catch (e) {
       // Диск заполнен: недописанный файл занял бы последнее место и попал в бэкап
       await rm(tmp, { force: true }).catch(() => undefined);
       throw e;
     }
+  }
+
+  /** Положить готовый файл с диска, не читая его в память */
+  putFile(key: string, source: string): Promise<void> {
+    return this.write(key, (tmp) => copyFile(source, tmp));
   }
 
   read(key: string): Promise<Buffer> {

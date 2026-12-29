@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { randomInt } from 'node:crypto';
+import { JobsService } from '../common/jobs.service';
 import { RedisService } from '../common/redis.service';
 import { config } from '../config';
 
@@ -44,9 +45,13 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
   username = config.telegram.username.replace(/^@/, '');
   private handlers: TgHandler[] = [];
 
-  constructor(private readonly redis: RedisService) {}
+  constructor(
+    private readonly redis: RedisService,
+    private readonly jobs: JobsService,
+  ) {}
 
   onModuleInit() {
+    this.jobs.register('telegram.send', (m: { chatId: string; text: string }) => this.sendQueued(m), { lane: 'telegram' });
     // Опрос getUpdates — только в работающем API, не в тестах.
     if (this.enabled && process.env.JOBS_INLINE !== '1') {
       if (!this.username) {
@@ -78,7 +83,8 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(35000),
+      // getUpdates сам ждёт сообщений 25 секунд; остальным вызовам столько ждать незачем
+      signal: AbortSignal.timeout(method === 'getUpdates' ? 35_000 : 10_000),
     });
     const json = (await res.json()) as { ok: boolean; result: T; description?: string };
     if (!json.ok) throw new Error(json.description ?? `Telegram ${method}: ${res.status}`);
@@ -135,6 +141,19 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
   async send(chatId: string, text: string) {
     await this.deliver(chatId, text);
+  }
+
+  /** Сообщение через очередь: не задерживает того, кто его шлёт, и переживает короткий сбой Telegram. Ошибок не бросает. */
+  async later(chatId: string, text: string): Promise<void> {
+    await this.jobs.enqueue('telegram.send', { chatId, text }, { attempts: 5, backoffMs: 15_000, drop: true }).catch(() => this.deliver(chatId, text));
+  }
+
+  private async sendQueued(m: { chatId: string; text: string }) {
+    const r = await this.deliver(m.chatId, m.text);
+    if (r.ok) return;
+    // Бота заблокировали или чата нет — повторять бесполезно
+    if (/chat not found|blocked|deactivated|kicked/i.test(r.error)) return;
+    throw new Error(`Telegram: ${r.error}`);
   }
 
   /** Отправка с результатом: для ленты переписки нужен статус доставки и текст ошибки */

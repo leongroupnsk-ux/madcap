@@ -1,6 +1,6 @@
 'use client';
 
-import { PREMIUM_MESSAGE_CHANNELS, PREMIUM_MESSAGE_STATUSES, premiumMessageSchema, type PremiumMessageStatus } from '@aesculap/shared';
+import { PREMIUM_MESSAGE_CHANNELS, PREMIUM_MESSAGE_STATUSES, premiumMessageSchema, type PremiumMessageStatus, dateTimeRu } from '@aesculap/shared';
 import { useEffect, useRef, useState } from 'react';
 import cab from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip } from '@/components/ui';
@@ -13,7 +13,7 @@ export type ThreadMessage = {
 };
 export type TelegramInfo = { available: boolean; linked: boolean; linkedAt: string | null; linkPending: boolean; linkExpiresAt: string | null };
 
-const date = (d: string) => new Date(d).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+const date = (d: string) => dateTimeRu(d);
 
 /**
  * Переписка по заявке: лента (входящие из Telegram, ответы менеджера, заметки о WhatsApp) и поле ответа.

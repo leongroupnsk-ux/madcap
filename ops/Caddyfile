@@ -4,9 +4,14 @@
 	header -Server
 	# Демо-стенд: X_ROBOTS_TAG="noindex, nofollow" в .env.production
 	header X-Robots-Tag "{$X_ROBOTS_TAG:all}"
-	# Загрузки: видео до 100 МБ, файлы импорта — до 20 МБ
-	request_body {
+	# Загрузки: сто мегабайт нужно только видео товара, остальным хватает 25 (файлы импорта — до 20, фото — до 10 МБ)
+	@video path_regexp ^/api/supplier/products/[^/]+/media$
+	request_body @video {
 		max_size 110MB
+	}
+	@notvideo not path_regexp ^/api/supplier/products/[^/]+/media$
+	request_body @notvideo {
+		max_size 25MB
 	}
 
 	# Служебный адрес: ошибки рендера сайт сообщает в API изнутри сети docker, снаружи он не нужен

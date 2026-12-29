@@ -1,6 +1,6 @@
 'use client';
 
-import { ORDER_STATUS_LABEL, REVIEW_STATUS_LABEL, RETURN_DAYS, SHIPMENT_FLOW, SHIPMENT_STATUS_LABEL, cdekTrackUrl, formatRub } from '@aesculap/shared';
+import { ORDER_STATUS_LABEL, REVIEW_STATUS_LABEL, RETURN_DAYS, SHIPMENT_FLOW, SHIPMENT_STATUS_LABEL, cdekTrackUrl, dateRu, formatRub, mskParts, timeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -18,18 +18,15 @@ type Shipment = {
 };
 export type OrderData = {
   number: string; status: string; paymentStatus: string; paymentMethod: string | null; createdAt: string; eta: string | null; cancelReason: string | null;
-  goodsTotal: number; deliveryTotal: number; total: number; refunded: number; canCancel: boolean;
+  goodsTotal: number; deliveryTotal: number; total: number; refunded: number; refundPending: number; canCancel: boolean;
   recipient: { name: string; phone: string; email: string }; shipments: Shipment[];
 };
 
-/** «25 августа», со временем — «25 августа, 12:04»; сегодняшняя дата — «сегодня 12:04» */
+/** «25 августа», со временем — «25 августа, 12:04 мск»; сегодняшняя дата — «сегодня 12:04 мск» */
 const date = (d: string | null, time = false) => {
   if (!d) return '—';
-  const at = new Date(d);
-  const hm = at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-  if (time && at.toDateString() === new Date().toDateString()) return `сегодня ${hm}`;
-  const day = at.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
-  return time ? `${day}, ${hm}` : day;
+  if (!time) return dateRu(d);
+  return mskParts(d).day === mskParts(new Date()).day ? `сегодня ${timeRu(d)} мск` : `${dateRu(d)}, ${timeRu(d)} мск`;
 };
 
 export function orderLabel(o: { status: string; shipments: { status: string }[] }) {
@@ -39,7 +36,7 @@ export function orderLabel(o: { status: string; shipments: { status: string }[] 
   if (live.some((s) => ['handed_over', 'in_transit', 'ready_for_pickup'].includes(s.status))) return 'В доставке';
   return 'Оплачен';
 }
-const RETURN_LABEL: Record<string, string> = { requested: 'Возврат на рассмотрении', approved: 'Возврат принят, деньги возвращены', rejected: 'Возврат отклонён' };
+const RETURN_LABEL: Record<string, string> = { requested: 'Возврат на рассмотрении', approved: 'Возврат принят, деньги возвращаются', rejected: 'Возврат отклонён' };
 
 /** Детали заказа покупателя (ТЗ §6.6). */
 export function OrderView({ initial }: { initial: OrderData }) {
@@ -156,7 +153,7 @@ export function OrderView({ initial }: { initial: OrderData }) {
                   <span className={o.statusBad}>{SHIPMENT_STATUS_LABEL[s.status]}</span>
                   <p>
                     {s.status === 'rejected' ? `Поставщик отклонил заказ: ${s.rejectReason}` : (s.events.at(-1)?.note ?? 'Отправление отменено')}
-                    {order.paymentMethod && '. Деньги за отправление возвращены.'}
+                    {order.paymentMethod && '. Деньги за отправление возвращаются тем же способом, которым вы платили.'}
                   </p>
                 </div>
               ) : order.status === 'pending_payment' ? (
@@ -293,6 +290,12 @@ export function OrderView({ initial }: { initial: OrderData }) {
             <div className={o.row}>
               <span>Возвращено</span>
               <b>−{formatRub(order.refunded)}</b>
+            </div>
+          )}
+          {order.refundPending > 0 && (
+            <div className={o.row}>
+              <span>Возвращается</span>
+              <b>−{formatRub(order.refundPending)}</b>
             </div>
           )}
           <div className={o.total}>

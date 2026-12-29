@@ -1,3 +1,4 @@
+import { dateTimeRu } from '@aesculap/shared/format';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Badge } from '@/components/admin/Badge';
@@ -54,7 +55,7 @@ export default async function EditorialPage() {
                 <td>
                   <Badge status={r.status}>{STATUS[r.status]}</Badge>
                 </td>
-                <td className={s.muted}>{new Date(r.updatedAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })}</td>
+                <td className={s.muted}>{dateTimeRu(r.updatedAt)}</td>
               </tr>
             ))}
           </tbody>

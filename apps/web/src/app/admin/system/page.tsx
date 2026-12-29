@@ -1,6 +1,6 @@
 'use client';
 
-import { STAFF_AREAS, STAFF_ROLES, platformSettingsSchema, type PlatformSettings, type SecuritySettings, type StaffRoleId } from '@aesculap/shared';
+import { STAFF_AREAS, STAFF_ROLES, platformSettingsSchema, type PlatformSettings, type SecuritySettings, type StaffRoleId, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
@@ -162,7 +162,7 @@ export default function AdminSystemPage() {
                         {roleAreas(u.staffRole)}
                       </div>
                     </td>
-                    <td className={s.muted}>{new Date(u.lastActiveAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })}</td>
+                    <td className={s.muted}>{dateTimeRu(u.lastActiveAt)}</td>
                     <td>
                       <Button
                         variant="ghost"
@@ -204,7 +204,7 @@ export default function AdminSystemPage() {
                 {log.map((r) => (
                   <tr key={r.id}>
                     <td className={s.muted} style={{ whiteSpace: 'nowrap' }}>
-                      {new Date(r.at).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'medium' })}
+                      {dateTimeRu(r.at, { dateStyle: 'short', timeStyle: 'medium' })}
                     </td>
                     <td>{r.actor}</td>
                     <td>

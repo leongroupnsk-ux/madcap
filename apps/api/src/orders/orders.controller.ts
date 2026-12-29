@@ -13,6 +13,7 @@ import { FakePaymentsProvider } from '../payments/fake.provider';
 import { CartService } from './cart.service';
 import { OrdersService } from './orders.service';
 import { SupplierOrdersService } from './supplier-orders.service';
+import { RefundsService } from './refunds.service';
 import { fromYooKassa } from './webhook-ip';
 
 const quoteSchema = z.object({ lines: z.array(cartLineSchema).max(100), cityCode: z.number().int().positive() });
@@ -28,6 +29,7 @@ export class OrdersController {
     private readonly prisma: PrismaService,
     private readonly rateLimit: RateLimitService,
     private readonly alerts: AlertService,
+    private readonly refunds: RefundsService,
   ) {}
 
   // ─── корзина ─────────────────────────────────────────────────────────
@@ -135,7 +137,8 @@ export class OrdersController {
   @HttpCode(200)
   async paymentWebhook(@Req() req: Request, @Body() body: { event?: string; object?: { id?: string; payment_id?: string } }) {
     if (this.orders.payments.name === 'yookassa' && config.isProd && !fromYooKassa(req.ip ?? '')) throw new ForbiddenException();
-    const id = body?.object?.payment_id ?? body?.object?.id;
+    // У refund.* нужен id самого возврата: по одному платежу их бывает несколько
+    const id = body?.event?.startsWith('refund.') ? body.object?.id : (body?.object?.payment_id ?? body?.object?.id);
     if (typeof id !== 'string' || !body.event) throw new BadRequestException();
     await this.prisma.webhookEvent.upsert({
       where: { source_objectId_event: { source: 'yookassa', objectId: id, event: body.event } },
@@ -150,7 +153,7 @@ export class OrdersController {
         await this.alerts.send(`Вебхук ЮKassa не обработан: ${id}`, `${body.event}\n${(e as Error).stack ?? e}`);
         throw e;
       }
-    }
+    } else if (body.event.startsWith('refund.')) await this.refunds.onWebhook(id);
     return { ok: true };
   }
 

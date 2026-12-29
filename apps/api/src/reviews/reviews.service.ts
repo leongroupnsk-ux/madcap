@@ -236,9 +236,7 @@ export class ReviewsService {
       });
     }
     if (!approve && !r.user.deletedAt) {
-      await this.mail
-        .send('review.rejected', r.user.email, { 'product.title': r.product.title, reason, profileUrl: `${config.webOrigin}/account#reviews` })
-        .catch(() => undefined);
+      await this.mail.later('review.rejected', r.user.email, { 'product.title': r.product.title, reason, profileUrl: `${config.webOrigin}/account#reviews` });
     }
     return { ok: true };
   }

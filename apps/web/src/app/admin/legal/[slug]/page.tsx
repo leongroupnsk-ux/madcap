@@ -1,6 +1,6 @@
 'use client';
 
-import { LEGAL_DOCS, OPERATOR_TOKENS, type LegalSlug } from '@aesculap/shared';
+import { LEGAL_DOCS, OPERATOR_TOKENS, type LegalSlug, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
@@ -112,7 +112,7 @@ export default function AdminLegalDocPage() {
                 <div key={v.version}>
                   <b>{v.label}</b>
                   <div className={s.muted}>
-                    {new Date(v.publishedAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })} · {v.by}
+                    {dateTimeRu(v.publishedAt)} · {v.by}
                     {v.note && ` · ${v.note}`}
                   </div>
                   <button className={s.link} style={{ border: 0, background: 'none', padding: 0, cursor: 'pointer' }} onClick={() => setViewing(viewing?.version === v.version ? null : v)}>

@@ -1,3 +1,4 @@
+import { dateRu } from '@aesculap/shared/format';
 import 'server-only';
 import type { ImageSet } from './image';
 import { serverApi } from './server-api';
@@ -103,4 +104,4 @@ export async function fetchCatalog(params: Record<string, string | string[] | un
 export const SITE_URL = process.env.SITE_URL ?? 'http://localhost:4000';
 
 /** Дата публикации материала журнала: «25 августа 2026» (без «г.», как в макете). */
-export const pubDate = (d: string) => new Date(d).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }).replace(/\s*г\.$/, '');
+export const pubDate = (d: string) => dateRu(d, { day: 'numeric', month: 'long', year: 'numeric' }).replace(/\s*г\.$/, '');

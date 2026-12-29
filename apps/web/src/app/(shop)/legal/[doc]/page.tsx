@@ -1,4 +1,4 @@
-import { OPERATOR_TOKENS } from '@aesculap/shared';
+import { OPERATOR_TOKENS, dateRu } from '@aesculap/shared';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { LEGAL, operator } from '@/lib/legal';
@@ -41,7 +41,7 @@ export default async function LegalPage({ params }: { params: P }) {
       )}
       <h1>{pub?.title ?? d.title}</h1>
       <p className={s.updated}>
-        Редакция от {pub ? new Date(pub.publishedAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }) : d.updated}
+        Редакция от {pub ? dateRu(pub.publishedAt, { day: 'numeric', month: 'long', year: 'numeric' }) : d.updated}
         {pub && ` · версия ${pub.version}`}
       </p>
       {/* HTML очищен по белому списку на сервере при публикации */}

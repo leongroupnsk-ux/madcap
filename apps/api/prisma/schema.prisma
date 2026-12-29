@@ -580,6 +580,8 @@ model ImportJob {
   createdAt   DateTime     @default(now())
   checkedAt   DateTime?
   appliedAt   DateTime?
+  /// Начало текущего шага (проверки или записи): по нему видно импорт, прерванный перезапуском
+  stepAt      DateTime?
   autoApply   Boolean      @default(false)
 
   supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
@@ -799,6 +801,8 @@ model Order {
   /// Резерв остатков и срок оплаты; после — отмена (ТЗ §6.3)
   expiresAt       DateTime
   paidAt          DateTime?
+  /// Поставщики и покупатель уведомлены об оплате; null у оплаченного заказа — уведомления дошлёт orders.sweep
+  paidNotifiedAt  DateTime?
   cancelledAt     DateTime?
   cancelReason    String?
   /// split — деньги поставщикам переводит ЮKassa; registry — аварийный режим, платформа платит реестром (ТЗ §8)
@@ -857,6 +861,10 @@ model Shipment {
   commissionBp      Int
   commission        Int
   cdekUuid          String?        @unique
+  /// Когда последний раз отправили заказ в СДЭК: второй запрос не уходит, пока не ясен итог первого
+  waybillAskedAt    DateTime?
+  /// Магазин ЮKassa, которому ушли деньги при оплате: возврат списывается с него же
+  payoutAccountId String?
   trackNo           String?
   rejectReason      String?
   paidAt            DateTime?
@@ -985,10 +993,24 @@ model Refund {
   idempotenceKey   String       @unique
   status           RefundStatus @default(pending)
   createdAt        DateTime     @default(now())
+  /// Платёж, по которому возвращаются деньги (у заказа их бывает несколько)
+  paymentId        String?
+  /// Готовый запрос в платёжку: повтор уходит слово в слово. После успеха очищается
+  request          Json?
+  attempts         Int          @default(0)
+  /// Номер ключа идемпотентности: после явного отказа платёжки следующая попытка идёт с новым ключом
+  generation       Int          @default(0)
+  /// Первая отправка с текущим ключом: ЮKassa помнит ключ 24 часа
+  firstAttemptAt   DateTime?
+  nextAttemptAt    DateTime?
+  lastError        String?
 
   order    Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
   shipment Shipment? @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
 
+  @@index([status, nextAttemptAt])
+  @@index([orderId])
+  @@index([shipmentId])
   @@map("refunds")
 }
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { dateTimeRu } from '@aesculap/shared/format';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
@@ -7,7 +8,7 @@ import { Alert, Button, Field } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 
 type Key = { id: string; name: string; prefix: string; createdAt: string; lastUsedAt: string | null; revokedAt: string | null };
-const fmt = (d: string) => new Date(d).toLocaleString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const fmt = (d: string) => dateTimeRu(d, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 /** Ключи партнёрского API (только владелец): создать — ключ показывается один раз, отозвать */
 export function ApiKeys() {

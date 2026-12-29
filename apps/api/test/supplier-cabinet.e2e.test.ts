@@ -1,6 +1,6 @@
 import type { INestApplication } from '@nestjs/common';
 import { inflateSync } from 'node:zlib';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProductStatsService } from '../src/analytics/product-stats.service';
 import { sha256 } from '../src/common/crypto';
 import { pdfPageCount } from '../src/common/pdf';
@@ -388,6 +388,8 @@ describe('кабинет поставщика: автоимпорт, партн�
       const guest = agent(app);
       expect((await get(guest, CHROME)).status).toBe(200);
       await get(guest, CHROME); // повтор (generateMetadata + страница, обновление) — не считается
+      // Просмотр пишется в фоне: ждём запись, потом — не появится ли лишняя
+      await vi.waitFor(async () => expect(await views(p.id)).toBe(1), { timeout: 3000 });
       await new Promise((r) => setTimeout(r, 50));
       expect(await views(p.id)).toBe(1);
       // Другая сессия (вошедший покупатель) — отдельный просмотр; браузер напрямую — тоже
@@ -396,6 +398,7 @@ describe('кабинет поставщика: автоимпорт, партн�
       await get(buyer, CHROME, false);
       // Роботы и пустой User-Agent
       for (const ua of ['Mozilla/5.0 (compatible; YandexBot/3.0; +http://yandex.com/bots)', 'Mozilla/5.0 (compatible; Googlebot/2.1)', 'curl/8.4.0', 'Mozilla/5.0 HeadlessChrome/130.0', '']) await get(agent(app), ua);
+      await vi.waitFor(async () => expect(await views(p.id)).toBe(2), { timeout: 3000 });
       await new Promise((r) => setTimeout(r, 50));
       expect(await views(p.id)).toBe(2);
       const r = await sup.get('/api/supplier/analytics');

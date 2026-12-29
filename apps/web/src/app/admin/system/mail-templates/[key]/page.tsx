@@ -1,5 +1,6 @@
 'use client';
 
+import { dateTimeRu } from '@aesculap/shared/format';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
@@ -81,7 +82,7 @@ export default function MailTemplatePage() {
           </div>
           <h1>{v.title}</h1>
           <div className={s.muted}>
-            {v.description} {v.customized ? `Изменён ${new Date(v.updatedAt!).toLocaleString('ru-RU')}.` : 'Стандартный текст.'}
+            {v.description} {v.customized ? `Изменён ${dateTimeRu(v.updatedAt!, {})}.` : 'Стандартный текст.'}
           </div>
         </div>
       </div>

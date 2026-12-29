@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { reasonSchema } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import { z } from 'zod';
@@ -8,6 +8,7 @@ import { ZodPipe } from '../common/zod.pipe';
 import { AdminOrdersService } from './admin-orders.service';
 
 const refundSchema = z.object({
+  requestId: z.string().uuid('Обновите страницу и повторите'),
   items: z
     .array(z.object({ itemId: z.string().uuid(), qty: z.number().int().min(1).max(99) }))
     .max(100)
@@ -15,6 +16,7 @@ const refundSchema = z.object({
   withDelivery: z.boolean().default(false),
   reason: z.string().trim().min(3, 'Укажите причину').max(500),
 });
+const resolveSchema = z.object({ returned: z.boolean() });
 const dateSchema = z.coerce.date();
 
 @Controller('admin/orders')
@@ -51,6 +53,18 @@ export class AdminOrdersController {
   @HttpCode(200)
   refund(@Param('number') number: string, @Param('no', ParseIntPipe) no: number, @Body(new ZodPipe(refundSchema)) body: z.infer<typeof refundSchema>, @CurrentUser() admin: User) {
     return this.svc.refund(number, no, body, admin);
+  }
+
+  @Post(':number/refunds/:id/retry')
+  @HttpCode(200)
+  retryRefund(@Param('number') number: string, @Param('id', ParseUUIDPipe) id: string, @CurrentUser() admin: User) {
+    return this.svc.retryRefund(number, id, admin);
+  }
+
+  @Post(':number/refunds/:id/resolve')
+  @HttpCode(200)
+  resolveRefund(@Param('number') number: string, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(resolveSchema)) body: { returned: boolean }, @CurrentUser() admin: User) {
+    return this.svc.resolveRefund(number, id, body.returned, admin);
   }
 
   @Post(':number/sync-payment')

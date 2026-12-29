@@ -1,6 +1,6 @@
 'use client';
 
-import { formatRub } from '@aesculap/shared/format';
+import { formatRub, dateTimeRu } from '@aesculap/shared/format';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
@@ -14,7 +14,7 @@ type Overview = {
   };
   registries: { id: string; number: number; total: number; rows: number; createdAt: string; paidAt: string | null }[];
 };
-const date = (d: string) => new Date(d).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+const date = (d: string) => dateTimeRu(d);
 
 /** Аварийный режим выплат и реестры ручных перечислений (ТЗ §8) */
 export function Registry() {

@@ -1,6 +1,6 @@
 'use client';
 
-import { plural } from '@aesculap/shared/format';
+import { dateRu, plural } from '@aesculap/shared/format';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Alert } from '@/components/ui';
@@ -81,7 +81,7 @@ export function Result({ number }: { number: string }) {
     );
   }
   if (order.status === 'paid') {
-    const eta = order.eta ? new Date(order.eta).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' }) : null;
+    const eta = order.eta ? dateRu(order.eta) : null;
     const n = order.shipments.length;
     // Способ доставки — по отправлению: при одном называем его, при нескольких — только число отправлений
     const how = n === 1 ? (order.shipments[0].deliveryType === 'pvz' ? 'в пункт выдачи' : 'курьером') : null;

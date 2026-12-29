@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { CANCELLABLE_SHIPMENT, RETURN_DAYS, formatRub, plural, type AddressInput, type CartLineInput, type CheckoutInput } from '@aesculap/shared';
+import { CANCELLABLE_SHIPMENT, RETURN_DAYS, dateRu, formatRub, plural, type AddressInput, type CartLineInput, type CheckoutInput } from '@aesculap/shared';
 import { Prisma, type Order, type Shipment, type ShipmentItem, type ShipmentStatus, type Supplier, type User } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -12,8 +12,13 @@ import { parcelOf, DeliveryService } from '../delivery/delivery.service';
 import { PAYMENTS_PROVIDER, type PaymentsProvider, type Receipt, type Transfer } from '../payments/payments.provider';
 import { CartService, type CheckedLine } from './cart.service';
 import { RestockService } from '../favorites/restock.service';
+import { AlertService } from '../common/alert.service';
+import { ExternalUnavailable, eachUntilOutage } from '../common/external';
+import { OWN_REFUNDS, deliveryReturned, RefundsService, type RefundPlan } from './refunds.service';
 
 const DAY = 86400000;
+/** Платёжка молчит — неоплаченный заказ ждёт её ответа ещё столько, потом отменяется и освобождает товар */
+const EXPIRE_GRACE_MS = 2 * 3600000;
 type FullShipment = Shipment & { items: ShipmentItem[]; supplier: Supplier };
 type FullOrder = Order & { shipments: FullShipment[] };
 
@@ -41,6 +46,8 @@ export class OrdersService {
     private readonly notifications: NotificationsService,
     private readonly settings: SettingsService,
     private readonly restock: RestockService,
+    private readonly refunds: RefundsService,
+    private readonly alerts: AlertService,
   ) {}
 
   // ─── оформление ──────────────────────────────────────────────────────
@@ -158,7 +165,7 @@ export class OrdersService {
     });
 
     if (input.saveAddresses) await this.saveAddresses(user.id, Object.values(input.delivery));
-    await this.notifyZeroStock(checked.map((l) => l.variantId));
+    await this.notifyZeroStock(checked.map((l) => l.variantId)).catch((e: Error) => this.logger.warn(`остаток 0: ${e.message}`));
     if (!user.phone) await this.prisma.user.update({ where: { id: user.id }, data: { phone: input.recipient.phone } });
     if (!opts.keepCart) await this.prisma.cartItem.deleteMany({ where: { userId: user.id } });
 
@@ -208,8 +215,9 @@ export class OrdersService {
     };
   }
 
-  private transfer(s: { supplier: Supplier; no: number }, goods: number, commission: number, orderNumber: string): Transfer {
-    return { accountId: s.supplier.yookassaAccountId ?? 'test-account', amount: goods, platformFee: commission, description: `Заказ ${orderNumber}, отправление ${s.no}` };
+  private transfer(s: { supplier: Supplier; no: number; payoutAccountId: string | null }, goods: number, commission: number, orderNumber: string): Transfer {
+    // Возврат — с магазина, которому заплатили: поставщик мог с тех пор сменить реквизиты
+    return { accountId: s.payoutAccountId ?? s.supplier.yookassaAccountId ?? 'test-account', amount: goods, platformFee: commission, description: `Заказ ${orderNumber}, отправление ${s.no}` };
   }
 
   /** Платёж со сплитом по отправлениям; доставка остаётся платформе, которая платит СДЭК (ТЗ §10). */
@@ -221,9 +229,14 @@ export class OrdersService {
       returnUrl: `${config.webOrigin}/orders/${order.number}/result`,
       metadata: { orderId: order.id, orderNumber: order.number },
       receipt: this.receipt(order, order.shipments),
-      transfers: order.settlement === 'split' ? order.shipments.map((s) => this.transfer(s, s.goodsTotal, s.commission, order.number)) : [],
+      transfers: order.settlement === 'split' ? order.shipments.map((s) => this.transfer({ ...s, payoutAccountId: null }, s.goodsTotal, s.commission, order.number)) : [],
     });
-    await this.prisma.order.update({ where: { id: order.id }, data: { paymentId: p.id, paymentStatus: 'pending', confirmationUrl: p.confirmationUrl } });
+    await this.prisma.$transaction(async (tx) => {
+      // Пока платёжка отвечала, заказ могли оплатить в другой вкладке: его платёж не подменяем
+      const u = await tx.order.updateMany({ where: { id: order.id, status: 'pending_payment' }, data: { paymentId: p.id, paymentStatus: 'pending', confirmationUrl: p.confirmationUrl } });
+      if (!u.count) throw new BadRequestException({ message: 'Заказ уже оплачен или отменён' });
+      for (const s of order.shipments) await tx.shipment.update({ where: { id: s.id }, data: { payoutAccountId: order.settlement === 'split' ? s.supplier.yookassaAccountId : null } });
+    });
     return p.confirmationUrl;
   }
 
@@ -261,8 +274,11 @@ export class OrdersService {
     }
     if (state.status === 'succeeded') {
       if (state.amount !== order.total) {
-        // Платёж не на ту сумму заказ не оплачивает: разбирается вручную (сверка в ЮKassa)
-        this.logger.error(`Сумма платежа ${paymentId} (${state.amount}) не совпала с заказом ${order.number} (${order.total}) — заказ не переведён в «оплачен»`);
+        // Платёж не на ту сумму заказ не оплачивает: деньги у нас, поэтому разбирается человек
+        await this.alerts.send(
+          `Платёж по заказу ${order.number} не на ту сумму`,
+          `Платёж ${paymentId}: ${formatRub(state.amount)}, заказ: ${formatRub(order.total)}. Заказ не переведён в «оплачен». Проверьте платёж в кабинете ЮKassa.`,
+        );
         return;
       }
       const now = new Date();
@@ -279,27 +295,10 @@ export class OrdersService {
         return true;
       });
       if (updated) {
-        await this.notifyPaid(order);
+        await this.notifyPaid(order.id).catch((e: Error) => this.logger.error(`уведомления об оплате ${order.number}: ${e.message}`));
         return;
       }
-      // Оплата пришла после отмены или вторым платежом — деньги возвращаем целиком.
-      const fresh = await this.prisma.order.findUniqueOrThrow({ where: { id: order.id } });
-      if (fresh.paymentId !== paymentId || fresh.status === 'cancelled') {
-        const exists = await this.prisma.refund.findUnique({ where: { idempotenceKey: `dup:${paymentId}` } });
-        if (!exists) {
-          const res = await this.payments.createRefund({
-            idempotenceKey: `dup:${paymentId}`,
-            paymentId,
-            amount: state.amount,
-            description: `Возврат лишнего платежа по заказу ${order.number}`,
-            sources: order.settlement === 'split' ? order.shipments.map((s) => this.transfer(s, s.goodsTotal, s.commission, order.number)) : [],
-            receipt: this.receipt(order, order.shipments),
-          });
-          await this.prisma.refund.create({
-            data: { orderId: order.id, amount: state.amount, goodsAmount: order.goodsTotal, commission: 0, reason: 'Повторный или поздний платёж', providerRefundId: res.id, idempotenceKey: `dup:${paymentId}`, status: res.status },
-          });
-        }
-      }
+      await this.refundExtra(order, paymentId);
       return;
     }
     if (state.status === 'canceled' && order.paymentId === paymentId && order.status === 'pending_payment') {
@@ -307,22 +306,55 @@ export class OrdersService {
     }
   }
 
-  private async notifyPaid(order: FullOrder & { user: User }) {
-    const eta = new Date(Math.max(...order.shipments.map((s) => s.eta?.getTime() ?? 0)));
-    await this.mail.send('order.paid', order.recipientEmail, {
-      'order.number': order.number,
-      'order.total': formatRub(order.total),
-      shipments: `${order.shipments.length} ${plural(order.shipments.length, 'отправление', 'отправления', 'отправлений')}`,
-      eta: eta.toLocaleDateString('ru-RU'),
-      orderUrl: `${config.webOrigin}/account/orders/${order.number}`,
+  /**
+   * Оплата пришла после отмены или вторым платежом — деньги возвращаем целиком. По отправлениям: ЮKassa принимает
+   * возврат сплит-платежа только отдельно для каждого магазина.
+   */
+  private async refundExtra(order: FullOrder, paymentId: string) {
+    const ids = await this.prisma.$transaction(async (tx) => {
+      await this.refunds.lockOrder(tx, order.id);
+      const fresh = await tx.order.findUniqueOrThrow({ where: { id: order.id } });
+      // Этим платежом заказ и оплачен. Отменён он позже — деньги вернула отмена отправлений
+      if (fresh.paymentId === paymentId && fresh.paidAt) return [];
+      if (fresh.status === 'pending_payment') return [];
+      // Прежний вид записи: один возврат на весь платёж
+      if (await tx.refund.findUnique({ where: { idempotenceKey: `dup:${paymentId}` } })) return [];
+      const out: string[] = [];
+      for (const s of order.shipments) {
+        const plan = this.refundPlan({ ...s, order }, s.items.map((i) => ({ item: i, qty: i.qty })), true, 'Повторный или поздний платёж', `dup:${paymentId}:${s.no}`, paymentId);
+        // Продажи по этому платежу не было — и в выплатах поставщика ничего не меняется
+        if (plan.amount > 0) out.push((await this.refunds.plan(tx, { ...plan, payout: undefined })).id);
+      }
+      return out;
     });
+    for (const id of ids) await this.refunds.send(id);
+  }
+
+  /**
+   * Поставщикам — новый заказ, покупателю — письмо об оплате. Отметка ставится последней: сбой посередине —
+   * и orders.sweep повторит всё. Письма уходят через очередь, поэтому лежащая почта поставщиков не задерживает.
+   */
+  async notifyPaid(orderId: string) {
+    const order = await this.prisma.order.findUniqueOrThrow({ where: { id: orderId }, include: { shipments: { include: { items: true } } } });
+    if (order.paidNotifiedAt) return;
+    const { confirmHours } = await this.settings.get();
     for (const s of order.shipments) {
+      if (s.status !== 'new') continue;
       await this.notifications.notify(s.supplierId, 'order_paid', {
         title: `Новый заказ № ${order.number}-${s.no}`,
-        body: `Оплачено отправление на ${formatRub(s.goodsTotal)}: ${s.items.map((i) => `${i.title}, ${i.size} × ${i.qty}`).join('; ')}. Подтвердите его в течение ${(await this.settings.get()).confirmHours} ч.`,
+        body: `Оплачено отправление на ${formatRub(s.goodsTotal)}: ${s.items.map((i) => `${i.title}, ${i.size} × ${i.qty}`).join('; ')}. Подтвердите его в течение ${confirmHours} ч.`,
         link: `/supplier/orders/${s.id}`,
       });
     }
+    const eta = new Date(Math.max(...order.shipments.map((s) => s.eta?.getTime() ?? 0)));
+    await this.mail.later('order.paid', order.recipientEmail, {
+      'order.number': order.number,
+      'order.total': formatRub(order.total),
+      shipments: `${order.shipments.length} ${plural(order.shipments.length, 'отправление', 'отправления', 'отправлений')}`,
+      eta: dateRu(eta, {}),
+      orderUrl: `${config.webOrigin}/account/orders/${order.number}`,
+    });
+    await this.prisma.order.update({ where: { id: order.id }, data: { paidNotifiedAt: new Date() } });
   }
 
   // ─── отмены и возвраты денег ─────────────────────────────────────────
@@ -350,13 +382,19 @@ export class OrdersService {
     return done;
   }
 
-  /** Перед отменой по таймеру сверяемся с платёжкой: вебхук мог потеряться. */
-  async expire(orderId: string) {
+  /**
+   * Перед отменой по таймеру сверяемся с платёжкой: вебхук мог потеряться. Платёжка не отвечает — не отменяем:
+   * заказ может быть оплачен. Ждём её до двух часов, потом товар возвращается в продажу (поздняя оплата вернётся сама).
+   */
+  async expire(orderId: string, now = new Date()) {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!order || order.status !== 'pending_payment') return;
     if (order.paymentId) {
-      const st = await this.payments.getPayment(order.paymentId).catch(() => null);
-      if (st?.status === 'succeeded') return this.handlePayment(order.paymentId);
+      const st = await this.payments.getPayment(order.paymentId).catch((e) => {
+        if (e instanceof ExternalUnavailable && now.getTime() - order.expiresAt.getTime() < EXPIRE_GRACE_MS) throw e;
+        return null;
+      });
+      if (st?.status === 'succeeded' && st.amount === order.total) return this.handlePayment(order.paymentId);
     }
     await this.cancelUnpaid(orderId, 'Не оплачен вовремя');
   }
@@ -366,46 +404,62 @@ export class OrdersService {
    * доставка — из доли платформы (ТЗ §6.6, §7.5).
    */
   /** force — отмена поддержкой уже переданного в СДЭК отправления (возврат посылки СДЭК оформляется вручную). */
-  async cancelShipment(shipmentId: string, status: Extract<ShipmentStatus, 'cancelled' | 'rejected'>, reason: string, opts: { force?: boolean } = {}) {
-    const s = await this.prisma.shipment.findUniqueOrThrow({ where: { id: shipmentId }, include: { items: true, supplier: true, order: true } });
+  async cancelShipment(shipmentId: string, status: Extract<ShipmentStatus, 'cancelled' | 'rejected'>, reason: string, opts: { force?: boolean; onlyNew?: boolean } = {}) {
     const allowed = opts.force ? [...CANCELLABLE_SHIPMENT, 'handed_over', 'in_transit', 'ready_for_pickup'] : CANCELLABLE_SHIPMENT;
-    if (!allowed.includes(s.status)) throw new BadRequestException({ message: opts.force ? 'Доставленное или отменённое отправление не отменить — оформите возврат' : 'Отправление уже передано в доставку' });
-    const moved = await this.prisma.$transaction(async (tx) => {
-      const r = await tx.shipment.updateMany({ where: { id: s.id, status: s.status }, data: { status, ...(status === 'rejected' ? { rejectReason: reason } : {}) } });
-      if (r.count === 0) return false;
-      await tx.shipmentEvent.create({ data: { shipmentId: s.id, status, note: reason } });
+    const { orderId } = await this.prisma.shipment.findUniqueOrThrow({ where: { id: shipmentId }, select: { orderId: true } });
+    // Статус, склад, решение о возврате и статус заказа — вместе: сбой не оставит отменённое отправление без возврата
+    const { s, refundId } = await this.prisma.$transaction(async (tx) => {
+      await this.refunds.lockOrder(tx, orderId);
+      // И само отправление: поставщик в этот момент может передавать его в СДЭК
+      await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${shipmentId}::uuid FOR UPDATE`;
+      const s = await tx.shipment.findUniqueOrThrow({ where: { id: shipmentId }, include: { items: true, supplier: true, order: true, refunds: { where: OWN_REFUNDS } } });
+      // Второй одновременный запрос: отправление уже отменено, возврат уже записан
+      if (s.status === 'cancelled' || s.status === 'rejected') {
+        if (opts.force) throw new BadRequestException({ message: 'Отправление уже отменено' });
+        return { s: null, refundId: null };
+      }
+      // Автоотмена шла по списку, а поставщик тем временем подтвердил заказ
+      if (opts.onlyNew && s.status !== 'new') return { s: null, refundId: null };
+      if (!allowed.includes(s.status)) throw new BadRequestException({ message: opts.force ? 'Доставленное отправление не отменить — оформите возврат' : 'Отправление уже передано в доставку' });
+      if (s.order.status === 'pending_payment') throw new BadRequestException({ message: 'Заказ ещё не оплачен — он отменяется целиком' });
+      await tx.shipment.update({ where: { id: s.id }, data: { status, ...(status === 'rejected' ? { rejectReason: reason } : {}), events: { create: { status, note: reason } } } });
       await this.releaseStock(tx, s.items);
-      return true;
+      // Доставку поддержка могла вернуть раньше частичным возвратом: второй раз её не возвращаем
+      await this.refunds.settlePending(tx, s.id);
+      const plan = this.refundPlan(s, s.items.filter((i) => i.qty > i.returnedQty).map((i) => ({ item: i, qty: i.qty - i.returnedQty })), !deliveryReturned(s.refunds), reason, `cancel:${s.id}`);
+      const refundId = s.order.status === 'paid' && plan.amount > 0 ? (await this.refunds.plan(tx, plan)).id : null;
+      const left = await tx.shipment.count({ where: { orderId, status: { notIn: ['cancelled', 'rejected'] } } });
+      if (left === 0) await tx.order.update({ where: { id: orderId }, data: { status: 'cancelled', cancelledAt: new Date(), cancelReason: reason } });
+      return { s, refundId };
     });
-    if (!moved) return;
+    if (!s) return;
+    // Автоотмена отправляет возвраты в конце, все вместе: молчащая платёжка не растянет её на полчаса
+    if (refundId && !opts.onlyNew) await this.refunds.send(refundId).catch((e: Error) => this.logger.error(`возврат за ${s.order.number}-${s.no}: ${e.message}`));
     await this.restock.check({ variantIds: s.items.map((i) => i.variantId) }).catch((e: Error) => this.logger.warn(`restock ${s.id}: ${e.message}`));
-    if (s.order.status === 'paid') await this.refund(s, s.items.filter((i) => i.qty > i.returnedQty).map((i) => ({ item: i, qty: i.qty - i.returnedQty })), true, reason, `cancel:${s.id}`);
-    const left = await this.prisma.shipment.count({ where: { orderId: s.orderId, status: { notIn: ['cancelled', 'rejected'] } } });
-    if (left === 0) await this.prisma.order.update({ where: { id: s.orderId }, data: { status: 'cancelled', cancelledAt: new Date(), cancelReason: reason } });
-    await this.mail.send('order.shipment_cancelled', s.order.recipientEmail, {
+    await this.mail.later('order.shipment_cancelled', s.order.recipientEmail, {
       'shipment.number': `${s.order.number}-${s.no}`,
       reason,
-      refundNote: s.order.status === 'paid' ? 'Деньги вернутся на карту или счёт СБП, обычно в течение нескольких дней.' : '',
+      refundNote: refundId ? 'Деньги вернутся на карту или счёт СБП, обычно в течение нескольких дней.' : '',
     });
   }
 
-  async refund(s: Shipment & { supplier: Supplier; order: Order }, lines: { item: ShipmentItem; qty: number }[], withDelivery: boolean, reason: string, key: string) {
-    if (await this.prisma.refund.findUnique({ where: { idempotenceKey: key } })) return;
+  /** Запрос возврата по отправлению: суммы, чей перевод уменьшается, чек и строка в выплатах поставщика */
+  refundPlan(s: Shipment & { supplier: Supplier; order: Order }, lines: { item: ShipmentItem; qty: number }[], withDelivery: boolean, reason: string, key: string, paymentId = s.order.paymentId!): RefundPlan {
     const goods = lines.reduce((sum, l) => sum + l.item.price * l.qty, 0);
     const commission = commissionOfLines(lines.map((l) => ({ price: l.item.price, qty: l.qty, commissionBp: l.item.commissionBp })));
     const amount = goods + (withDelivery ? s.deliveryPrice : 0);
-    const res = await this.payments.createRefund({
-      idempotenceKey: key,
-      paymentId: s.order.paymentId!,
-      amount,
-      description: `Заказ ${s.order.number}-${s.no}: ${reason}`,
-      sources: s.order.settlement === 'split' ? [this.transfer(s, goods, commission, s.order.number)] : [],
-      receipt: this.receipt(s.order, [{ ...s, deliveryPrice: withDelivery ? s.deliveryPrice : 0, items: lines.map((l) => ({ ...l.item, qty: l.qty })) }]),
-    });
-    await this.prisma.$transaction([
-      this.prisma.refund.create({ data: { orderId: s.orderId, shipmentId: s.id, amount, goodsAmount: goods, commission, reason, providerRefundId: res.id, idempotenceKey: key, status: res.status } }),
-      this.prisma.payout.create({ data: { shipmentId: s.id, supplierId: s.supplierId, kind: 'refund', amountGoods: -goods, commission: -commission, transferred: -(goods - commission), manual: s.order.settlement === 'registry' } }),
-    ]);
+    return {
+      key, orderId: s.orderId, shipmentId: s.id, amount, goodsAmount: goods, commission, reason,
+      input: {
+        paymentId,
+        amount,
+        description: `Заказ ${s.order.number}-${s.no}: ${reason}`,
+        sources: s.order.settlement === 'split' && goods > 0 ? [this.transfer(s, goods, commission, s.order.number)] : [],
+        receipt: this.receipt(s.order, [{ ...s, deliveryPrice: withDelivery ? s.deliveryPrice : 0, items: lines.map((l) => ({ ...l.item, qty: l.qty })) }]),
+      },
+      lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty })),
+      ...(goods > 0 ? { payout: { shipmentId: s.id, supplierId: s.supplierId, amountGoods: -goods, commission: -commission, transferred: -(goods - commission), manual: s.order.settlement === 'registry' } } : {}),
+    };
   }
 
   /** Отмена заказа покупателем: снимаются неотгруженные отправления. */
@@ -487,7 +541,9 @@ export class OrdersService {
       goodsTotal: o.goodsTotal,
       deliveryTotal: o.deliveryTotal,
       total: o.total,
-      refunded: o.refunds.filter((r) => r.status !== 'canceled').reduce((s, r) => s + r.amount, 0),
+      refunded: o.refunds.filter((r) => r.status === 'succeeded').reduce((s, r) => s + r.amount, 0),
+      // Решение принято, деньги ещё не ушли
+      refundPending: o.refunds.filter((r) => r.status === 'pending').reduce((s, r) => s + r.amount, 0),
       recipient: { name: o.recipientName, phone: o.recipientPhone, email: o.recipientEmail },
       canCancel: o.status === 'pending_payment' || o.shipments.some((s) => CANCELLABLE_SHIPMENT.includes(s.status) && s.status !== 'awaiting_payment'),
       shipments: o.shipments.map((s) => ({
@@ -520,7 +576,14 @@ export class OrdersService {
   async sweep(now = new Date()) {
     const { confirmHours } = await this.settings.get();
     const expired = await this.prisma.order.findMany({ where: { status: 'pending_payment', expiresAt: { lt: now } }, select: { id: true }, take: 100 });
-    for (const o of expired) await this.expire(o.id).catch((e) => this.logger.error(`expire ${o.id}: ${e.message}`));
+    await eachUntilOutage(expired, (o) => this.expire(o.id, now), (o, e) => this.logger.error(`expire ${o.id}: ${e.message}`));
+    // Сбой между оплатой и уведомлениями: дошлём. Две минуты — чтобы не обогнать тот запрос, который шлёт их сейчас
+    const silent = await this.prisma.order.findMany({
+      where: { status: 'paid', paidNotifiedAt: null, paidAt: { lt: new Date(now.getTime() - 2 * 60000), gt: new Date(now.getTime() - 3 * DAY) } },
+      select: { id: true },
+      take: 100,
+    });
+    for (const o of silent) await this.notifyPaid(o.id).catch((e: Error) => this.logger.error(`уведомления об оплате ${o.id}: ${e.message}`));
     const stale = await this.prisma.shipment.findMany({
       where: { status: 'new', paidAt: { lt: new Date(now.getTime() - confirmHours * 3600000) } },
       select: { id: true },
@@ -541,8 +604,9 @@ export class OrdersService {
       });
     }
     for (const s of stale) {
-      await this.cancelShipment(s.id, 'cancelled', `Поставщик не подтвердил заказ за ${confirmHours} ч`).catch((e) => this.logger.error(`autocancel ${s.id}: ${e.message}`));
+      await this.cancelShipment(s.id, 'cancelled', `Поставщик не подтвердил заказ за ${confirmHours} ч`, { onlyNew: true }).catch((e) => this.logger.error(`autocancel ${s.id}: ${e.message}`));
     }
+    if (stale.length) await this.refunds.sweep().catch((e: Error) => this.logger.error(`возвраты после автоотмены: ${e.message}`));
     return { expired: expired.length, autoCancelled: stale.length, overdue: overdue.length };
   }
 }

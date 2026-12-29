@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Header, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { uploadLimits } from '../common/upload';
+import { DropUpload, diskUpload } from '../common/upload';
 import type { User } from '@prisma/client';
 import { MAX_VIDEO_MB, productSaveSchema, type ProductSaveInput } from '@aesculap/shared';
 import { z } from 'zod';
@@ -92,7 +92,7 @@ export class ProductsController {
   }
 
   @Post(':id/media')
-  @UseInterceptors(FileInterceptor('file', uploadLimits(MAX_VIDEO_MB * 1048576 + 1024)))
+  @UseInterceptors(DropUpload, FileInterceptor('file', diskUpload(MAX_VIDEO_MB * 1048576 + 1024)))
   upload(@Param('id', ParseUUIDPipe) id: string, @UploadedFile() file: Express.Multer.File | undefined, @CurrentSupplier() ctx: SupplierContext) {
     if (!file) return this.products.get(ctx.supplier.id, id);
     return this.products.addMedia(ctx.supplier, id, file);

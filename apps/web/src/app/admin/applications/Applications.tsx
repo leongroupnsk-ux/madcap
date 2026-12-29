@@ -1,5 +1,6 @@
 'use client';
 
+import { dateTimeRu } from '@aesculap/shared/format';
 import { useState } from 'react';
 import { Badge } from '@/components/admin/Badge';
 import s from '@/components/admin/admin.module.css';
@@ -61,7 +62,7 @@ export function Applications({ initial }: { initial: Application[] }) {
                 <td className={s.muted} style={{ maxWidth: 260 }}>
                   {a.assortment}
                 </td>
-                <td className={s.muted}>{new Date(a.createdAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })}</td>
+                <td className={s.muted}>{dateTimeRu(a.createdAt)}</td>
                 <td>
                   <Badge status={a.status} />
                   {a.rejectReason && <div className={s.muted}>{a.rejectReason}</div>}

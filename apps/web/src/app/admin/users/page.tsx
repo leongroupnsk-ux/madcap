@@ -1,5 +1,6 @@
 'use client';
 
+import { dateRu } from '@aesculap/shared/format';
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field, Modal } from '@/components/ui';
@@ -80,7 +81,7 @@ export default function AdminUsersPage() {
                 </td>
                 <td>{ROLE[u.role] ?? u.role}</td>
                 <td>{u.orders}</td>
-                <td className={s.muted}>{new Date(u.lastActiveAt).toLocaleDateString('ru-RU')}</td>
+                <td className={s.muted}>{dateRu(u.lastActiveAt, {})}</td>
                 <td>
                   {u.blockedAt ? (
                     <>

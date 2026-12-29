@@ -161,8 +161,7 @@ export class PremiumOrderService {
   private async sendLink(number: string, paymentUrl: string | null) {
     if (!paymentUrl) return;
     const o = await this.prisma.order.findUniqueOrThrow({ where: { number }, include: { shipments: { include: { items: true }, orderBy: { no: 'asc' } } } });
-    await this.mail
-      .send('order.payment_link', o.recipientEmail, {
+    await this.mail.later('order.payment_link', o.recipientEmail, {
         name: o.recipientName,
         'order.number': o.number,
         'order.total': formatRub(o.total),
@@ -173,8 +172,7 @@ export class PremiumOrderService {
         paymentUrl: paymentUrl.startsWith('/') ? `${config.webOrigin}${paymentUrl}` : paymentUrl,
         payUntil: msk(o.expiresAt),
         orderUrl: `${config.webOrigin}/account/orders/${o.number}`,
-      })
-      .catch((e: Error) => this.logger.error(`Ссылка на оплату ${number}: ${e.message}`));
+      });
   }
 }
 

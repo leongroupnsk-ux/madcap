@@ -1,5 +1,6 @@
 'use client';
 
+import { dateTimeRu } from '@aesculap/shared/format';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
@@ -16,7 +17,7 @@ const PERIODS = [
   [90, '90 дней'],
   [365, 'год'],
 ] as const;
-const date = (d: string) => new Date(d).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+const date = (d: string) => dateTimeRu(d);
 
 /**
  * Поиск без результатов (раздел «Справочники и витрина»): какие запросы покупателей витрина не нашла — подсказка,

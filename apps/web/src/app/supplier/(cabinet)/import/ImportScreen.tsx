@@ -1,5 +1,6 @@
 'use client';
 
+import { dateTimeRu } from '@aesculap/shared/format';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge } from '@/components/supplier/Badge';
 import s from '@/components/supplier/cabinet.module.css';
@@ -11,7 +12,7 @@ import type { ImportJob } from '@/lib/types';
 import i from './import.module.css';
 
 const RUNNING = new Set(['queued', 'checking', 'applying']);
-const fmt = (d: string) => new Date(d).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const fmt = (d: string) => dateTimeRu(d, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 export type FeedState = {
   url: string | null; everyHours: number; paused: boolean; pauseReason: 'manual' | 'errors' | null; pausedAt: string | null;

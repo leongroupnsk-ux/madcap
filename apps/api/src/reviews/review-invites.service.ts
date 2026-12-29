@@ -3,6 +3,8 @@ import type { User } from '@prisma/client';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { AuditService } from '../common/audit.service';
 import { JobsService } from '../common/jobs.service';
+import { eachUntilOutage, reasonOf } from '../common/external';
+import { MailRejected } from '../common/mail.service';
 import { MailTemplatesService } from '../common/mail-templates.service';
 import { PrismaService } from '../common/prisma.service';
 import { config } from '../config';
@@ -67,19 +69,23 @@ export class ReviewInvitesService implements OnApplicationBootstrap {
     });
     let sent = 0;
     let skipped = 0;
-    for (const { id } of due) {
-      // Сначала «занять» отправление — параллельная задача не пришлёт второе письмо
-      const claimed = await this.prisma.shipment.updateMany({ where: { id, reviewInviteAt: null }, data: { reviewInviteAt: now } });
-      if (!claimed.count) continue;
-      try {
-        if (await this.invite(id)) sent++;
-        else skipped++;
-      } catch (e) {
-        // Письмо не ушло — снимаем отметку, следующий запуск повторит
-        await this.prisma.shipment.update({ where: { id }, data: { reviewInviteAt: null } });
-        this.logger.warn(`Приглашение к отзыву ${id}: ${(e as Error).message}`);
-      }
-    }
+    await eachUntilOutage(
+      due,
+      async ({ id }) => {
+        // Сначала «занять» отправление — параллельная задача не пришлёт второе письмо
+        const claimed = await this.prisma.shipment.updateMany({ where: { id, reviewInviteAt: null }, data: { reviewInviteAt: now } });
+        if (!claimed.count) return;
+        try {
+          if (await this.invite(id)) sent++;
+          else skipped++;
+        } catch (e) {
+          // Письмо не ушло — снимаем отметку, следующий запуск повторит. Адреса не существует — больше не пишем
+          if (!(e instanceof MailRejected)) await this.prisma.shipment.update({ where: { id }, data: { reviewInviteAt: null } });
+          throw e;
+        }
+      },
+      ({ id }, e) => this.logger.warn(`Приглашение к отзыву ${id}: ${reasonOf(e)}`),
+    );
     if (sent || skipped) this.logger.log(`Приглашения к отзыву: отправлено ${sent}, пропущено ${skipped}`);
     return { sent, skipped };
   }

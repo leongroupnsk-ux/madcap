@@ -1,10 +1,11 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { formatRub, salePriceOf } from '@aesculap/shared';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { dateRu, formatRub, salePriceOf } from '@aesculap/shared';
 import type { NewsletterCampaign, Prisma, Promotion, User } from '@prisma/client';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { AuditService } from '../common/audit.service';
 import { JobsService } from '../common/jobs.service';
+import { ExternalUnavailable, eachUntilOutage, reasonOf } from '../common/external';
 import { MailTemplatesService } from '../common/mail-templates.service';
 import { PrismaService } from '../common/prisma.service';
 import { config } from '../config';
@@ -13,7 +14,7 @@ import { visibleWhere } from '../storefront/catalog.service';
 export const NEWSLETTER_JOB = 'newsletter.promotion';
 /** Запуск, который «висит» дольше этого (упал воркер), можно перезапустить */
 const STALE_MS = 6 * 3600000;
-const date = (d: Date) => d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+const date = (d: Date) => dateRu(d);
 
 /**
  * Ссылка «Отписаться»: подпись HMAC от userId без срока действия (ТЗ §11 — отписка в любой момент).
@@ -100,7 +101,15 @@ export class NewsletterService {
     });
     if (!claimed.count) throw new ConflictException({ message: 'Рассылка по этой акции уже идёт' });
     await this.audit.log(admin.id, 'promotion.newsletter', 'promotion', promotionId, { recipients: total, pending });
-    await this.jobs.enqueue(NEWSLETTER_JOB, { promotionId }, { attempts: 3 });
+    try {
+      await this.jobs.enqueue(NEWSLETTER_JOB, { promotionId }, { attempts: 3 });
+    } catch (e) {
+      if (this.jobs.inline) throw e;
+      // Задачи в очереди нет: без отката рассылка шесть часов числилась бы идущей, и повторить её было бы нельзя
+      const message = 'Очередь задач временно недоступна. Запустите рассылку ещё раз.';
+      await this.prisma.newsletterCampaign.updateMany({ where: { promotionId, status: 'queued' }, data: { status: 'failed', error: message, finishedAt: new Date() } });
+      throw new ServiceUnavailableException({ message });
+    }
     return this.preview(promotionId);
   }
 
@@ -109,7 +118,7 @@ export class NewsletterService {
     const promo = await this.prisma.promotion.findUnique({ where: { id: promotionId } });
     if (!promo) return;
     try {
-      await this.prisma.newsletterCampaign.update({ where: { promotionId }, data: { status: 'running', startedAt: new Date(), error: null } });
+      await this.prisma.newsletterCampaign.update({ where: { promotionId }, data: { status: 'running', startedAt: new Date(), error: null, failed: 0 } });
       const products = await this.products(promo);
       let cursor: string | undefined;
       for (;;) {
@@ -119,7 +128,12 @@ export class NewsletterService {
           orderBy: { id: 'asc' },
           take: config.newsletter.batch,
         });
-        for (const u of batch) await this.deliver(promo, products, u);
+        // Почта лежит — прерываемся: задача повторится, а кому письмо не ушло, известно по журналу отправок
+        const sent = await eachUntilOutage(batch, (u) => this.deliver(promo, products, u), (_u, e) => {
+          // Сбой базы, а не почты: письмо не отправлено и нигде не отмечено — пусть задача повторится целиком
+          if (!(e instanceof ExternalUnavailable)) throw e;
+        });
+        if (!sent) throw new Error('Почтовый сервис недоступен. Запустите рассылку ещё раз — получат те, кому письмо не ушло.');
         if (batch.length < config.newsletter.batch) break;
         cursor = batch.at(-1)!.id;
         if (config.newsletter.pauseMs > 0) await sleep(config.newsletter.pauseMs);
@@ -143,10 +157,12 @@ export class NewsletterService {
       await this.prisma.newsletterDelivery.update({ where: { promotionId_userId: { promotionId: promo.id, userId: u.id } }, data: { status: 'sent', sentAt: new Date() } });
       await this.prisma.newsletterCampaign.update({ where: { promotionId: promo.id }, data: { sent: { increment: 1 } } });
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
+      const message = reasonOf(e);
       this.logger.warn(`Письмо по акции ${promo.id} → ${u.id}: ${message}`);
       await this.prisma.newsletterDelivery.update({ where: { promotionId_userId: { promotionId: promo.id, userId: u.id } }, data: { status: 'failed', error: message.slice(0, 500) } });
       await this.prisma.newsletterCampaign.update({ where: { promotionId: promo.id }, data: { failed: { increment: 1 } } });
+      // Отказ по одному адресу записан, рассылка идёт дальше
+      if (e instanceof ExternalUnavailable) throw e;
     }
   }
 

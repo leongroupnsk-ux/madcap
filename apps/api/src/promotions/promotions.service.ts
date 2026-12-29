@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { salePriceOf, type PromotionInput } from '@aesculap/shared';
+import { dateRu, salePriceOf, type PromotionInput } from '@aesculap/shared';
 import type { Promotion, Supplier, User } from '@prisma/client';
 import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
@@ -9,7 +9,7 @@ import { StorageService } from '../common/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
 const DAY = 86400000;
-const date = (d: Date) => d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+const date = (d: Date) => dateRu(d);
 
 /** Акции платформы (ТЗ §7.7, §8): заявки поставщиков, модерация, акционная цена и льготная комиссия. */
 @Injectable()

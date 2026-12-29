@@ -1,6 +1,6 @@
 'use client';
 
-import { ORDER_STATUS_LABEL, SHIPMENT_STATUS_LABEL, formatRub } from '@aesculap/shared';
+import { ORDER_STATUS_LABEL, SHIPMENT_STATUS_LABEL, formatRub, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
@@ -95,7 +95,7 @@ export default function AdminOrdersPage() {
                   <Link href={`/admin/orders/${o.number}`} className={s.link}>
                     № {o.number}
                   </Link>
-                  <div className={s.muted}>{new Date(o.createdAt).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</div>
+                  <div className={s.muted}>{dateTimeRu(o.createdAt, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</div>
                 </td>
                 <td>
                   {o.customer}

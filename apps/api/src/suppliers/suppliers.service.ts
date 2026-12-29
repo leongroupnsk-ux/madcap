@@ -39,7 +39,7 @@ export class SuppliersService {
         ip,
       },
     });
-    await this.mail.send('supplier.application_received', input.email, { contactName: input.contactName, company: input.company, consentVersion: await this.legal.consentVersion('pdn') });
+    await this.mail.later('supplier.application_received', input.email, { contactName: input.contactName, company: input.company, consentVersion: await this.legal.consentVersion('pdn') });
     return { id: app.id };
   }
 
@@ -85,7 +85,7 @@ export class SuppliersService {
 
     if (isNewUser) await this.auth.sendSupplierInvite(user, supplier.legalName);
     else
-      await this.mail.send('supplier.approved_existing', user.email, { 'supplier.name': supplier.legalName, loginUrl: `${config.webOrigin}/supplier/login` });
+      await this.mail.later('supplier.approved_existing', user.email, { 'supplier.name': supplier.legalName, loginUrl: `${config.webOrigin}/supplier/login` });
     await this.audit.log(admin.id, 'supplier.approve', 'supplier_application', id, { supplierId: supplier.id });
     return supplier;
   }
@@ -95,7 +95,7 @@ export class SuppliersService {
     if (!app) throw new NotFoundException();
     if (app.status !== 'new') throw new BadRequestException({ message: 'Заявка уже рассмотрена' });
     await this.prisma.supplierApplication.update({ where: { id }, data: { status: 'rejected', rejectReason: reason, reviewedAt: new Date() } });
-    await this.mail.send('supplier.application_rejected', app.email, { contactName: app.contactName, company: app.company, reason });
+    await this.mail.later('supplier.application_rejected', app.email, { contactName: app.contactName, company: app.company, reason });
     await this.audit.log(admin.id, 'supplier.reject', 'supplier_application', id, { reason });
   }
 
@@ -140,7 +140,7 @@ export class SuppliersService {
     await this.prisma.supplierMember.create({ data: { supplierId: supplier.id, userId: user.id, role } });
     if (isNew) await this.auth.sendSupplierInvite(user, supplier.legalName);
     else
-      await this.mail.send('supplier.member_access', email, { 'supplier.name': supplier.legalName, loginUrl: `${config.webOrigin}/supplier/login` });
+      await this.mail.later('supplier.member_access', email, { 'supplier.name': supplier.legalName, loginUrl: `${config.webOrigin}/supplier/login` });
     await this.audit.log(actor.id, 'supplier.member.invite', 'supplier', supplier.id, { email, role });
     return this.members(supplier.id);
   }

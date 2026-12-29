@@ -60,6 +60,7 @@ export function routeOf(path: string): string {
 @Injectable()
 export class ErrorAlertsService implements OnModuleInit {
   private readonly logger = new Logger('ErrorAlerts');
+  private blindSentAt = 0;
 
   constructor(
     private readonly redis: RedisService,
@@ -70,7 +71,7 @@ export class ErrorAlertsService implements OnModuleInit {
   async onModuleInit() {
     this.jobs.register('errors.digest', () => this.digest());
     await this.jobs.repeat('errors.digest', DIGEST_EVERY_MS);
-    this.jobs.onFinalFailure((name, err) => this.report({ source: 'jobs', where: name, message: `${err.name}: ${err.message}` }));
+    this.jobs.onFinalFailure((name, reason) => this.report({ source: 'jobs', where: name, message: reason }));
   }
 
   private get site() {
@@ -99,6 +100,10 @@ export class ErrorAlertsService implements OnModuleInit {
       await redis.multi().hincrby(K.pending, fp, 1).hset(K.label, fp, `${SOURCE[r.source]}: ${where} — ${message.slice(0, 120)}`).exec();
     } catch (e) {
       this.logger.warn(`не удалось учесть ошибку: ${(e as Error).message}`);
+      // Счётчики в Redis, а он недоступен. Молчать нельзя — это и есть авария; считаем в памяти, одно сообщение за 10 минут
+      if (Date.now() - this.blindSentAt < DIGEST_EVERY_MS) return;
+      this.blindSentAt = Date.now();
+      await this.send(`🔴 ${this.site}: Redis недоступен, ошибки не считаются. Последняя: ${SOURCE[r.source]}, ${where}\n${message}`);
     }
   }
 

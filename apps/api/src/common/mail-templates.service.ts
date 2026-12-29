@@ -1,11 +1,17 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import type { MailTemplateSaveInput } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import { config } from '../config';
 import { AuditService } from './audit.service';
 import { MAIL_TEMPLATES, GLOBAL_VARS, renderTemplate, validateTemplate, type MailTemplateDef, type MailTemplateKey, type MailVars } from './mail-templates';
-import { MailService } from './mail.service';
+import { reasonOf } from './external';
+import { JobsService } from './jobs.service';
+import { MailRejected, MailService, type Mail } from './mail.service';
 import { PrismaService } from './prisma.service';
+
+/** Повторы письма: через 30 с, минуту, 2, 4 … — всего около часа */
+const MAIL_ATTEMPTS = 8;
+const MAIL_BACKOFF_MS = 30_000;
 
 const isKey = (k: string): k is MailTemplateKey => Object.prototype.hasOwnProperty.call(MAIL_TEMPLATES, k);
 
@@ -15,7 +21,7 @@ const isKey = (k: string): k is MailTemplateKey => Object.prototype.hasOwnProper
  * в процессе, который сохранил шаблон, кэш сбрасывается сразу.
  */
 @Injectable()
-export class MailTemplatesService {
+export class MailTemplatesService implements OnModuleInit {
   private readonly logger = new Logger('MailTemplates');
   private cache: { value: Map<string, { subject: string; text: string; updatedAt: Date }>; until: number } | null = null;
 
@@ -23,7 +29,22 @@ export class MailTemplatesService {
     private readonly prisma: PrismaService,
     private readonly mail: MailService,
     private readonly audit: AuditService,
+    private readonly jobs: JobsService,
   ) {}
+
+  onModuleInit() {
+    this.jobs.register('mail.send', (m: Mail) => this.deliver(m), { lane: 'mail' });
+  }
+
+  private async deliver(m: Mail) {
+    try {
+      await this.mail.send(m);
+    } catch (e) {
+      // Записи о письме в очереди не остаётся — по журналу видно, какое не ушло и почему
+      this.logger.warn(`«${m.subject}»: ${e instanceof MailRejected ? 'адрес не принят: ' : ''}${reasonOf(e)}`);
+      if (!(e instanceof MailRejected)) throw e;
+    }
+  }
 
   invalidate() {
     this.cache = null;
@@ -48,7 +69,25 @@ export class MailTemplatesService {
     return renderTemplate(o?.subject ?? d.subject, o?.text ?? d.text, { ...this.globals(), ...(vars as Record<string, string | number | null | undefined>) });
   }
 
-  /** Отправить письмо по шаблону. headers — List-Unsubscribe у рассылок. */
+  /**
+   * Письмо через очередь: запрос его не ждёт, а сбой почты до часа письмо переживает. Ошибок не бросает — письмо не
+   * должно отменять уже сделанное. Записи в очереди не хранятся: в письмах бывают ссылки входа и личные данные.
+   */
+  async later<K extends MailTemplateKey>(key: K, to: string, vars: MailVars<K>, opts: { headers?: Record<string, string> } = {}): Promise<void> {
+    try {
+      const { subject, text } = await this.render(key, vars);
+      const mail: Mail = { to, subject, text, headers: opts.headers };
+      await this.jobs.enqueue('mail.send', mail, { attempts: MAIL_ATTEMPTS, backoffMs: MAIL_BACKOFF_MS, drop: true }).catch(async (e: Error) => {
+        if (this.jobs.inline) throw e;
+        this.logger.warn(`письмо ${key} мимо очереди: ${e.message}`);
+        await this.deliver(mail);
+      });
+    } catch (e) {
+      this.logger.error(`письмо ${key} не отправлено: ${reasonOf(e)}`);
+    }
+  }
+
+  /** Отправить письмо сразу и узнать результат — для фоновых рассылок. headers — List-Unsubscribe у рассылок. */
   async send<K extends MailTemplateKey>(key: K, to: string, vars: MailVars<K>, opts: { headers?: Record<string, string> } = {}) {
     const { subject, text } = await this.render(key, vars);
     await this.mail.send({ to, subject, text, headers: opts.headers });

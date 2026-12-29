@@ -1,6 +1,6 @@
 'use client';
 
-import { PREMIUM_CONTACTS, PREMIUM_LEAD_STATUSES, formatRub, type PremiumLeadStatus } from '@aesculap/shared';
+import { PREMIUM_CONTACTS, PREMIUM_LEAD_STATUSES, formatRub, type PremiumLeadStatus, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
@@ -9,7 +9,7 @@ import { api, isApiError } from '@/lib/api';
 import t from './thread.module.css';
 
 type Row = { id: string; no: number; unread: number; telegramLinked: boolean; name: string; phone: string; contact: keyof typeof PREMIUM_CONTACTS; status: PremiumLeadStatus; title: string; total: number; count: number; createdAt: string };
-const date = (d: string) => new Date(d).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+const date = (d: string) => dateTimeRu(d);
 const FILTERS: (PremiumLeadStatus | 'all')[] = ['new', 'in_progress', 'done', 'cancelled', 'all'];
 
 /** Заявки из премиум-капсулы: менеджер перезванивает и ведёт заявку по статусам */

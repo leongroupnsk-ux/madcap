@@ -1,5 +1,6 @@
 'use client';
 
+import { dateTimeRu } from '@aesculap/shared/format';
 import { REVIEW_FIT_LABEL } from '@aesculap/shared/reviews-labels';
 import { useCallback, useEffect, useState } from 'react';
 import { Stars } from '@/components/shop/Stars';
@@ -20,7 +21,7 @@ const TABS: [Status, string][] = [
   ['approved', 'Опубликованы'],
   ['rejected', 'Отклонены'],
 ];
-const when = (d: string) => new Date(d).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const when = (d: string) => dateTimeRu(d, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 /** Отзывы в разделе модерации: одобрение публикует отзыв и сбрасывает кэш каталога, отказ — с причиной (уходит покупателю письмом) */
 export function AdminReviews() {

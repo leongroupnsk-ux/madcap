@@ -7,5 +7,6 @@ import type { RedisService } from '../common/redis.service';
 export const CATALOG_VERSION_KEY = 'catalog:ver';
 
 export async function catalogChanged(redis: RedisService) {
-  await redis.client.incr(CATALOG_VERSION_KEY);
+  // Без Redis нет и кэша: сбой здесь не должен срывать уже записанное решение модератора и уведомление о нём
+  await redis.soft((c) => c.incr(CATALOG_VERSION_KEY));
 }

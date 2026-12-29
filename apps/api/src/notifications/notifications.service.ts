@@ -48,9 +48,9 @@ export class NotificationsService {
         if (st?.mutedEvents.includes(event)) continue;
         const url = p.link ? `${config.webOrigin}${p.link}` : '';
         if (st?.email ?? true) {
-          await this.mail.send('supplier.notification', m.user.email, { title: p.title, body: p.body, link: url }).catch((e) => this.logger.warn(`email: ${e.message}`));
+          await this.mail.later('supplier.notification', m.user.email, { title: p.title, body: p.body, link: url });
         }
-        if (st?.telegramChatId) await this.telegram.send(st.telegramChatId, [p.title, p.body, url].filter(Boolean).join('\n'));
+        if (st?.telegramChatId) await this.telegram.later(st.telegramChatId, [p.title, p.body, url].filter(Boolean).join('\n'));
       }
     } catch (e) {
       this.logger.error(`notify ${event}: ${(e as Error).message}`);

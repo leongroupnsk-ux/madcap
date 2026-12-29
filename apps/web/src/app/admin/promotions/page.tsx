@@ -1,6 +1,6 @@
 'use client';
 
-import { formatRub, plural, promotionSchema } from '@aesculap/shared';
+import { formatRub, plural, promotionSchema, dateRu, fromMskInput, mskInput } from '@aesculap/shared';
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field, Modal } from '@/components/ui';
@@ -16,7 +16,6 @@ type Application = { id: string; promotion: string; minDiscountPct: number; supp
 type Form = Record<'name' | 'description' | 'badge' | 'minDiscountPct' | 'commissionPct' | 'applyFrom' | 'applyTo' | 'startsAt' | 'endsAt' | 'requirements', string> & { onHomepage: boolean; newsletter: boolean };
 
 const PHASE: Record<string, string> = { scheduled: 'Скоро', applying: 'Приём заявок', waiting: 'Ждёт старта', running: 'Идёт', finished: 'Завершена' };
-const local = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 /** Статус рассылки: в очереди / идёт / отправлено N из M / ошибки */
 const mailingLabel = (m: Mailing) => {
   const errors = m.failed ? ` · ошибок ${m.failed}` : '';
@@ -25,12 +24,12 @@ const mailingLabel = (m: Mailing) => {
   if (m.status === 'failed') return `рассылка прервана · ${m.sent} из ${m.total}${errors}`;
   return `отправлено ${m.sent} из ${m.total}${errors}`;
 };
-const day = (d: string) => new Date(d).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+const day = (d: string) => dateRu(d, { day: 'numeric', month: 'short' });
 const empty = (): Form => {
   const now = Date.now();
   return {
     name: '', description: '', badge: '', minDiscountPct: '15', commissionPct: '8', requirements: '', onHomepage: true, newsletter: false,
-    applyFrom: local(new Date(now)), applyTo: local(new Date(now + 7 * 86400000)), startsAt: local(new Date(now + 8 * 86400000)), endsAt: local(new Date(now + 15 * 86400000)),
+    applyFrom: mskInput(new Date(now)), applyTo: mskInput(new Date(now + 7 * 86400000)), startsAt: mskInput(new Date(now + 8 * 86400000)), endsAt: mskInput(new Date(now + 15 * 86400000)),
   };
 };
 
@@ -69,7 +68,7 @@ export default function AdminPromotionsPage() {
     const r = promotionSchema.safeParse({ ...edit!.form });
     if (!r.success) return setErrors(Object.fromEntries(r.error.issues.map((i) => [String(i.path[0]), i.message])));
     setErrors({});
-    const body = { ...edit!.form, applyFrom: new Date(edit!.form.applyFrom), applyTo: new Date(edit!.form.applyTo), startsAt: new Date(edit!.form.startsAt), endsAt: new Date(edit!.form.endsAt) };
+    const body = { ...edit!.form, applyFrom: fromMskInput(edit!.form.applyFrom), applyTo: fromMskInput(edit!.form.applyTo), startsAt: fromMskInput(edit!.form.startsAt), endsAt: fromMskInput(edit!.form.endsAt) };
     if (await run(() => (edit!.id ? api(`/admin/promotions/${edit!.id}`, body, 'PUT') : api('/admin/promotions', body)))) setEdit(null);
   };
   // Окно рассылки: число получателей, затем статус — опрос, пока задача в очереди или идёт.
@@ -221,7 +220,7 @@ export default function AdminPromotionsPage() {
                         form: {
                           name: p.name, description: p.description, badge: p.badge, minDiscountPct: String(p.minDiscountPct), commissionPct: String(p.commissionBp / 100),
                           requirements: p.requirements, onHomepage: p.onHomepage, newsletter: p.newsletter,
-                          applyFrom: local(new Date(p.applyFrom)), applyTo: local(new Date(p.applyTo)), startsAt: local(new Date(p.startsAt)), endsAt: local(new Date(p.endsAt)),
+                          applyFrom: mskInput(new Date(p.applyFrom)), applyTo: mskInput(new Date(p.applyTo)), startsAt: mskInput(new Date(p.startsAt)), endsAt: mskInput(new Date(p.endsAt)),
                         },
                       })
                     }
@@ -245,10 +244,10 @@ export default function AdminPromotionsPage() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
               <Field label="Мин. скидка, %" type="number" value={f.minDiscountPct} error={errors.minDiscountPct} onChange={(e) => set({ minDiscountPct: e.target.value })} />
               <Field label="Комиссия в акции, %" type="number" step="0.5" value={f.commissionPct} error={errors.commissionPct} onChange={(e) => set({ commissionPct: e.target.value })} />
-              <Field label="Приём заявок с" type="datetime-local" value={f.applyFrom} error={errors.applyFrom} onChange={(e) => set({ applyFrom: e.target.value })} />
-              <Field label="Приём заявок до" type="datetime-local" value={f.applyTo} error={errors.applyTo} onChange={(e) => set({ applyTo: e.target.value })} />
-              <Field label="Акция с" type="datetime-local" value={f.startsAt} error={errors.startsAt} onChange={(e) => set({ startsAt: e.target.value })} />
-              <Field label="Акция до" type="datetime-local" value={f.endsAt} error={errors.endsAt} onChange={(e) => set({ endsAt: e.target.value })} />
+              <Field label="Приём заявок с (мск)" type="datetime-local" value={f.applyFrom} error={errors.applyFrom} onChange={(e) => set({ applyFrom: e.target.value })} />
+              <Field label="Приём заявок до (мск)" type="datetime-local" value={f.applyTo} error={errors.applyTo} onChange={(e) => set({ applyTo: e.target.value })} />
+              <Field label="Акция с (мск)" type="datetime-local" value={f.startsAt} error={errors.startsAt} onChange={(e) => set({ startsAt: e.target.value })} />
+              <Field label="Акция до (мск)" type="datetime-local" value={f.endsAt} error={errors.endsAt} onChange={(e) => set({ endsAt: e.target.value })} />
             </div>
             <Field label="Требования к товарам" value={f.requirements} onChange={(e) => set({ requirements: e.target.value })} placeholder="Только хирургические костюмы, остаток от 5 шт." />
             <label style={{ display: 'flex', gap: 8, fontSize: 14 }}>

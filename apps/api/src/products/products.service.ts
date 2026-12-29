@@ -1,8 +1,9 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { MIN_PHOTOS, toKopecks, toRubles, type ProductSaveInput, type VariantInput } from '@aesculap/shared';
+import { MAX_PHOTO_MB, MIN_PHOTOS, toKopecks, toRubles, type ProductSaveInput, type VariantInput } from '@aesculap/shared';
 import { Prisma, type Product, type ProductMedia, type ProductRevision, type ProductVariant, type Supplier, type User } from '@prisma/client';
 import { AuditService } from '../common/audit.service';
 import { repriceSales } from '../promotions/price';
+import { readFile } from 'node:fs/promises';
 import { PrismaService } from '../common/prisma.service';
 import { shortId, slugify } from '../common/slug';
 import { MediaService } from './media.service';
@@ -366,10 +367,14 @@ export class ProductsService {
     return this.get(supplier.id, id);
   }
 
-  async addMedia(supplier: Supplier, id: string, file: { buffer: Buffer; mimetype: string }) {
+  /** file.path — временный файл загрузки: видео не читается в память целиком */
+  async addMedia(supplier: Supplier, id: string, file: { path: string; size: number; mimetype: string }) {
     await this.load(supplier.id, id);
-    if (file.mimetype === 'video/mp4') await this.media.addVideo(id, file.buffer);
-    else if (/^image\/(jpeg|png|webp|heic|heif|avif)$/.test(file.mimetype)) await this.media.addPhoto(id, file.buffer);
+    if (file.mimetype === 'video/mp4') await this.media.addVideo(id, file.path);
+    else if (/^image\/(jpeg|png|webp|heic|heif|avif)$/.test(file.mimetype)) {
+      if (file.size > MAX_PHOTO_MB * 1048576) throw new BadRequestException({ message: `Фото больше ${MAX_PHOTO_MB} МБ` });
+      await this.media.addPhoto(id, await readFile(file.path));
+    }
     else throw new BadRequestException({ message: 'Поддерживаются фото JPG, PNG, WebP, HEIC и видео mp4' });
     return this.get(supplier.id, id);
   }

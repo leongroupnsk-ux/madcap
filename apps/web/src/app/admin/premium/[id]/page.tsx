@@ -1,6 +1,6 @@
 'use client';
 
-import { COLOR_TYPES, ORDER_STATUS_LABEL, PREMIUM_CONTACTS, PREMIUM_LEAD_STATUSES, bodyTypeOf, colorTypeOf, formatRub, type PremiumAnswers, type PremiumLeadStatus } from '@aesculap/shared';
+import { COLOR_TYPES, ORDER_STATUS_LABEL, PREMIUM_CONTACTS, PREMIUM_LEAD_STATUSES, bodyTypeOf, colorTypeOf, formatRub, type PremiumAnswers, type PremiumLeadStatus, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -19,7 +19,7 @@ type View = {
   telegram: TelegramInfo; whatsappUrl: string; messages: ThreadMessage[];
 };
 const v = (x: string | number | null | undefined, unit = '') => (x == null || x === '' ? '—' : `${x}${unit}`);
-const date = (d: string) => new Date(d).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+const date = (d: string) => dateTimeRu(d);
 
 /** Карточка заявки премиум: контакты, капсула на момент заявки, ответы анкеты, статус и комментарий менеджера */
 export default function AdminPremiumLeadPage() {

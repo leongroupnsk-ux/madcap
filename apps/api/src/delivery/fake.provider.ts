@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ShipmentStatus } from '@prisma/client';
-import type { City, CreateDeliveryOrder, DeliveryOrderState, DeliveryProvider, Parcel, Point, Quote } from './delivery.provider';
+import type { City, CreateDeliveryOrder, DeliveryOrderCheck, DeliveryOrderState, DeliveryProvider, Parcel, Point, Quote } from './delivery.provider';
 
 const CITIES: (City & { lat: number; lon: number; zone: number })[] = [
   { code: 44, city: 'Москва', region: 'Москва', lat: 55.75, lon: 37.62, zone: 0 },
@@ -88,6 +88,14 @@ export class FakeDeliveryProvider implements DeliveryProvider {
     const uuid = randomUUID();
     this.orders.set(uuid, { number: input.number, step: 0, track: String(1_000_000_000 + Math.floor(Math.random() * 8_999_999_999)) });
     return { uuid };
+  }
+
+  async checkOrder(): Promise<DeliveryOrderCheck> {
+    return { state: 'ok' };
+  }
+
+  async findOrder(number: string): Promise<string | null> {
+    return [...this.orders].find(([, o]) => o.number === number)?.[0] ?? null;
   }
 
   async getOrder(uuid: string): Promise<DeliveryOrderState> {

@@ -1,5 +1,5 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { SHIPMENT_FLOW, formatRub, maskAccount, type PayoutDetailsInput } from '@aesculap/shared';
+import { BadGatewayException, BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { SHIPMENT_FLOW, dateRu, formatRub, maskAccount, mskMonthStart, mskParts, type PayoutDetailsInput } from '@aesculap/shared';
 import type { Prisma, ShipmentStatus, Supplier, User } from '@prisma/client';
 import { AuditService } from '../common/audit.service';
 import { MailTemplatesService } from '../common/mail-templates.service';
@@ -7,9 +7,16 @@ import { config } from '../config';
 import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
 import { DeliveryService, parcelOf } from '../delivery/delivery.service';
+import { ExternalRefused, eachUntilOutage } from '../common/external';
+import { NotificationsService } from '../notifications/notifications.service';
 import { OrdersService } from './orders.service';
+import { RefundsService } from './refunds.service';
 
 const HOUR = 3600000;
+/** Создание заказа в СДЭК занимает до минуты: авторизация, поиск, запрос. Дольше — запрос оборвался вместе с сервером */
+const WAYBILL_BUSY_MS = 90_000;
+/** Отметка «запрос уже был»: создать можно сразу, но сначала поискать прежний заказ по номеру */
+const SEARCH_FIRST = new Date(0);
 const ACTIVE_DELIVERY: ShipmentStatus[] = ['handed_over', 'in_transit', 'ready_for_pickup'];
 const rank = (s: string) => SHIPMENT_FLOW.indexOf(s as (typeof SHIPMENT_FLOW)[number]);
 
@@ -25,6 +32,8 @@ export class SupplierOrdersService {
     private readonly storage: StorageService,
     private readonly audit: AuditService,
     private readonly mail: MailTemplatesService,
+    private readonly refunds: RefundsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   private async own(supplier: Supplier, id: string) {
@@ -132,26 +141,70 @@ export class SupplierOrdersService {
   async waybill(supplier: Supplier, id: string, actor: User) {
     const s = await this.own(supplier, id);
     if (s.status !== 'packed') throw new BadRequestException({ message: 'Сначала отметьте заказ упакованным' });
-    if (!s.cdekUuid) {
-      if (this.delivery.provider.name === 'cdek' && !supplier.cdekShipmentPoint) {
-        throw new BadRequestException({ message: 'Укажите в настройках пункт СДЭК, куда сдаёте посылки' });
-      }
-      const addr = s.addressJson as { street?: string; flat?: string; city?: string };
-      const created = await this.delivery.provider.createOrder({
-        number: `${s.order.number}-${s.no}`,
-        tariffCode: s.tariffCode,
-        shipmentPoint: supplier.cdekShipmentPoint ?? '',
-        to: { type: s.deliveryType, cityCode: s.cityCode, pvzCode: s.pvzCode, address: [addr.street, addr.flat && `кв. ${addr.flat}`].filter(Boolean).join(', ') },
-        recipient: { name: s.order.recipientName, phone: s.order.recipientPhone, email: s.order.recipientEmail },
-        seller: { name: supplier.legalName, inn: supplier.inn, phone: supplier.contactPhone ?? '' },
-        parcel: parcelOf(s.items.map((i) => ({ qty: i.qty, weightG: i.weightG }))),
-        items: s.items.map((i) => ({ name: `${i.title}, ${i.size}`, sku: i.sku, price: i.price, qty: i.qty, weightG: i.weightG })),
-      });
-      await this.prisma.shipment.update({ where: { id: s.id }, data: { cdekUuid: created.uuid } });
+    if (!s.cdekUuid && this.delivery.provider.name === 'cdek' && !supplier.cdekShipmentPoint) {
+      throw new BadRequestException({ message: 'Укажите в настройках пункт СДЭК, куда сдаёте посылки' });
+    }
+    const uuid = s.cdekUuid ?? (await this.createCdekOrder(supplier, s));
+    // Проверка в СДЭК идёт после создания. Не дождались или связь пропала — заказ создан, его статус дочитает опрос
+    const check = await this.delivery.provider.checkOrder(uuid).catch((e: Error) => {
+      this.logger.warn(`проверка накладной ${s.id}: ${e.message}`);
+      return { state: 'pending' as const };
+    });
+    if (check.state === 'invalid') {
+      await this.dropWaybill(s.id, uuid);
+      throw new BadGatewayException({ message: `СДЭК отклонил заказ: ${check.reason}` });
     }
     await this.move(supplier, id, 'packed', 'handed_over', 'Создана накладная СДЭК', actor);
     await this.sync(s.id).catch(() => undefined);
     return this.detail(supplier, id);
+  }
+
+  /**
+   * Заказ в СДЭК ровно один. Идентификатор сохраняется сразу после ответа; ответ не дошёл — следующая попытка сначала
+   * ищет заказ по нашему номеру. Второй одновременный запрос получает отказ, пока первый не закончился.
+   */
+  private async createCdekOrder(supplier: Supplier, s: Awaited<ReturnType<SupplierOrdersService['own']>>): Promise<string> {
+    const provider = this.delivery.provider;
+    const now = new Date();
+    const busy = s.waybillAskedAt && now.getTime() - s.waybillAskedAt.getTime() < WAYBILL_BUSY_MS;
+    // Прежняя отметка — в условии: из двух одновременных запросов дальше пройдёт один
+    const taken = busy ? { count: 0 } : await this.prisma.shipment.updateMany({ where: { id: s.id, status: 'packed', cdekUuid: null, waybillAskedAt: s.waybillAskedAt }, data: { waybillAskedAt: now } });
+    if (!taken.count) throw new ConflictException({ message: 'Накладная уже создаётся — обновите страницу через минуту' });
+    const number = `${s.order.number}-${s.no}`;
+    let uuid: string | null = null;
+    let asked = false;
+    try {
+      if (s.waybillAskedAt) uuid = await provider.findOrder(number);
+      if (!uuid) {
+        asked = true;
+        const addr = s.addressJson as { street?: string; flat?: string; city?: string };
+        uuid = (
+          await provider.createOrder({
+            number,
+            tariffCode: s.tariffCode,
+            shipmentPoint: supplier.cdekShipmentPoint ?? '',
+            to: { type: s.deliveryType, cityCode: s.cityCode, pvzCode: s.pvzCode, address: [addr.street, addr.flat && `кв. ${addr.flat}`].filter(Boolean).join(', ') },
+            recipient: { name: s.order.recipientName, phone: s.order.recipientPhone, email: s.order.recipientEmail },
+            seller: { name: supplier.legalName, inn: supplier.inn, phone: supplier.contactPhone ?? '' },
+            parcel: parcelOf(s.items.map((i) => ({ qty: i.qty, weightG: i.weightG }))),
+            items: s.items.map((i) => ({ name: `${i.title}, ${i.size}`, sku: i.sku, price: i.price, qty: i.qty, weightG: i.weightG })),
+          })
+        ).uuid;
+      }
+    } catch (e) {
+      // Нет ответа на создание — заказ мог появиться в СДЭК не сразу: отметка держит повтор полторы минуты, потом ищем
+      // его по номеру. Явный отказ — заказа нет, поправить данные и повторить можно тут же
+      const unknown = asked && !(e instanceof ExternalRefused);
+      const free = unknown ? now : asked && !s.waybillAskedAt ? null : SEARCH_FIRST;
+      await this.prisma.shipment.updateMany({ where: { id: s.id, cdekUuid: null }, data: { waybillAskedAt: free } });
+      throw e;
+    }
+    await this.prisma.shipment.update({ where: { id: s.id }, data: { cdekUuid: uuid } });
+    return uuid;
+  }
+
+  private async dropWaybill(shipmentId: string, uuid: string) {
+    await this.prisma.shipment.updateMany({ where: { id: shipmentId, cdekUuid: uuid }, data: { cdekUuid: null, trackNo: null, waybillAskedAt: SEARCH_FIRST } });
   }
 
   async document(supplier: Supplier, id: string, kind: 'waybill' | 'barcode') {
@@ -165,7 +218,20 @@ export class SupplierOrdersService {
     const s = await this.prisma.shipment.findUnique({ where: { id: shipmentId } });
     if (!s?.cdekUuid) return;
     const st = await this.delivery.provider.getOrder(s.cdekUuid);
-    const data: Prisma.ShipmentUpdateInput = {};
+    // СДЭК отклонил заказ уже после передачи: накладной нет, и без возврата к шагу «упакован» посылка не уедет
+    if (st.statusCode === 'INVALID' && s.status === 'handed_over') {
+      const back = await this.prisma.shipment.updateMany({ where: { id: s.id, status: 'handed_over', cdekUuid: s.cdekUuid }, data: { status: 'packed', cdekUuid: null, trackNo: null, waybillAskedAt: SEARCH_FIRST } });
+      if (!back.count) return;
+      await this.prisma.shipmentEvent.create({ data: { shipmentId: s.id, status: 'packed', note: 'СДЭК отклонил накладную — её нужно оформить заново' } });
+      const o = await this.prisma.order.findUniqueOrThrow({ where: { id: s.orderId }, select: { number: true } });
+      await this.notifications.notify(s.supplierId, 'order_overdue', {
+        title: `Накладная по заказу № ${o.number}-${s.no} отклонена СДЭК`,
+        body: 'Проверьте адрес и телефон получателя и создайте накладную ещё раз.',
+        link: `/supplier/orders/${s.id}`,
+      });
+      return;
+    }
+    const data: Prisma.ShipmentUpdateManyMutationInput = {};
     if (st.trackNo && st.trackNo !== s.trackNo) data.trackNo = st.trackNo;
     const forward = st.status && rank(st.status) > rank(s.status) && ACTIVE_DELIVERY.includes(s.status);
     if (forward) {
@@ -173,7 +239,9 @@ export class SupplierOrdersService {
       if (st.status === 'delivered') data.deliveredAt = new Date();
     }
     if (!Object.keys(data).length) return;
-    await this.prisma.shipment.update({ where: { id: s.id }, data });
+    // Прежний статус — в условии: пока СДЭК отвечал, отправление могли отменить, и «в пути» стёрло бы отмену
+    const u = await this.prisma.shipment.updateMany({ where: { id: s.id, status: s.status }, data });
+    if (!u.count) return;
     if (forward) await this.prisma.shipmentEvent.create({ data: { shipmentId: s.id, status: st.status!, note: st.statusName ?? undefined } });
     else if (data.trackNo) await this.prisma.shipmentEvent.create({ data: { shipmentId: s.id, status: 'track', note: `Трек-номер СДЭК: ${st.trackNo}` } });
   }
@@ -186,7 +254,8 @@ export class SupplierOrdersService {
   /** Опрос раз в час — на случай потерянных вебхуков СДЭК. */
   async pollAll() {
     const rows = await this.prisma.shipment.findMany({ where: { status: { in: ACTIVE_DELIVERY }, cdekUuid: { not: null } }, select: { id: true }, take: 500 });
-    for (const r of rows) await this.sync(r.id).catch((e) => this.logger.warn(`sync ${r.id}: ${e.message}`));
+    const all = await eachUntilOutage(rows, (r) => this.sync(r.id), (r, e) => this.logger.warn(`sync ${r.id}: ${e.message}`));
+    if (!all) this.logger.warn('СДЭК не отвечает, статусы дочитаем при следующем опросе');
     return rows.length;
   }
 
@@ -198,40 +267,35 @@ export class SupplierOrdersService {
     if (rr.status !== 'requested') throw new ConflictException({ message: 'Заявка уже рассмотрена' });
     if (!approve) {
       if (!reason) throw new BadRequestException({ message: 'Укажите причину отказа', errors: { reason: 'Укажите причину' } });
-      await this.prisma.returnRequest.update({ where: { id: rr.id }, data: { status: 'rejected', rejectReason: reason, decidedAt: new Date() } });
+      // Тем временем возврат могла оформить поддержка: деньги уже ушли, отказ покупателю был бы неправдой
+      const r = await this.prisma.returnRequest.updateMany({ where: { id: rr.id, status: 'requested' }, data: { status: 'rejected', rejectReason: reason, decidedAt: new Date() } });
+      if (!r.count) throw new ConflictException({ message: 'Заявка уже рассмотрена' });
       await this.prisma.shipmentEvent.create({ data: { shipmentId: rr.shipmentId, status: 'return_rejected', note: reason } });
     } else {
       const lines = (rr.items as { itemId: string; qty: number }[]).map((x) => ({ item: rr.shipment.items.find((i) => i.id === x.itemId)!, qty: x.qty }));
       if (lines.some((l) => !l.item) || new Set(lines.map((l) => l.item.id)).size !== lines.length) throw new BadRequestException({ message: 'Заявка на возврат повреждена' });
-      // Сначала атомарно резервируем количество к возврату: повторное одобрение или превышение купленного невозможны.
-      await this.prisma.$transaction(async (tx) => {
+      // Решение, количество к возврату и сам возврат — вместе: повторное одобрение и превышение купленного невозможны
+      const refundId = await this.prisma.$transaction(async (tx) => {
+        await this.refunds.lockOrder(tx, rr.shipment.orderId);
         const r = await tx.returnRequest.updateMany({ where: { id: rr.id, status: 'requested' }, data: { status: 'approved', decidedAt: new Date() } });
         if (r.count === 0) throw new ConflictException({ message: 'Заявка уже рассмотрена' });
         for (const l of lines) {
           const n = await tx.$executeRaw`UPDATE shipment_items SET "returnedQty" = "returnedQty" + ${l.qty} WHERE id = ${l.item.id}::uuid AND "returnedQty" + ${l.qty} <= qty`;
           if (n === 0) throw new BadRequestException({ message: `«${l.item.title}»: к возврату больше, чем куплено` });
         }
+        return (await this.refunds.plan(tx, this.orders.refundPlan(rr.shipment, lines, false, `Возврат: ${rr.reason}`, `return:${rr.id}`))).id;
       });
-      try {
-        await this.orders.refund(rr.shipment, lines, false, `Возврат: ${rr.reason}`, `return:${rr.id}`);
-      } catch (e) {
-        // Платёжка не приняла возврат — откатываем резерв, заявку можно одобрить снова.
-        await this.prisma.$transaction([
-          ...lines.map((l) => this.prisma.shipmentItem.update({ where: { id: l.item.id }, data: { returnedQty: { decrement: l.qty } } })),
-          this.prisma.returnRequest.update({ where: { id: rr.id }, data: { status: 'requested', decidedAt: null } }),
-        ]);
-        throw e;
-      }
-      await this.prisma.shipmentEvent.create({ data: { shipmentId: rr.shipmentId, status: 'return_approved', note: 'Возврат принят, деньги возвращены' } });
+      const res = await this.refunds.send(refundId);
+      // Отказ платёжки уже вернул заявку и количество как было — её можно одобрить снова
+      if (res.result === 'refused') throw new BadGatewayException({ message: 'Платёжный сервис отклонил возврат. Заявка осталась открытой: повторите позже — поддержка уже знает.' });
+      await this.prisma.shipmentEvent.create({ data: { shipmentId: rr.shipmentId, status: 'return_approved', note: res.result === 'done' ? 'Возврат принят, деньги возвращены' : 'Возврат принят, деньги возвращаются' } });
     }
     await this.audit.log(actor.id, approve ? 'return.approve' : 'return.reject', 'return', rr.id, { reason });
-    // Покупателю — итог заявки (ошибка почты не откатывает решение)
+    // Покупателю — итог заявки
     const shipmentNumber = `${rr.shipment.order.number}-${rr.shipment.no}`;
     const orderUrl = `${config.webOrigin}/account/orders/${rr.shipment.order.number}`;
-    await (approve
-      ? this.mail.send('order.return_approved', rr.shipment.order.recipientEmail, { 'shipment.number': shipmentNumber, amount: formatRub(rr.amount), orderUrl })
-      : this.mail.send('order.return_rejected', rr.shipment.order.recipientEmail, { 'shipment.number': shipmentNumber, reason, orderUrl })
-    ).catch((e: Error) => this.logger.warn(`Письмо о возврате ${rr.id}: ${e.message}`));
+    if (approve) await this.mail.later('order.return_approved', rr.shipment.order.recipientEmail, { 'shipment.number': shipmentNumber, amount: formatRub(rr.amount), orderUrl });
+    else await this.mail.later('order.return_rejected', rr.shipment.order.recipientEmail, { 'shipment.number': shipmentNumber, reason, orderUrl });
     return this.detail(supplier, rr.shipmentId);
   }
 
@@ -239,9 +303,14 @@ export class SupplierOrdersService {
 
   async payouts(supplier: Supplier, q: { from?: string; to?: string }) {
     const now = new Date();
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    const from = q.from ? new Date(q.from) : new Date(now.getTime() - 90 * 86400000);
-    const to = q.to ? new Date(new Date(q.to).getTime() + 86400000) : new Date(now.getTime() + 60000);
+    const monthStart = mskMonthStart(mskParts(now).year, mskParts(now).month);
+    const day = (v: string) => {
+      const d = new Date(`${v}T00:00:00+03:00`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(d.getTime())) throw new BadRequestException({ message: 'Дата в формате ГГГГ-ММ-ДД' });
+      return d;
+    };
+    const from = q.from ? day(q.from) : new Date(now.getTime() - 90 * 86400000);
+    const to = q.to ? new Date(day(q.to).getTime() + 86400000) : new Date(now.getTime() + 60000);
     const [rows, month] = await Promise.all([
       this.prisma.payout.findMany({ where: { supplierId: supplier.id, createdAt: { gte: from, lt: to } }, include: { shipment: { include: { order: true } }, registry: true }, orderBy: { createdAt: 'desc' }, take: 500 }),
       this.prisma.payout.aggregate({ where: { supplierId: supplier.id, createdAt: { gte: monthStart } }, _sum: { transferred: true } }),
@@ -268,15 +337,15 @@ export class SupplierOrdersService {
   async report(supplier: Supplier, month: string) {
     const m = /^(\d{4})-(\d{2})$/.exec(month);
     if (!m) throw new BadRequestException({ message: 'Месяц в формате ГГГГ-ММ' });
-    const from = new Date(Number(m[1]), Number(m[2]) - 1, 1);
-    const to = new Date(Number(m[1]), Number(m[2]), 1);
+    const from = mskMonthStart(Number(m[1]), Number(m[2]) - 1);
+    const to = mskMonthStart(Number(m[1]), Number(m[2]));
     const rows = await this.prisma.payout.findMany({ where: { supplierId: supplier.id, createdAt: { gte: from, lt: to } }, include: { shipment: { include: { order: true } }, registry: true }, orderBy: { createdAt: 'asc' } });
-    const how = (p: (typeof rows)[number]) => (!p.manual ? 'ЮKassa' : p.registry ? `Реестр ${p.registry.number}${p.registry.paidAt ? `, оплачен ${p.registry.paidAt.toLocaleDateString('ru-RU')}` : ''}` : 'Ожидает реестра');
+    const how = (p: (typeof rows)[number]) => (!p.manual ? 'ЮKassa' : p.registry ? `Реестр ${p.registry.number}${p.registry.paidAt ? `, оплачен ${dateRu(p.registry.paidAt, {})}` : ''}` : 'Ожидает реестра');
     const rub = (k: number) => (k / 100).toFixed(2).replace('.', ',');
     const lines = [
       `Отчёт агента;${supplier.legalName};ИНН ${supplier.inn};${month}`,
       'Дата;Отправление;Операция;Сумма товаров;Вознаграждение агента;Перечислено принципалу;Способ перечисления',
-      ...rows.map((p) => [p.createdAt.toLocaleDateString('ru-RU'), `${p.shipment.order.number}-${p.shipment.no}`, p.kind === 'sale' ? 'Продажа' : 'Возврат', rub(p.amountGoods), rub(p.commission), rub(p.transferred), how(p)].join(';')),
+      ...rows.map((p) => [dateRu(p.createdAt, {}), `${p.shipment.order.number}-${p.shipment.no}`, p.kind === 'sale' ? 'Продажа' : 'Возврат', rub(p.amountGoods), rub(p.commission), rub(p.transferred), how(p)].join(';')),
       ['Итого', '', '', rub(rows.reduce((s, p) => s + p.amountGoods, 0)), rub(rows.reduce((s, p) => s + p.commission, 0)), rub(rows.reduce((s, p) => s + p.transferred, 0))].join(';'),
     ];
     return { csv: `﻿${lines.join('\r\n')}\r\n`, name: `otchet-agenta-${month}.csv` };
@@ -296,7 +365,7 @@ export class SupplierOrdersService {
   async counters(supplier: Supplier) {
     const day = new Date(Date.now() - 24 * HOUR);
     const now = new Date();
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const monthStart = mskMonthStart(mskParts(now).year, mskParts(now).month);
     const [fresh, overdue, toShip, returns, sales, zeroInCapsules] = await Promise.all([
       this.prisma.shipment.count({ where: { supplierId: supplier.id, status: 'new' } }),
       this.prisma.shipment.count({ where: { supplierId: supplier.id, status: 'new', paidAt: { lt: day } } }),

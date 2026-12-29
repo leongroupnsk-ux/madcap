@@ -94,7 +94,7 @@ export class AuthService {
 
   async sendVerification(user: User): Promise<void> {
     const token = await this.issueToken(user.id, 'email_verify', config.tokens.emailVerifyHours * 60);
-    await this.mail.send('auth.verify_email', user.email, { link: `${config.webOrigin}/verify-email?token=${token}`, hours: config.tokens.emailVerifyHours });
+    await this.mail.later('auth.verify_email', user.email, { link: `${config.webOrigin}/verify-email?token=${token}`, hours: config.tokens.emailVerifyHours });
   }
 
   async verifyEmail(token: string): Promise<void> {
@@ -110,7 +110,7 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({ where: { email } });
     if (!user || user.deletedAt) return;
     const token = await this.issueToken(user.id, 'password_reset', config.tokens.passwordResetMinutes);
-    await this.mail.send('auth.password_reset', user.email, { link: `${config.webOrigin}/reset-password?token=${token}`, minutes: config.tokens.passwordResetMinutes });
+    await this.mail.later('auth.password_reset', user.email, { link: `${config.webOrigin}/reset-password?token=${token}`, minutes: config.tokens.passwordResetMinutes });
   }
 
   /** Новый пароль; все сессии пользователя закрываются. Возвращает пользователя для автовхода. */
@@ -127,7 +127,7 @@ export class AuthService {
   /** Приглашение сотрудника админки: ссылка на установку пароля (тот же механизм, что сброс), живёт 7 дней. */
   async sendStaffInvite(user: User, roleLabel: string): Promise<void> {
     const token = await this.issueToken(user.id, 'password_reset', 7 * 24 * 60);
-    await this.mail.send('auth.staff_invite', user.email, { role: roleLabel, link: `${config.webOrigin}/reset-password?token=${token}` });
+    await this.mail.later('auth.staff_invite', user.email, { role: roleLabel, link: `${config.webOrigin}/reset-password?token=${token}` });
   }
 
   /**
@@ -136,13 +136,13 @@ export class AuthService {
    */
   async sendAccountSetup(user: User, name: string, orderNumber: string): Promise<void> {
     const token = await this.issueToken(user.id, 'password_reset', 7 * 24 * 60);
-    await this.mail.send('auth.account_created', user.email, { name, link: `${config.webOrigin}/reset-password?token=${token}`, 'order.number': orderNumber });
+    await this.mail.later('auth.account_created', user.email, { name, link: `${config.webOrigin}/reset-password?token=${token}`, 'order.number': orderNumber });
   }
 
   /** Письмо-приглашение сотруднику поставщика: ссылка на установку пароля, живёт 7 дней. */
   async sendSupplierInvite(user: User, supplierName: string): Promise<void> {
     const token = await this.issueToken(user.id, 'supplier_invite', 7 * 24 * 60);
-    await this.mail.send('supplier.invite', user.email, { 'supplier.name': supplierName, link: `${config.webOrigin}/supplier/invite?token=${token}` });
+    await this.mail.later('supplier.invite', user.email, { 'supplier.name': supplierName, link: `${config.webOrigin}/supplier/invite?token=${token}` });
   }
 
   async acceptInvite(token: string, password: string): Promise<User> {

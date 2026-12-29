@@ -1,12 +1,13 @@
 'use client';
 
+import { dateRu } from '@aesculap/shared/format';
 import { useEffect, useState } from 'react';
 import { Alert, Button } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 import p from './profile.module.css';
 
 type Req = { id: string; question: string; sharePhotos: boolean; status: 'open' | 'answered' | 'cancelled'; answer: string | null; createdAt: string; answeredAt: string | null };
-const day = (d: string) => new Date(d).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+const day = (d: string) => dateRu(d);
 
 /**
  * Консультация стилиста (ТЗ §8, §11). Анкету и капсулу стилист видит, пока вопрос открыт; фото —

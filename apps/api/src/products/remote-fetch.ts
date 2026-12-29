@@ -40,7 +40,15 @@ const safeLookup: LookupFunction = (hostname, options, callback) => {
 };
 const dispatcher = new Agent({ connect: { lookup: safeLookup }, connections: 8 });
 
-export class RemoteFetchError extends Error {}
+/** transient — сервер не ответил или сбоит: через минуту может получиться. Остальное повтором не исправить. */
+export class RemoteFetchError extends Error {
+  constructor(
+    message: string,
+    readonly transient = false,
+  ) {
+    super(message);
+  }
+}
 
 /** Хуки для тестов: разрешить локальный адрес тестового сервера. */
 export const remoteFetchOptions = { allowPrivate: process.env.REMOTE_FETCH_ALLOW_PRIVATE === '1' };
@@ -60,7 +68,10 @@ export async function fetchRemote(url: string, maxBytes: number, accept: RegExp,
     }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new RemoteFetchError('ссылка должна начинаться с http(s)');
     if (!remoteFetchOptions.allowPrivate) {
-      const addrs = await lookup(parsed.hostname, { all: true }).catch(() => []);
+      const addrs = await lookup(parsed.hostname, { all: true }).catch((e: NodeJS.ErrnoException) => {
+        // ENOTFOUND — такого имени нет; остальное (EAI_AGAIN) — не ответил сервер имён, через минуту ответит
+        throw new RemoteFetchError('сервер не найден', e.code !== 'ENOTFOUND');
+      });
       if (!addrs.length) throw new RemoteFetchError('сервер не найден');
       if (addrs.some((a) => isPrivate(a.address))) throw new RemoteFetchError('адрес во внутренней сети запрещён');
     }
@@ -72,7 +83,7 @@ export async function fetchRemote(url: string, maxBytes: number, accept: RegExp,
         current = new URL(res.headers.get('location')!, parsed).toString();
         continue;
       }
-      if (!res.ok) throw new RemoteFetchError(`сервер ответил ${res.status}`);
+      if (!res.ok) throw new RemoteFetchError(`сервер ответил ${res.status}`, res.status >= 500 || res.status === 429);
       const contentType = (res.headers.get('content-type') ?? '').split(';')[0].trim();
       if (!accept.test(contentType)) throw new RemoteFetchError(`неподходящий тип файла (${contentType || 'не указан'})`);
       const declared = Number(res.headers.get('content-length') ?? 0);
@@ -88,7 +99,7 @@ export async function fetchRemote(url: string, maxBytes: number, accept: RegExp,
     } catch (e) {
       if (e instanceof RemoteFetchError) throw e;
       if ((e as { cause?: { code?: string } })?.cause?.code === 'EPRIVATE') throw new RemoteFetchError('адрес во внутренней сети запрещён');
-      throw new RemoteFetchError(ctrl.signal.aborted ? 'превышено время ожидания' : 'не удалось скачать');
+      throw new RemoteFetchError(ctrl.signal.aborted ? 'превышено время ожидания' : 'не удалось скачать', true);
     } finally {
       clearTimeout(timer);
       // Непрочитанный ответ (не тот тип, перенаправление, ошибка) держит соединение, а их к одному серверу 8:

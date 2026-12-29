@@ -110,7 +110,7 @@ export class StylistService {
     await this.audit.log(staff.id, 'stylist.answer', 'stylist_request', id);
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: r.userId } });
     if (!user.deletedAt) {
-      await this.mail.send('stylist.answer', user.email, { answer, profileUrl: `${config.webOrigin}/account` });
+      await this.mail.later('stylist.answer', user.email, { answer, profileUrl: `${config.webOrigin}/account` });
     }
     return this.view(id, staff);
   }
