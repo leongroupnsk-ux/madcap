@@ -1,14 +1,18 @@
 import { BadGatewayException, BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { SHIPMENT_FLOW, dateRu, formatRub, maskAccount, mskMonthStart, mskParts, type PayoutDetailsInput } from '@aesculap/shared';
-import type { Prisma, ShipmentStatus, Supplier, User } from '@prisma/client';
+import { SHIPMENT_FLOW, dateRu, formatRub, maskAccount, mskMonthStart, mskParts, type PayoutDetailsInput, type ShipmentRejectInput } from '@aesculap/shared';
+import type { Prisma, Shipment, ShipmentStatus, Supplier, User } from '@prisma/client';
+import { AlertService } from '../common/alert.service';
 import { AuditService } from '../common/audit.service';
 import { MailTemplatesService } from '../common/mail-templates.service';
 import { config } from '../config';
 import { PrismaService } from '../common/prisma.service';
+import { RedisService } from '../common/redis.service';
+import { StockService } from '../common/stock.service';
 import { StorageService } from '../common/storage.service';
 import { DeliveryService, parcelOf } from '../delivery/delivery.service';
 import { ExternalRefused, eachUntilOutage } from '../common/external';
 import { NotificationsService } from '../notifications/notifications.service';
+import { catalogChanged } from '../storefront/catalog-cache';
 import { OrdersService } from './orders.service';
 import { RefundsService } from './refunds.service';
 
@@ -18,6 +22,9 @@ const WAYBILL_BUSY_MS = 90_000;
 /** Отметка «запрос уже был»: создать можно сразу, но сначала поискать прежний заказ по номеру */
 const SEARCH_FIRST = new Date(0);
 const ACTIVE_DELIVERY: ShipmentStatus[] = ['handed_over', 'in_transit', 'ready_for_pickup'];
+const CLOSED: ShipmentStatus[] = ['cancelled', 'rejected'];
+/** Столько после отмены следим, не сдали ли посылку всё равно */
+const WATCH_CANCELLED_MS = 14 * 24 * HOUR;
 const rank = (s: string) => SHIPMENT_FLOW.indexOf(s as (typeof SHIPMENT_FLOW)[number]);
 
 /** Заказы и выплаты в кабинете поставщика (ТЗ §7.5, §7.8). Всё — только в контексте своего поставщика. */
@@ -34,6 +41,9 @@ export class SupplierOrdersService {
     private readonly mail: MailTemplatesService,
     private readonly refunds: RefundsService,
     private readonly notifications: NotificationsService,
+    private readonly stock: StockService,
+    private readonly alerts: AlertService,
+    private readonly redis: RedisService,
   ) {}
 
   private async own(supplier: Supplier, id: string) {
@@ -76,7 +86,7 @@ export class SupplierOrdersService {
         customer: s.order.recipientName,
         trackNo: s.trackNo,
         // Накладная СДЭК создана — отправление можно выбрать для массовой печати
-        hasWaybill: Boolean(s.cdekUuid),
+        hasWaybill: Boolean(s.cdekUuid) && !CLOSED.includes(s.status),
       })),
     };
   }
@@ -100,7 +110,7 @@ export class SupplierOrdersService {
       deliveryPrice: s.deliveryPrice,
       eta: s.eta,
       trackNo: s.trackNo,
-      hasWaybill: Boolean(s.cdekUuid),
+      hasWaybill: Boolean(s.cdekUuid) && !CLOSED.includes(s.status),
       rejectReason: s.rejectReason,
       customer: showContacts ? { name: s.order.recipientName, phone: s.order.recipientPhone, email: s.order.recipientEmail } : { name: s.order.recipientName, phone: null, email: null },
       items: s.items.map((i) => ({ id: i.id, sku: i.sku, title: i.title, size: i.size, heightRange: i.heightRange, color: i.color, price: i.price, qty: i.qty, returnedQty: i.returnedQty, image: this.storage.publicUrl(i.imageKey) })),
@@ -114,9 +124,11 @@ export class SupplierOrdersService {
 
   /** actor = null — действие через партнёрский API (ключ поставщика указывается в аудите) */
   private async move(supplier: Supplier, id: string, from: ShipmentStatus, to: ShipmentStatus, note: string, actor: User | null, extra: Prisma.ShipmentUpdateManyMutationInput = {}, auditData: Prisma.InputJsonObject = {}) {
-    const r = await this.prisma.shipment.updateMany({ where: { id, supplierId: supplier.id, status: from }, data: { status: to, ...extra } });
-    if (r.count === 0) throw new ConflictException({ message: 'Статус отправления уже изменился — обновите страницу' });
-    await this.prisma.shipmentEvent.create({ data: { shipmentId: id, status: to, note } });
+    await this.prisma.$transaction(async (tx) => {
+      const r = await tx.shipment.updateMany({ where: { id, supplierId: supplier.id, status: from }, data: { status: to, ...extra } });
+      if (r.count === 0) throw new ConflictException({ message: 'Статус отправления уже изменился — обновите страницу' });
+      await tx.shipmentEvent.create({ data: { shipmentId: id, status: to, note } });
+    });
     await this.audit.log(actor?.id ?? null, `shipment.${to}`, 'shipment', id, auditData);
     return this.detail(supplier, id);
   }
@@ -129,11 +141,16 @@ export class SupplierOrdersService {
     return this.move(supplier, id, 'confirmed', 'packed', 'Заказ упакован', actor);
   }
 
-  async reject(supplier: Supplier, id: string, reason: string, actor: User) {
+  /** outOfStock — чего не оказалось на складе: эти вещи снимаются с продажи, остальные возвращаются в неё */
+  async reject(supplier: Supplier, id: string, input: ShipmentRejectInput, actor: User) {
     const s = await this.own(supplier, id);
     if (!['new', 'confirmed'].includes(s.status)) throw new BadRequestException({ message: 'Отклонить можно только до упаковки' });
-    await this.orders.cancelShipment(s.id, 'rejected', reason);
-    await this.audit.log(actor.id, 'shipment.reject', 'shipment', id, { reason });
+    const missing = s.items.filter((i) => input.outOfStock.includes(i.id));
+    if (missing.length !== new Set(input.outOfStock).size) throw new BadRequestException({ message: 'Такой вещи нет в отправлении — обновите страницу' });
+    const reason = input.reason || (missing.length === s.items.length ? 'Нет в наличии' : `Нет в наличии: ${missing.map((i) => `${i.title}, ${i.size}`).join('; ')}`);
+    await this.orders.cancelShipment(s.id, 'rejected', reason, { outOfStock: input.outOfStock });
+    if (missing.length) await catalogChanged(this.redis);
+    await this.audit.log(actor.id, 'shipment.reject', 'shipment', id, { reason, outOfStock: missing.map((i) => i.sku) });
     return this.detail(supplier, id);
   }
 
@@ -210,6 +227,7 @@ export class SupplierOrdersService {
   async document(supplier: Supplier, id: string, kind: 'waybill' | 'barcode') {
     const s = await this.own(supplier, id);
     if (!s.cdekUuid) throw new BadRequestException({ message: 'Накладная ещё не создана' });
+    if (CLOSED.includes(s.status)) throw new BadRequestException({ message: 'Заказ отменён — посылку сдавать не нужно' });
     return { pdf: await this.delivery.provider.print(s.cdekUuid, kind), name: `${kind === 'waybill' ? 'nakladnaya' : 'etiketka'}-${s.order.number}-${s.no}.pdf` };
   }
 
@@ -220,15 +238,26 @@ export class SupplierOrdersService {
     const st = await this.delivery.provider.getOrder(s.cdekUuid);
     // СДЭК отклонил заказ уже после передачи: накладной нет, и без возврата к шагу «упакован» посылка не уедет
     if (st.statusCode === 'INVALID' && s.status === 'handed_over') {
-      const back = await this.prisma.shipment.updateMany({ where: { id: s.id, status: 'handed_over', cdekUuid: s.cdekUuid }, data: { status: 'packed', cdekUuid: null, trackNo: null, waybillAskedAt: SEARCH_FIRST } });
-      if (!back.count) return;
-      await this.prisma.shipmentEvent.create({ data: { shipmentId: s.id, status: 'packed', note: 'СДЭК отклонил накладную — её нужно оформить заново' } });
+      const back = await this.prisma.$transaction(async (tx) => {
+        const r = await tx.shipment.updateMany({ where: { id: s.id, status: 'handed_over', cdekUuid: s.cdekUuid }, data: { status: 'packed', cdekUuid: null, trackNo: null, waybillAskedAt: SEARCH_FIRST } });
+        if (!r.count) return false;
+        await tx.shipmentEvent.create({ data: { shipmentId: s.id, status: 'packed', note: 'СДЭК отклонил накладную — её нужно оформить заново' } });
+        return true;
+      });
+      if (!back) return;
       const o = await this.prisma.order.findUniqueOrThrow({ where: { id: s.orderId }, select: { number: true } });
       await this.notifications.notify(s.supplierId, 'order_overdue', {
         title: `Накладная по заказу № ${o.number}-${s.no} отклонена СДЭК`,
         body: 'Проверьте адрес и телефон получателя и создайте накладную ещё раз.',
         link: `/supplier/orders/${s.id}`,
       });
+      return;
+    }
+    const taken = st.status !== null && rank(st.status) > rank('handed_over');
+    // Время ставит СДЭК; будущее или раньше самого заказа — его часы врут
+    const at = st.acceptedAt && st.acceptedAt > s.createdAt && st.acceptedAt < new Date() ? st.acceptedAt : new Date();
+    if (CLOSED.includes(s.status)) {
+      if (taken && !s.handedOverAt) await this.sentAnyway(s, at);
       return;
     }
     const data: Prisma.ShipmentUpdateManyMutationInput = {};
@@ -239,11 +268,40 @@ export class SupplierOrdersService {
       if (st.status === 'delivered') data.deliveredAt = new Date();
     }
     if (!Object.keys(data).length) return;
-    // Прежний статус — в условии: пока СДЭК отвечал, отправление могли отменить, и «в пути» стёрло бы отмену
-    const u = await this.prisma.shipment.updateMany({ where: { id: s.id, status: s.status }, data });
-    if (!u.count) return;
-    if (forward) await this.prisma.shipmentEvent.create({ data: { shipmentId: s.id, status: st.status!, note: st.statusName ?? undefined } });
-    else if (data.trackNo) await this.prisma.shipmentEvent.create({ data: { shipmentId: s.id, status: 'track', note: `Трек-номер СДЭК: ${st.trackNo}` } });
+    const accepted = forward && s.status === 'handed_over';
+    if (accepted) data.handedOverAt = at;
+    const done = await this.prisma.$transaction(async (tx) => {
+      // Прежний статус — в условии: пока СДЭК отвечал, отправление могли отменить, и «в пути» стёрло бы отмену
+      const u = await tx.shipment.updateMany({ where: { id: s.id, status: s.status }, data });
+      if (!u.count) return false;
+      if (forward) await tx.shipmentEvent.create({ data: { shipmentId: s.id, status: st.status!, note: st.statusName ?? undefined } });
+      else if (data.trackNo) await tx.shipmentEvent.create({ data: { shipmentId: s.id, status: 'track', note: `Трек-номер СДЭК: ${st.trackNo}` } });
+      // Вместе со статусом: сбой между ними вернул бы проданное в продажу или списал бы вещь дважды
+      if (accepted) await this.stock.ship(tx, await tx.shipmentItem.findMany({ where: { shipmentId: s.id } }), at);
+      return true;
+    });
+    // Отменили ровно в этот миг: посылка всё равно уехала
+    if (!done && taken) {
+      const now = await this.prisma.shipment.findUniqueOrThrow({ where: { id: s.id } });
+      if (CLOSED.includes(now.status) && !now.handedOverAt) await this.sentAnyway(now, at);
+    }
+  }
+
+  /**
+   * Заказ отменён, резерв снят и вещь снова в продаже, а СДЭК посылку принял: отмена опоздала, или её сдали по старой
+   * накладной. Вещи у поставщика нет — списываем её, а посылку возвращает поддержка: сама она не вернётся.
+   */
+  private async sentAnyway(s: Shipment, at: Date) {
+    const first = await this.prisma.$transaction(async (tx) => {
+      const u = await tx.shipment.updateMany({ where: { id: s.id, status: { in: CLOSED }, handedOverAt: null }, data: { handedOverAt: at } });
+      if (!u.count) return false;
+      await tx.shipmentEvent.create({ data: { shipmentId: s.id, status: s.status, note: 'СДЭК принял посылку отменённого заказа' } });
+      await this.stock.ship(tx, await tx.shipmentItem.findMany({ where: { shipmentId: s.id } }), at, { released: true });
+      return true;
+    });
+    if (!first) return;
+    const o = await this.prisma.order.findUniqueOrThrow({ where: { id: s.orderId }, select: { number: true } });
+    await this.alerts.send(`Отменённый заказ ${o.number}-${s.no} уехал в СДЭК`, 'Заказ отменён, деньги покупателю возвращаются, а СДЭК принял посылку. Оформите её возврат отправителю в личном кабинете СДЭК.');
   }
 
   async syncByCdekUuid(uuid: string) {
@@ -253,7 +311,12 @@ export class SupplierOrdersService {
 
   /** Опрос раз в час — на случай потерянных вебхуков СДЭК. */
   async pollAll() {
-    const rows = await this.prisma.shipment.findMany({ where: { status: { in: ACTIVE_DELIVERY }, cdekUuid: { not: null } }, select: { id: true }, take: 500 });
+    // Все, а не первые сколько-то: иначе посылка с потерянным вебхуком могла бы не попасть в опрос никогда
+    const ids = (where: Prisma.ShipmentWhereInput) => this.prisma.shipment.findMany({ where: { cdekUuid: { not: null }, ...where }, select: { id: true }, orderBy: { id: 'asc' } });
+    const rows = [
+      ...(await ids({ status: { in: ACTIVE_DELIVERY } })),
+      ...(await ids({ status: { in: CLOSED }, handedOverAt: null, updatedAt: { gt: new Date(Date.now() - WATCH_CANCELLED_MS) } })),
+    ];
     const all = await eachUntilOutage(rows, (r) => this.sync(r.id), (r, e) => this.logger.warn(`sync ${r.id}: ${e.message}`));
     if (!all) this.logger.warn('СДЭК не отвечает, статусы дочитаем при следующем опросе');
     return rows.length;
@@ -373,7 +436,7 @@ export class SupplierOrdersService {
       this.prisma.returnRequest.count({ where: { status: 'requested', shipment: { supplierId: supplier.id } } }),
       // Продажи за месяц — оплаченные товары за вычетом возвратов (по строкам выплат)
       this.prisma.payout.aggregate({ where: { supplierId: supplier.id, createdAt: { gte: monthStart } }, _sum: { amountGoods: true } }),
-      this.prisma.product.count({ where: { supplierId: supplier.id, variants: { some: { stock: 0, capsuleItems: { some: {} } } } } }),
+      this.prisma.product.count({ where: { supplierId: supplier.id, variants: { some: { available: 0, capsuleItems: { some: {} } } } } }),
     ]);
     return { fresh, overdue, toShip, returns, salesMonth: sales._sum.amountGoods ?? 0, zeroInCapsules };
   }

@@ -72,7 +72,7 @@ describe('заказ, оплата, доставка, возвраты и вып
   };
   const payId = (url: string) => url.split('/pay/test/')[1];
   const pay = (url: string, result: 'card' | 'sbp' | 'fail' = 'card') => agent(app).post(`/api/payments/test/${payId(url)}`).set('Origin', ORIGIN).send({ result });
-  const stock = async (id: string) => (await prisma.productVariant.findUniqueOrThrow({ where: { id } })).stock;
+  const stock = async (id: string) => (await prisma.productVariant.findUniqueOrThrow({ where: { id } })).available;
   const shipmentOf = (supplierId: string) => prisma.shipment.findFirstOrThrow({ where: { supplierId } });
 
   it('корзина: хранится у вошедшего, проверка показывает цену, остаток и недоступность', async () => {

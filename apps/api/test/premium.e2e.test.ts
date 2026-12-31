@@ -52,7 +52,7 @@ describe('премиум: анкета, капсула, заявка, админ
     await product('Брюки «Уют»', 'bryuki', 'Тёмно-синий', 4230, true, ['L']);
     await product('Халат «Классика»', 'halaty', 'Белый', 3890, true);
     await product('Сабо «Light»', 'obuv', 'Белый', 5590, true, ['38']);
-    await product('Бейдж', 'aksessuary', 'Белый', 490, true, ['ONE']);
+    await product('Бейдж', 'aksessuary', 'Белый', 490, true, ['единый']);
     await product('Топ обычный', 'topy', 'Тёмно-синий', 990, false);
     await product('Брюки обычные', 'bryuki', 'Тёмно-синий', 990, false, ['L']);
     await product('Халат обычный', 'halaty', 'Белый', 990, false);

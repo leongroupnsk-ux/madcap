@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { MAX_PHOTO_MB, MAX_PHOTOS, MAX_VIDEO_MB, MAX_VIDEO_SECONDS } from '@aesculap/shared';
+import { MAX_PHOTO_MB, MAX_PHOTOS, MAX_VIDEO_MB, MAX_VIDEO_SECONDS, MAX_VIDEOS } from '@aesculap/shared';
 import type { ProductMedia } from '@prisma/client';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { JobsService } from '../common/jobs.service';
+import { retryDeadlock } from '../common/deadlock';
 import { PrismaService } from '../common/prisma.service';
 import { photoVariantKeys, thumbOf } from '../common/image-keys';
 import { withImage } from '../common/images';
@@ -18,7 +19,7 @@ import { ThumbsService } from '../common/thumbs.service';
 import { fetchRemote } from './remote-fetch';
 
 const run = promisify(execFile);
-export const MAX_VIDEOS = 2;
+
 
 const thumbKey = thumbOf;
 
@@ -79,32 +80,60 @@ export class MediaService implements OnModuleInit {
     return { photo: rows.find((r) => r.type === 'photo')?._count ?? 0, video: rows.find((r) => r.type === 'video')?._count ?? 0 };
   }
 
-  async addPhoto(productId: string, data: Buffer, sourceUrl?: string): Promise<ProductMedia> {
+  async addPhoto(productId: string, data: Buffer, from?: { url: string; index: number }): Promise<ProductMedia> {
     if (data.length > MAX_PHOTO_MB * 1048576) throw new BadRequestException({ message: `Фото больше ${MAX_PHOTO_MB} МБ` });
     const counts = await this.countMedia(productId);
     if (counts.photo >= MAX_PHOTOS) throw new BadRequestException({ message: `Не больше ${MAX_PHOTOS} фото` });
     const stored = await this.storePhoto(productId, data);
-    return this.prisma.productMedia.create({
+    const create = this.prisma.productMedia.create({
       data: {
         id: stored.id,
         productId,
         type: 'photo',
         storageKey: stored.key,
-        position: 100 + counts.photo,
+        // Место в списке поставщика, а не порядок скачивания: главное фото — первое по списку
+        position: from ? from.index : 100 + counts.photo,
         isMain: counts.photo === 0,
         width: stored.width,
         height: stored.height,
         sizeBytes: stored.size,
-        sourceUrl,
+        sourceUrl: from?.url,
       },
     });
+    const media = await create.catch(async (e) => {
+      // Файл уже лежит, а записи не будет: без неё его никто не найдёт и не удалит
+      await this.deleteFiles({ type: 'photo', storageKey: stored.key, posterKey: null });
+      // То же фото успел добавить соседний синк фида
+      const twin = from && (e as { code?: string }).code === 'P2002' ? await this.prisma.productMedia.findFirst({ where: { productId, sourceUrl: from.url } }) : null;
+      if (!twin) throw e;
+      return twin;
+    });
+    if (from) await this.pickMain(productId);
+    return media;
   }
 
-  async addPhotoFromUrl(productId: string, url: string): Promise<ProductMedia> {
+  /** Фото качаются одновременно, и первым может прийти третье. Порядок, который поставщик задал сам, не трогаем */
+  private async pickMain(productId: string) {
+    await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
+      // Сначала товар, потом фото — как в карточке и модерации: иначе два синка ждали бы друг друга. Запрос после блокировки видит все фото
+      const [p] = await tx.$queryRaw<{ manualOverride: boolean }[]>`SELECT "manualOverride" FROM products WHERE id = ${productId}::uuid FOR NO KEY UPDATE`;
+      if (!p || p.manualOverride) return;
+      await tx.$executeRaw`
+        UPDATE product_media m SET "isMain" = NOT m."isMain"
+        WHERE m."productId" = ${productId}::uuid AND m.type = 'photo'
+          AND m."isMain" <> (m.id = (SELECT f.id FROM product_media f WHERE f."productId" = ${productId}::uuid AND f.type = 'photo' ORDER BY f.position, f."createdAt" LIMIT 1))`;
+    }));
+  }
+
+  async addPhotoFromUrl(productId: string, url: string, index = 100): Promise<ProductMedia> {
     const existing = await this.prisma.productMedia.findFirst({ where: { productId, sourceUrl: url } });
-    if (existing) return existing;
+    if (existing) {
+      // Прошлая попытка записала фото и оборвалась: главное могло остаться прежним
+      await this.pickMain(productId);
+      return existing;
+    }
     const { data } = await fetchRemote(url, MAX_PHOTO_MB * 1048576, /^image\//);
-    return this.addPhoto(productId, data, url);
+    return this.addPhoto(productId, data, { url, index });
   }
 
   /** Видео mp4 ≤ 100 МБ и ≤ 60 с, без перекодирования; постер — фоновой задачей (ТЗ §7.3). */
@@ -155,7 +184,7 @@ export class MediaService implements OnModuleInit {
     }
   }
 
-  async deleteFiles(m: ProductMedia) {
+  async deleteFiles(m: Pick<ProductMedia, 'type' | 'storageKey' | 'posterKey'>) {
     await this.storage.remove(m.storageKey);
     if (m.type === 'photo') for (const k of [thumbKey(m.storageKey), ...photoVariantKeys(m.storageKey)]) await this.storage.remove(k);
     await this.storage.remove(m.posterKey);
@@ -165,6 +194,11 @@ export class MediaService implements OnModuleInit {
     if (!ids.length) return;
     const rows = await this.prisma.productMedia.findMany({ where: { id: { in: ids } } });
     await this.prisma.productMedia.deleteMany({ where: { id: { in: ids } } });
+    await this.deleteFilesOf(rows);
+  }
+
+  /** Записи уже удалены вместе с товаром — остались файлы */
+  async deleteFilesOf(rows: Pick<ProductMedia, 'type' | 'storageKey' | 'posterKey'>[]) {
     for (const m of rows) await this.deleteFiles(m);
   }
 }

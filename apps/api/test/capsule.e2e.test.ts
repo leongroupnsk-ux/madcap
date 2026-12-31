@@ -103,7 +103,7 @@ describe('анкета, фото и капсула', () => {
     await product('Халат классика', 'halaty', 'Белый', 3500);
     await product('Халат дорогой', 'halaty', 'Белый', 9000, { specs: [spec.id] });
     await product('Сабо', 'obuv', 'Белый', 3990, { sizes: ['39'], height: null });
-    await product('Шапочка', 'golovnye-ubory', 'Лаванда', 490, { sizes: ['ONE'], height: null });
+    await product('Шапочка', 'golovnye-ubory', 'Лаванда', 490, { sizes: ['единый'], height: null });
     // Неподходящие: не тот размер, не та ростовка, мужское, нет в наличии
     await product('Топ XL', 'topy', 'Лаванда', 1000, { sizes: ['XL'] });
     await product('Топ высокий рост', 'topy', 'Лаванда', 1000, { height: '182–188' });

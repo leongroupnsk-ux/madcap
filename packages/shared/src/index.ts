@@ -14,3 +14,4 @@ export * from './legal.js';
 export * from './premium.js';
 export * from './reviews-labels.js';
 export * from './reviews.js';
+export * from './sizes.js';

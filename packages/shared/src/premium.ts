@@ -1,7 +1,7 @@
 import { z } from './zod.js';
 import { addressSchema, recipientSchema } from './orders.js';
 import { SHOE_SIZES } from './profile.js';
-import { SIZES } from './supplier.js';
+import { SIZES } from './sizes.js';
 
 /** Бюджет премиум-капсулы (кадр .Premium-Quiz-5). Границы в рублях. */
 export const PREMIUM_BUDGETS = [

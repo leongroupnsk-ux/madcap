@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Header, HttpCode, Param, ParseUUIDPipe, 
 import { FileInterceptor } from '@nestjs/platform-express';
 import { DropUpload, diskUpload } from '../common/upload';
 import type { User } from '@prisma/client';
-import { MAX_VIDEO_MB, productSaveSchema, type ProductSaveInput } from '@aesculap/shared';
+import { MAX_VIDEO_MB, productCreateSchema, productSaveSchema, type ProductCreateInput, type ProductSaveInput } from '@aesculap/shared';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth.guard';
 import { ZodPipe } from '../common/zod.pipe';
@@ -36,7 +36,7 @@ export class ProductsController {
   }
 
   @Post()
-  create(@Body(new ZodPipe(productSaveSchema)) body: ProductSaveInput, @CurrentSupplier() ctx: SupplierContext, @CurrentUser() user: User) {
+  create(@Body(new ZodPipe(productCreateSchema)) body: ProductCreateInput, @CurrentSupplier() ctx: SupplierContext, @CurrentUser() user: User) {
     return this.products.create(ctx.supplier, body, user);
   }
 

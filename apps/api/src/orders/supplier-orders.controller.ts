@@ -1,5 +1,5 @@
 import { BadRequestException, Body, Controller, Get, Header, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
-import { payoutDetailsSchema, reasonSchema, type PayoutDetailsInput } from '@aesculap/shared';
+import { payoutDetailsSchema, shipmentRejectSchema, type PayoutDetailsInput, type ShipmentRejectInput } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import type { Response } from 'express';
 import { z } from 'zod';
@@ -83,8 +83,8 @@ export class SupplierOrdersController {
   @Post('orders/:id/reject')
   @SupplierAccess('owner', 'warehouse')
   @HttpCode(200)
-  reject(@CurrentSupplier() ctx: SupplierContext, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(reasonSchema)) body: { reason: string }, @CurrentUser() user: User) {
-    return this.svc.reject(ctx.supplier, id, body.reason, user);
+  reject(@CurrentSupplier() ctx: SupplierContext, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(shipmentRejectSchema)) body: ShipmentRejectInput, @CurrentUser() user: User) {
+    return this.svc.reject(ctx.supplier, id, body, user);
   }
 
   @Post('orders/:id/waybill')

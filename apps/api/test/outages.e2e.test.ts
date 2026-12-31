@@ -260,7 +260,7 @@ describe('сбои внешних сервисов', () => {
       expect((await prisma.order.findUniqueOrThrow({ where: { id: o.id } })).status).toBe('cancelled');
       expect((await sentRefunds(o.payment)).reduce((sum, r) => sum + r.amount, 0)).toBe(o.total);
       expect(await prisma.refund.count()).toBe(2);
-      expect((await prisma.productVariant.findUniqueOrThrow({ where: { id: va } })).stock).toBe(9);
+      expect((await prisma.productVariant.findUniqueOrThrow({ where: { id: va } })).available).toBe(9);
     });
   });
 

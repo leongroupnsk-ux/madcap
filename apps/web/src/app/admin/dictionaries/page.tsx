@@ -1,21 +1,24 @@
 'use client';
 
-import { CAPSULE_SLOTS, COLOR_FAMILIES, DEFAULT_SIZE_CHART } from '@aesculap/shared';
+import { CAPSULE_SLOTS, COLOR_FAMILIES, DEFAULT_SIZE_CHART, PACK_FIELDS } from '@aesculap/shared';
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip, Field, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 
+type PackField = (typeof PACK_FIELDS)[number];
+const PACK_LABEL: Record<PackField, string> = { weightG: 'Вес, г', lengthMm: 'Длина, мм', widthMm: 'Ширина, мм', heightMm: 'Высота, мм' };
+const NO_PACK: Record<PackField, string> = { weightG: '', lengthMm: '', widthMm: '', heightMm: '' };
 type Table = { columns: string[]; rows: string[][] };
 type Data = {
-  categories: { id: string; name: string; slug: string; parentId: string | null; slot: string | null; position: number; products: number; children: number }[];
+  categories: { id: string; name: string; slug: string; parentId: string | null; slot: string | null; position: number; products: number; children: number; pack: Record<PackField, number | null>; packDefault: Record<PackField, number> }[];
   specialtyGroups: { id: string; name: string; position: number; specialties: { id: string; name: string; slug: string; position: number; slots: string[]; products: number; profiles: number }[] }[];
   colors: { id: string; name: string; hex: string; colorFamily: string; variants: number }[];
   brands: { id: string; name: string; slug: string; sizeChart: { clothes: Table; shoes: Table } | null; products: number }[];
 };
 type Tab = 'categories' | 'specialties' | 'colors' | 'brands';
 type Edit =
-  | { kind: 'category'; id?: string; name: string; slug: string; parentId: string; slot: string; position: string }
+  | { kind: 'category'; id?: string; name: string; slug: string; parentId: string; slot: string; position: string; pack: Record<PackField, string>; packDefault?: Record<PackField, number> }
   | { kind: 'group'; id?: string; name: string; position: string }
   | { kind: 'specialty'; id?: string; name: string; slug: string; groupId: string; slots: string[]; position: string }
   | { kind: 'color'; id?: string; name: string; hex: string; colorFamily: string }
@@ -57,7 +60,7 @@ export default function AdminDictionariesPage() {
   const save = () => {
     if (!edit) return;
     const req = (path: string, body: object, id?: string) => run(() => api<Data>(`/admin/dictionaries/${path}${id ? `/${id}` : ''}`, body, id ? 'PUT' : 'POST'));
-    if (edit.kind === 'category') return req('categories', { name: edit.name, slug: edit.slug, parentId: edit.parentId || null, slot: edit.slot || null, position: edit.position }, edit.id);
+    if (edit.kind === 'category') return req('categories', { name: edit.name, slug: edit.slug, parentId: edit.parentId || null, slot: edit.slot || null, position: edit.position, ...edit.pack }, edit.id);
     if (edit.kind === 'group') return req('specialty-groups', { name: edit.name, position: edit.position }, edit.id);
     if (edit.kind === 'specialty') return req('specialties', { name: edit.name, slug: edit.slug, groupId: edit.groupId, slots: edit.slots, position: edit.position }, edit.id);
     if (edit.kind === 'color') return req('colors', { name: edit.name, hex: edit.hex, colorFamily: edit.colorFamily }, edit.id);
@@ -98,7 +101,7 @@ export default function AdminDictionariesPage() {
         <section className={`${s.panel} ${s.scroll}`}>
           <div className={s.head} style={{ marginBottom: 8 }}>
             <p className={s.muted}>Слот капсулы связывает категорию с подбором: из категорий со слотом «Топ» берутся топы и т. д.</p>
-            <Button onClick={() => setEdit({ kind: 'category', name: '', slug: '', parentId: '', slot: '', position: '0' })}>Добавить</Button>
+            <Button onClick={() => setEdit({ kind: 'category', name: '', slug: '', parentId: '', slot: '', position: '0', pack: NO_PACK })}>Добавить</Button>
           </div>
           <table className={s.table}>
             <thead>
@@ -106,6 +109,7 @@ export default function AdminDictionariesPage() {
                 <th scope="col">Категория</th>
                 <th scope="col">Адрес</th>
                 <th scope="col">Слот капсулы</th>
+                <th scope="col">Вес посылки</th>
                 <th scope="col">Товаров</th>
                 <th scope="col" aria-label="Действия" />
               </tr>
@@ -116,10 +120,11 @@ export default function AdminDictionariesPage() {
                   <td style={{ paddingLeft: c.parentId ? 32 : 12 }}>{c.parentId ? `↳ ${c.name}` : <b>{c.name}</b>}</td>
                   <td className={s.muted}>/catalog/{c.slug}</td>
                   <td>{c.slot ? SLOT_NAMES[c.slot] : <span className={s.muted}>—</span>}</td>
+                  <td>{c.pack.weightG ?? <span className={s.muted}>{c.packDefault.weightG}</span>} г</td>
                   <td>{c.products}</td>
                   <td style={{ whiteSpace: 'nowrap' }}>
                     <div className={s.actions}>
-                      <button className={s.link} style={{ border: 0, background: 'none', cursor: 'pointer' }} onClick={() => setEdit({ kind: 'category', id: c.id, name: c.name, slug: c.slug, parentId: c.parentId ?? '', slot: c.slot ?? '', position: String(c.position) })}>
+                      <button className={s.link} style={{ border: 0, background: 'none', cursor: 'pointer' }} onClick={() => setEdit({ kind: 'category', id: c.id, name: c.name, slug: c.slug, parentId: c.parentId ?? '', slot: c.slot ?? '', position: String(c.position), pack: Object.fromEntries(PACK_FIELDS.map((f) => [f, c.pack[f] == null ? '' : String(c.pack[f])])) as Record<PackField, string>, packDefault: c.packDefault })}>
                         Изменить
                       </button>
                       {!c.products && !c.children && (
@@ -297,6 +302,16 @@ export default function AdminDictionariesPage() {
                     ))}
                   </select>
                 </label>
+                <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
+                  <legend className={s.muted} style={{ marginBottom: 6 }}>
+                    Посылка с одной вещью: подставляем при импорте, если поставщик не указал вес и габариты. Пусто — обычные для такой одежды.
+                  </legend>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 10 }}>
+                    {PACK_FIELDS.map((f) => (
+                      <Field key={f} label={PACK_LABEL[f]} type="number" min={1} inputMode="numeric" value={edit.pack[f]} error={errors[f]} placeholder={edit.packDefault ? String(edit.packDefault[f]) : ''} onChange={(e) => set({ pack: { ...edit.pack, [f]: e.target.value } })} />
+                    ))}
+                  </div>
+                </fieldset>
               </>
             )}
             {edit.kind === 'specialty' && (

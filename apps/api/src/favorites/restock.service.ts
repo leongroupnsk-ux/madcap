@@ -62,7 +62,7 @@ export class RestockService implements OnApplicationBootstrap {
       include: { color: true, product: { select: { title: true, slug: true } } },
     });
     if (!variant) throw new NotFoundException({ message: 'Товар не найден' });
-    if (variant.stock > 0) throw new BadRequestException({ message: 'Этот вариант есть в наличии — его можно положить в корзину' });
+    if (variant.available > 0) throw new BadRequestException({ message: 'Этот вариант есть в наличии — его можно положить в корзину' });
     let email: string;
     if (user) email = user.email.toLowerCase();
     else {
@@ -142,7 +142,7 @@ export class RestockService implements OnApplicationBootstrap {
     return {
       ...OPEN,
       variant: {
-        stock: { gt: 0 },
+        available: { gt: 0 },
         ...(variantIds ? { id: { in: variantIds } } : {}),
         product: { AND: [visibleWhere(), supplierId ? { supplierId } : {}] },
       },

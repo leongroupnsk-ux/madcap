@@ -240,9 +240,15 @@ model Category {
   /// Слот капсулы, который закрывает категория (top, pants, gown, shoes, accessory)
   slot     String?
   position Int     @default(0)
+  /// Вес и габариты посылки, если поставщик их не указал; null — значения из кода (defaultPack)
+  weightG  Int?
+  lengthMm Int?
+  widthMm  Int?
+  heightMm Int?
 
-  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id])
-  children Category[] @relation("CategoryTree")
+  mappings SupplierMapping[]
+  parent   Category?         @relation("CategoryTree", fields: [parentId], references: [id])
+  children Category[]        @relation("CategoryTree")
   products Product[]
 
   @@map("categories")
@@ -257,6 +263,7 @@ model Color {
 
   variants ProductVariant[]
   media    ProductMedia[]
+  mappings SupplierMapping[]
 
   @@map("colors")
 }
@@ -330,6 +337,7 @@ model Supplier {
   promotionProducts    PromotionProduct[]
   notificationSettings NotificationSetting[]
   feedSchedule         SupplierFeedSchedule?
+  mappings             SupplierMapping[]
   apiKeys              PartnerApiKey[]
 
   @@map("suppliers")
@@ -396,10 +404,13 @@ model Product {
   category    Category  @relation(fields: [categoryId], references: [id])
   submittedAt DateTime?
   publishedAt DateTime?
+  /// Сняли с витрины мы: все вещи переехали. Вернутся — вернём и карточку; снятую поставщиком не трогаем
+  autoHidden  Boolean   @default(false)
   /// Внешний id из YML/файла — для сопоставления при повторном импорте
   externalId  String?
 
-  variants     ProductVariant[]
+  variants     ProductVariant[]    @relation("variants")
+  incoming     ProductVariant[]    @relation("incoming")
   media        ProductMedia[]
   specialties  ProductSpecialty[]
   promotions   PromotionProduct[]
@@ -430,25 +441,43 @@ model ProductSpecialty {
 }
 
 model ProductVariant {
-  id              String  @id @default(uuid()) @db.Uuid
-  productId       String  @db.Uuid
+  id              String    @id @default(uuid()) @db.Uuid
+  productId       String    @db.Uuid
   sku             String
   size            String
   /// Ростовка: «170–176»
   heightRange     String?
-  colorId         String  @db.Uuid
+  colorId         String    @db.Uuid
   price           Int
   oldPrice        Int?
-  stock           Int     @default(0)
+  /// Сколько вещей у поставщика, вместе с теми, что ждут отгрузки по открытым заказам
+  stock           Int       @default(0)
+  /// Сколько из них в открытых заказах (до передачи в доставку). Меняет только StockService
+  reserved        Int       @default(0)
+  /// Сколько можно продать: stock − reserved. Вычисляемый столбец базы (GENERATED ALWAYS), записать в него нельзя
+  available       Int       @default(dbgenerated("GREATEST((stock - reserved), 0)"))
+  /// Поставщик отказал «нет в наличии», хотя числилось столько: выгрузке с таким же или меньшим остатком не верим
+  refusedStock    Int?
+  /// Последнее число, которое поставщик сообщил сам, до вычета отгруженного. Пусто — ещё не сообщал
+  saidStock       Int?
+  /// На какой момент поставщик сообщил stock: отгруженное раньше этого из него уже вычтено
+  stockAt         DateTime?
+  /// Остаток ведёт фид: пропала из фида — нет в наличии
+  fromFeed        Boolean   @default(false)
+  /// Вещь переезжает в эту карточку, но та ещё не на витрине: до публикации продаётся здесь
+  movedToId       String?   @db.Uuid
+  /// Размер и рост, как их написал поставщик, если они отличаются от справочника: «48 / 170-176»
+  supplierSize    String?
   /// Цена по акции платформы (ТЗ §7.7): рассчитывается из price, базовую цену не трогает; null — без акции
   salePrice       Int?
-  salePromotionId String? @db.Uuid
+  salePromotionId String?   @db.Uuid
   weightG         Int?
   lengthMm        Int?
   widthMm         Int?
   heightMm        Int?
 
-  product              Product               @relation(fields: [productId], references: [id], onDelete: Cascade)
+  product              Product               @relation("variants", fields: [productId], references: [id], onDelete: Cascade)
+  movedTo              Product?              @relation("incoming", fields: [movedToId], references: [id], onDelete: SetNull)
   color                Color                 @relation(fields: [colorId], references: [id])
   capsuleItems         CapsuleItem[]
   cartItems            CartItem[]
@@ -458,6 +487,7 @@ model ProductVariant {
 
   @@unique([productId, sku])
   @@index([productId])
+  @@index([movedToId])
   @@map("product_variants")
 }
 
@@ -489,6 +519,7 @@ model ProductMedia {
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
   color   Color?  @relation(fields: [colorId], references: [id], onDelete: SetNull)
 
+  @@unique([productId, sourceUrl])
   @@index([productId])
   @@map("product_media")
 }
@@ -572,8 +603,26 @@ model ImportJob {
   newProducts Int          @default(0)
   updates     Int          @default(0)
   errorRows   Int          @default(0)
-  /// Первые 200 ошибок: [{ row, field, message }]
+  /// Принятые строки с замечаниями
+  warningRows Int          @default(0)
+  /// Строки категорий, которые поставщик решил не загружать
+  skippedRows Int          @default(0)
+  /// Первые 200 ошибок и замечаний: [{ row, field, message, level }]
   errors      Json         @default("[]")
+  /// Они же, сгруппированные: [{ level, field, message, count, rows }]
+  summary     Json         @default("[]")
+  /// Отчёт по всем строкам: { rows, issues }; у старых импортов удаляется
+  report      Json?
+  /// Фото, которые не скачались: до 500 записей, как в errors. Отдельно: пополняются по одной, пока качаются
+  photoErrors Json         @default("[]")
+  /// Значения, которых нет в справочниках: [{ kind, key, label, count }] — их сопоставляет поставщик
+  unknown     Json         @default("[]")
+  /// Фид приостановлен, решает поставщик
+  holdReason  String?
+  /// missing — не хватает слишком многих товаров, replaced — под прежними SKU другие товары
+  holdKind    String?
+  /// На какой момент верны остатки в файле или фиде
+  dataAt      DateTime?
   /// Нормализованные валидные строки для применения
   payload     Json?
   failReason  String?
@@ -864,7 +913,7 @@ model Shipment {
   /// Когда последний раз отправили заказ в СДЭК: второй запрос не уходит, пока не ясен итог первого
   waybillAskedAt    DateTime?
   /// Магазин ЮKassa, которому ушли деньги при оплате: возврат списывается с него же
-  payoutAccountId String?
+  payoutAccountId   String?
   trackNo           String?
   rejectReason      String?
   paidAt            DateTime?
@@ -873,6 +922,8 @@ model Shipment {
   /// Письмо «Оставьте отзыв» через 7 дней после доставки отправлено или пропущено (одно на отправление)
   reviewInviteAt    DateTime?
   confirmedAt       DateTime?
+  /// СДЭК принял посылку: вещи ушли со склада поставщика
+  handedOverAt      DateTime?
   deliveredAt       DateTime?
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
@@ -1492,6 +1543,38 @@ model SupplierFeedSchedule {
   supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
 
   @@map("supplier_feed_schedules")
+}
+
+enum MappingKind {
+  category
+  color
+  size
+  height
+}
+
+/// Соответствие значений поставщика справочникам: «Скрабы» → Костюмы, «индиго» → Тёмно-синий, «размер 5» → L
+model SupplierMapping {
+  id         String      @id @default(uuid()) @db.Uuid
+  supplierId String      @db.Uuid
+  kind       MappingKind
+  /// Значение поставщика строчными буквами без лишних пробелов; пусто — значение не указано
+  key        String
+  /// Оно же, как написано в файле
+  label      String
+  categoryId String?     @db.Uuid
+  colorId    String?     @db.Uuid
+  /// Размер или ростовка по справочнику
+  value      String?
+  /// Не загружать такие строки: этой категории на площадке нет
+  skip       Boolean     @default(false)
+  createdAt  DateTime    @default(now())
+
+  supplier Supplier  @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  category Category? @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  color    Color?    @relation(fields: [colorId], references: [id], onDelete: Cascade)
+
+  @@unique([supplierId, kind, key])
+  @@map("supplier_mappings")
 }
 
 /// Ключ партнёрского API поставщика (docs/PARTNER_API.md). Сам ключ показывается один раз, хранится SHA-256.

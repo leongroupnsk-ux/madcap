@@ -36,7 +36,7 @@ export class SupplierPrintService {
     if (rows.length !== unique.length) throw new NotFoundException({ message: 'Отправление не найдено' });
     const order = new Map(unique.map((id, i) => [id, i]));
     rows.sort((a, b) => order.get(a.id)! - order.get(b.id)!);
-    const noWaybill = rows.filter((s) => !s.cdekUuid);
+    const noWaybill = rows.filter((s) => !s.cdekUuid || s.status === 'cancelled' || s.status === 'rejected');
     if (noWaybill.length) {
       throw new BadRequestException({
         message: `Нет накладной СДЭК: ${noWaybill.map((s) => `${s.order.number}-${s.no}`).join(', ')}. Сначала нажмите «Накладная СДЭК» у этих отправлений.`,

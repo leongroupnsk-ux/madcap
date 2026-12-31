@@ -1,5 +1,5 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put } from '@nestjs/common';
-import {
+import { defaultPack,
   brandMergeSchema, brandSchema, categorySchema, colorSchema, specialtyGroupSchema, specialtySchema,
   type BrandInput, type CategoryInput, type ColorInput, type SpecialtyGroupInput, type SpecialtyInput,
 } from '@aesculap/shared';
@@ -21,6 +21,7 @@ function unique<T>(p: Promise<T>, field: 'slug' | 'name') {
     throw e;
   });
 }
+const packOf = (b: CategoryInput) => ({ weightG: b.weightG, lengthMm: b.lengthMm, widthMm: b.widthMm, heightMm: b.heightMm });
 const inUse = (what: string) => new ConflictException({ message: `Нельзя удалить: ${what}. Сначала перенесите или переименуйте.` });
 
 /** Каталог и справочники (ТЗ §8): категории, специальности и группы, цвета, бренды и таблицы размеров. */
@@ -47,7 +48,7 @@ export class AdminDictionariesController {
     ]);
     const ru = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, 'ru');
     return {
-      categories: categories.map((c) => ({ id: c.id, name: c.name, slug: c.slug, parentId: c.parentId, slot: c.slot, position: c.position, products: c._count.products, children: c._count.children })),
+      categories: categories.map((c) => ({ id: c.id, name: c.name, slug: c.slug, parentId: c.parentId, slot: c.slot, position: c.position, pack: { weightG: c.weightG, lengthMm: c.lengthMm, widthMm: c.widthMm, heightMm: c.heightMm }, packDefault: defaultPack({ slot: c.slot }, categories.find((x) => x.id === c.parentId)), products: c._count.products, children: c._count.children })),
       specialtyGroups: groups.map((g) => ({
         id: g.id, name: g.name, position: g.position,
         specialties: g.specialties.map((s) => ({ id: s.id, name: s.name, slug: s.slug, position: s.position, slots: ((s.rules as { slots?: string[] }).slots ?? []), products: s._count.products, profiles: s._count.profiles })),
@@ -71,7 +72,7 @@ export class AdminDictionariesController {
   @Post('categories')
   async createCategory(@Body(new ZodPipe(categorySchema)) b: CategoryInput, @CurrentUser() admin: User) {
     await this.checkParent(null, b.parentId);
-    const c = await unique(this.prisma.category.create({ data: { name: b.name, slug: b.slug || slugify(b.name) || `cat-${shortId()}`, parentId: b.parentId, slot: b.slot, position: b.position } }), 'slug');
+    const c = await unique(this.prisma.category.create({ data: { name: b.name, slug: b.slug || slugify(b.name) || `cat-${shortId()}`, parentId: b.parentId, slot: b.slot, position: b.position, ...packOf(b) } }), 'slug');
     await this.log(admin, 'category.create', 'category', c.id, b);
     return this.all();
   }
@@ -80,7 +81,7 @@ export class AdminDictionariesController {
   async updateCategory(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(categorySchema)) b: CategoryInput, @CurrentUser() admin: User) {
     await this.checkParent(id, b.parentId);
     if (b.parentId && (await this.prisma.category.count({ where: { parentId: id } }))) throw new BadRequestException({ message: 'У раздела есть подкатегории — его нельзя вложить', errors: { parentId: 'Есть подкатегории' } });
-    await unique(this.prisma.category.update({ where: { id }, data: { name: b.name, ...(b.slug ? { slug: b.slug } : {}), parentId: b.parentId, slot: b.slot, position: b.position } }), 'slug');
+    await unique(this.prisma.category.update({ where: { id }, data: { name: b.name, ...(b.slug ? { slug: b.slug } : {}), parentId: b.parentId, slot: b.slot, position: b.position, ...packOf(b) } }), 'slug');
     await this.log(admin, 'category.update', 'category', id, b);
     return this.all();
   }

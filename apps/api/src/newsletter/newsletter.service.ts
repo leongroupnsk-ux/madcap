@@ -170,7 +170,7 @@ export class NewsletterService {
   private async products(promo: Promotion) {
     const rows = await this.prisma.promotionProduct.findMany({
       where: { promotionId: promo.id, status: 'approved', discountPct: { gte: promo.minDiscountPct }, product: visibleWhere() },
-      include: { product: { select: { title: true, slug: true, variants: { where: { stock: { gt: 0 } }, select: { price: true } } } } },
+      include: { product: { select: { title: true, slug: true, variants: { where: { available: { gt: 0 } }, select: { price: true } } } } },
       orderBy: { discountPct: 'desc' },
       take: 6,
     });

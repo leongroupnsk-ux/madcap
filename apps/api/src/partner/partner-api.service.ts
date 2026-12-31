@@ -5,6 +5,7 @@ import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
 import { SettingsService } from '../common/settings.service';
+import { StockService } from '../common/stock.service';
 import { RestockService } from '../favorites/restock.service';
 import { SupplierOrdersService } from '../orders/supplier-orders.service';
 import { repriceSales } from '../promotions/price';
@@ -33,11 +34,12 @@ export class PartnerApiService {
     private readonly restock: RestockService,
     private readonly orders: SupplierOrdersService,
     private readonly settings: SettingsService,
+    private readonly stocks: StockService,
   ) {}
 
   /** Варианты поставщика по SKU (SKU уникален внутри товара, у разных товаров может совпасть — обновляются все) */
   private async variants(supplierId: string, skus: string[]) {
-    const rows = await this.prisma.productVariant.findMany({ where: { sku: { in: skus }, product: { supplierId } }, select: { id: true, sku: true, stock: true, price: true, oldPrice: true } });
+    const rows = await this.prisma.productVariant.findMany({ where: { sku: { in: skus }, product: { supplierId } }, select: { id: true, sku: true, price: true, oldPrice: true } });
     const bySku = new Map<string, typeof rows>();
     for (const r of rows) bySku.set(r.sku, [...(bySku.get(r.sku) ?? []), r]);
     return bySku;
@@ -45,40 +47,16 @@ export class PartnerApiService {
 
   async stock(p: PartnerContext, items: StockItem[]) {
     const bySku = await this.variants(p.supplier.id, items.map((i) => i.sku));
-    const notFound: string[] = [];
-    const ids: string[] = [];
-    const stocks: number[] = [];
-    const restocked: string[] = [];
-    let crossedZero = false;
-    let unchanged = 0;
-    for (const it of items) {
-      const vs = bySku.get(it.sku);
-      if (!vs) {
-        notFound.push(it.sku);
-        continue;
-      }
-      for (const v of vs) {
-        if (v.stock === it.stock) {
-          unchanged++;
-          continue;
-        }
-        ids.push(v.id);
-        stocks.push(it.stock);
-        if (v.stock <= 0 && it.stock > 0) restocked.push(v.id);
-        if ((v.stock > 0) !== (it.stock > 0)) crossedZero = true;
-      }
-    }
-    if (ids.length) {
-      await this.prisma.$executeRaw`
-        UPDATE product_variants v SET stock = d.stock
-        FROM (SELECT unnest(${ids}::uuid[]) AS id, unnest(${stocks}::int[]) AS stock) d
-        WHERE v.id = d.id`;
-    }
-    // Остаток вырос с нуля — письма подписчикам «Сообщить о поступлении»; витрина — новые «в наличии»
-    if (restocked.length) await this.restock.check({ variantIds: restocked }).catch((e: Error) => this.logger.warn(`restock: ${e.message}`));
-    if (crossedZero) await catalogChanged(this.redis);
-    await this.audit.log(null, 'partner.stock', 'partner_api_key', p.key.id, { supplierId: p.supplier.id, received: items.length, updated: ids.length, notFound: notFound.length });
-    return { received: items.length, updated: ids.length, unchanged, notFound };
+    const notFound = items.filter((i) => !bySku.has(i.sku)).map((i) => i.sku);
+    const rows = items.flatMap((i) => (bySku.get(i.sku) ?? []).map((v) => ({ id: v.id, stock: i.stock })));
+    const r = await this.stocks.report(rows);
+    // Вещь снова в продаже — письма подписчикам «Сообщить о поступлении»; витрина — новые «в наличии»
+    if (r.restocked.length) await this.restock.check({ variantIds: r.restocked }).catch((e: Error) => this.logger.warn(`restock: ${e.message}`));
+    if (r.changed) await catalogChanged(this.redis);
+    // Отказали «нет в наличии», а учётная система шлёт прежний остаток: сообщаем, что он не принят
+    const held = [...bySku.values()].flat().filter((v) => r.held.includes(v.id)).map((v) => v.sku);
+    await this.audit.log(null, 'partner.stock', 'partner_api_key', p.key.id, { supplierId: p.supplier.id, received: items.length, updated: r.updated.length, notFound: notFound.length, held: held.length });
+    return { received: items.length, updated: r.updated.length, unchanged: rows.length - r.updated.length - r.held.length, notFound, held: [...new Set(held)] };
   }
 
   async prices(p: PartnerContext, items: PriceItem[]) {

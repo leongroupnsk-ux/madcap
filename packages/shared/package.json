@@ -36,6 +36,11 @@
       "types": "./dist/reviews-labels.d.ts",
       "import": "./dist/esm/reviews-labels.js",
       "require": "./dist/reviews-labels.js"
+    },
+    "./sizes": {
+      "types": "./dist/sizes.d.ts",
+      "import": "./dist/esm/sizes.js",
+      "require": "./dist/sizes.js"
     }
   }
 }

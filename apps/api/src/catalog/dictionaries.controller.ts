@@ -1,4 +1,5 @@
 import { Body, ConflictException, Controller, Get, Post } from '@nestjs/common';
+import { clothesChart } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth.guard';
@@ -23,14 +24,15 @@ export class DictionariesController {
       this.prisma.category.findMany({ orderBy: [{ parentId: { sort: 'asc', nulls: 'first' } }, { position: 'asc' }] }),
       this.prisma.color.findMany({ orderBy: { name: 'asc' } }),
       this.prisma.specialtyGroup.findMany({ orderBy: { position: 'asc' }, include: { specialties: { orderBy: { position: 'asc' } } } }),
-      this.prisma.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, slug: true } }),
+      this.prisma.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, slug: true, sizeChart: true } }),
     ]);
     return {
       categories: categories.map((c) => ({ id: c.id, name: c.name, slug: c.slug, parentId: c.parentId, slot: c.slot })),
       // Сортировка по-русски в коде: у БД может быть C-collation.
       colors: colors.map((c) => ({ id: c.id, name: c.name, hex: c.hex })).sort((a, b) => a.name.localeCompare(b.name, 'ru')),
       specialtyGroups: groups.map((g) => ({ id: g.id, name: g.name, specialties: g.specialties.map((s) => ({ id: s.id, name: s.name })) })),
-      brands: brands.sort((a, b) => a.name.localeCompare(b.name, 'ru')),
+      // Таблица размеров бренда — подсказка в карточке: у него 48 может быть M
+      brands: brands.map(({ sizeChart, ...b }) => ({ ...b, ...(clothesChart(sizeChart) ? { clothes: clothesChart(sizeChart) } : {}) })).sort((a, b) => a.name.localeCompare(b.name, 'ru')),
     };
   }
 

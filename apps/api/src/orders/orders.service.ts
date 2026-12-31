@@ -3,9 +3,11 @@ import { CANCELLABLE_SHIPMENT, RETURN_DAYS, dateRu, formatRub, plural, type Addr
 import { Prisma, type Order, type Shipment, type ShipmentItem, type ShipmentStatus, type Supplier, type User } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { NotificationsService } from '../notifications/notifications.service';
+import { retryDeadlock } from '../common/deadlock';
 import { SettingsService } from '../common/settings.service';
 import { MailTemplatesService } from '../common/mail-templates.service';
 import { PrismaService } from '../common/prisma.service';
+import { StockService } from '../common/stock.service';
 import { StorageService } from '../common/storage.service';
 import { config } from '../config';
 import { parcelOf, DeliveryService } from '../delivery/delivery.service';
@@ -48,6 +50,7 @@ export class OrdersService {
     private readonly restock: RestockService,
     private readonly refunds: RefundsService,
     private readonly alerts: AlertService,
+    private readonly stock: StockService,
   ) {}
 
   // ─── оформление ──────────────────────────────────────────────────────
@@ -113,12 +116,11 @@ export class OrdersService {
     const now = new Date();
     const payMinutes = opts.payMinutes ?? (await this.settings.get()).payMinutes;
 
-    const order = await this.prisma.$transaction(async (tx) => {
-      // Резерв: списываем остаток сразу, условием «остатка хватает» (ТЗ §6.1).
-      for (const l of checked) {
-        const r = await tx.productVariant.updateMany({ where: { id: l.variantId, stock: { gte: l.qty } }, data: { stock: { decrement: l.qty } } });
-        if (r.count === 0) throw new ConflictException({ message: `«${l.product.title}» (${l.size}) закончился. Обновите корзину.`, code: 'cart_changed' });
-      }
+    const order = await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
+      // Резерв — сразу, условием «вещей хватает» (ТЗ §6.1)
+      const missing = await this.stock.reserve(tx, checked);
+      const short = missing && checked.find((l) => l.variantId === missing);
+      if (short) throw new ConflictException({ message: `«${short.product.title}» (${short.size}) закончился. Обновите корзину.`, code: 'cart_changed' });
       const [{ nextval }] = await tx.$queryRaw<{ nextval: bigint }[]>`SELECT nextval('order_number_seq')`;
       return tx.order.create({
         data: {
@@ -162,7 +164,7 @@ export class OrdersService {
         },
         include: { shipments: { include: { items: true, supplier: true } } },
       });
-    });
+    }));
 
     if (input.saveAddresses) await this.saveAddresses(user.id, Object.values(input.delivery));
     await this.notifyZeroStock(checked.map((l) => l.variantId)).catch((e: Error) => this.logger.warn(`остаток 0: ${e.message}`));
@@ -189,7 +191,7 @@ export class OrdersService {
   /** Остаток 0 у товара, который стоит в капсулах покупателей (ТЗ §7.9) */
   private async notifyZeroStock(variantIds: string[]) {
     const empty = await this.prisma.productVariant.findMany({
-      where: { id: { in: variantIds }, stock: 0, capsuleItems: { some: {} } },
+      where: { id: { in: variantIds }, available: 0, capsuleItems: { some: {} } },
       include: { product: true, _count: { select: { capsuleItems: true } } },
     });
     for (const v of empty) {
@@ -359,26 +361,23 @@ export class OrdersService {
 
   // ─── отмены и возвраты денег ─────────────────────────────────────────
 
-  private async releaseStock(tx: Prisma.TransactionClient, items: { variantId: string | null; qty: number }[]) {
-    for (const i of items) if (i.variantId && i.qty > 0) await tx.productVariant.updateMany({ where: { id: i.variantId }, data: { stock: { increment: i.qty } } });
-  }
-
   /** Неоплаченный заказ: отмена и снятие резерва (ТЗ §6.3). */
   async cancelUnpaid(orderId: string, reason: string) {
-    const released: (string | null)[] = [];
+    const released: ShipmentItem[] = [];
     const done = await this.prisma.$transaction(async (tx) => {
       const r = await tx.order.updateMany({ where: { id: orderId, status: 'pending_payment' }, data: { status: 'cancelled', cancelledAt: new Date(), cancelReason: reason } });
       if (r.count === 0) return false;
       const shipments = await tx.shipment.findMany({ where: { orderId }, include: { items: true } });
       for (const s of shipments) {
         await tx.shipment.update({ where: { id: s.id }, data: { status: 'cancelled', events: { create: { status: 'cancelled', note: reason } } } });
-        await this.releaseStock(tx, s.items);
-        released.push(...s.items.map((i) => i.variantId));
+        released.push(...s.items);
       }
+      // Одним списком: два отправления с общими вещами не должны брать строки в разном порядке
+      await this.stock.release(tx, released);
       return true;
     });
     // Резерв вернулся на склад — вариант мог снова появиться в наличии
-    if (done) await this.restock.check({ variantIds: released }).catch((e: Error) => this.logger.warn(`restock ${orderId}: ${e.message}`));
+    if (done) await this.restock.check({ variantIds: released.map((i) => i.variantId) }).catch((e: Error) => this.logger.warn(`restock ${orderId}: ${e.message}`));
     return done;
   }
 
@@ -403,12 +402,16 @@ export class OrdersService {
    * Отмена оплаченного отправления с возвратом денег сплит-платежа: товары — из перечисления поставщику,
    * доставка — из доли платформы (ТЗ §6.6, §7.5).
    */
-  /** force — отмена поддержкой уже переданного в СДЭК отправления (возврат посылки СДЭК оформляется вручную). */
-  async cancelShipment(shipmentId: string, status: Extract<ShipmentStatus, 'cancelled' | 'rejected'>, reason: string, opts: { force?: boolean; onlyNew?: boolean } = {}) {
+  /**
+   * force — отмена поддержкой уже переданного в СДЭК отправления (возврат посылки СДЭК оформляется вручную).
+   * outOfStock — позиции, которых у поставщика не оказалось: они снимаются с продажи.
+   */
+  async cancelShipment(shipmentId: string, status: Extract<ShipmentStatus, 'cancelled' | 'rejected'>, reason: string, opts: { force?: boolean; onlyNew?: boolean; outOfStock?: string[] } = {}) {
     const allowed = opts.force ? [...CANCELLABLE_SHIPMENT, 'handed_over', 'in_transit', 'ready_for_pickup'] : CANCELLABLE_SHIPMENT;
     const { orderId } = await this.prisma.shipment.findUniqueOrThrow({ where: { id: shipmentId }, select: { orderId: true } });
     // Статус, склад, решение о возврате и статус заказа — вместе: сбой не оставит отменённое отправление без возврата
     const { s, refundId } = await this.prisma.$transaction(async (tx) => {
+      const refuse = (items: ShipmentItem[]) => this.stock.refuse(tx, items.filter((i) => opts.outOfStock?.includes(i.id)));
       await this.refunds.lockOrder(tx, orderId);
       // И само отправление: поставщик в этот момент может передавать его в СДЭК
       await tx.$queryRaw`SELECT id FROM shipments WHERE id = ${shipmentId}::uuid FOR UPDATE`;
@@ -416,6 +419,8 @@ export class OrdersService {
       // Второй одновременный запрос: отправление уже отменено, возврат уже записан
       if (s.status === 'cancelled' || s.status === 'rejected') {
         if (opts.force) throw new BadRequestException({ message: 'Отправление уже отменено' });
+        // Покупатель отменил заказ в тот же миг, но вещи у поставщика всё равно нет
+        await refuse(s.items);
         return { s: null, refundId: null };
       }
       // Автоотмена шла по списку, а поставщик тем временем подтвердил заказ
@@ -423,7 +428,10 @@ export class OrdersService {
       if (!allowed.includes(s.status)) throw new BadRequestException({ message: opts.force ? 'Доставленное отправление не отменить — оформите возврат' : 'Отправление уже передано в доставку' });
       if (s.order.status === 'pending_payment') throw new BadRequestException({ message: 'Заказ ещё не оплачен — он отменяется целиком' });
       await tx.shipment.update({ where: { id: s.id }, data: { status, ...(status === 'rejected' ? { rejectReason: reason } : {}), events: { create: { status, note: reason } } } });
-      await this.releaseStock(tx, s.items);
+      // Принятое СДЭК едет обратно: в продажу его вернёт поставщик, когда получит. До приёмки посылка у поставщика
+      const atSupplier = [...CANCELLABLE_SHIPMENT, 'handed_over'].includes(s.status);
+      if (atSupplier) await this.stock.release(tx, s.items);
+      await refuse(s.items);
       // Доставку поддержка могла вернуть раньше частичным возвратом: второй раз её не возвращаем
       await this.refunds.settlePending(tx, s.id);
       const plan = this.refundPlan(s, s.items.filter((i) => i.qty > i.returnedQty).map((i) => ({ item: i, qty: i.qty - i.returnedQty })), !deliveryReturned(s.refunds), reason, `cancel:${s.id}`);
@@ -436,6 +444,14 @@ export class OrdersService {
     // Автоотмена отправляет возвраты в конце, все вместе: молчащая платёжка не растянет её на полчаса
     if (refundId && !opts.onlyNew) await this.refunds.send(refundId).catch((e: Error) => this.logger.error(`возврат за ${s.order.number}-${s.no}: ${e.message}`));
     await this.restock.check({ variantIds: s.items.map((i) => i.variantId) }).catch((e: Error) => this.logger.warn(`restock ${s.id}: ${e.message}`));
+    // Собирать и сдавать больше нечего; о своём отказе поставщик и так знает
+    if (status === 'cancelled' && ['confirmed', 'packed', 'handed_over'].includes(s.status)) {
+      await this.notifications.notify(s.supplierId, 'order_overdue', {
+        title: `Заказ № ${s.order.number}-${s.no} отменён — ${s.status === 'confirmed' ? 'не собирайте его' : 'посылку не сдавайте'}`,
+        body: `Причина: ${reason}. Вещи снова в продаже.`,
+        link: `/supplier/orders/${s.id}`,
+      });
+    }
     await this.mail.later('order.shipment_cancelled', s.order.recipientEmail, {
       'shipment.number': `${s.order.number}-${s.no}`,
       reason,

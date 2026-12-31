@@ -64,8 +64,6 @@ export const MODERATION_LABEL: Record<ModerationStatus, string> = {
 
 export const GENDER_LABEL = { female: 'Женский', male: 'Мужской', unisex: 'Унисекс' } as const;
 
-export const SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL'] as const;
-export const HEIGHT_RANGES = ['158–164', '164–170', '170–176', '176–182', '182–188'] as const;
 
 /** Деньги в форме — рубли (с копейками), в API и БД — копейки. */
 const rubles = z.coerce.number().nonnegative('Цена не может быть отрицательной').max(1_000_000);
@@ -74,12 +72,15 @@ export const variantSchema = z
   .object({
     id: z.string().uuid().optional(),
     sku: z.string().trim().min(1, 'SKU обязателен').max(64),
-    size: z.string().trim().min(1, 'Размер обязателен').max(16),
-    heightRange: z.string().trim().max(16).optional().nullable(),
+    /** Как удобно поставщику: «48», «L», «48-50 / 170-176» — к справочнику приводит normalizeVariant */
+    size: z.string().trim().min(1, 'Размер обязателен').max(60),
+    heightRange: z.string().trim().max(40).optional().nullable(),
     colorId: z.string().uuid('Выберите цвет'),
     price: rubles.refine((v) => v > 0, 'Укажите цену'),
     oldPrice: rubles.optional().nullable(),
     stock: z.coerce.number().int().min(0, 'Остаток не может быть отрицательным').max(100_000),
+    /** Остаток, который форма показывала при открытии: совпал с stock — поставщик его не трогал, и он не меняется */
+    stockWas: z.coerce.number().int().min(0).optional().nullable(),
     weightG: z.coerce.number().int().positive('Вес обязателен для СДЭК'),
     lengthMm: z.coerce.number().int().positive('Габариты обязательны для СДЭК'),
     widthMm: z.coerce.number().int().positive('Габариты обязательны для СДЭК'),
@@ -105,8 +106,13 @@ export const productTextSchema = z.object({
   specialtyIds: z.array(z.string().uuid()).max(20).default([]),
 });
 
+/** Требования к отправке на модерацию (ТЗ §7.3): минимум 3 фото и хотя бы один вариант. */
+export const MIN_PHOTOS = 3;
+export const MAX_PHOTOS = 8;
+export const MAX_VIDEOS = 2;
+
 export const productMediaOrderSchema = z.object({
-  order: z.array(z.string().uuid()).max(9),
+  order: z.array(z.string().uuid()).max(MAX_PHOTOS + MAX_VIDEOS),
   mainId: z.string().uuid().nullable(),
 });
 
@@ -115,10 +121,27 @@ export const productSaveSchema = productTextSchema.extend({
   media: productMediaOrderSchema,
 });
 export type ProductSaveInput = z.infer<typeof productSaveSchema>;
+/** requestId — номер новой карточки, который придумала форма: повтор запроса после обрыва связи не создаст второй товар */
+export const productCreateSchema = productSaveSchema.extend({ requestId: z.string().uuid().optional() });
+export type ProductCreateInput = z.infer<typeof productCreateSchema>;
 
-/** Требования к отправке на модерацию (ТЗ §7.3): минимум 3 фото и хотя бы один вариант. */
-export const MIN_PHOTOS = 3;
-export const MAX_PHOTOS = 8;
 export const MAX_PHOTO_MB = 8;
 export const MAX_VIDEO_MB = 100;
 export const MAX_VIDEO_SECONDS = 60;
+
+/** Соответствие значения из файла поставщика справочнику площадки; label пуст — «не указано» */
+export const importMappingSchema = z.object({
+  kind: z.enum(['category', 'color', 'size', 'height']),
+  /** Для размера: чей он. «38» у обуви и у халата — разные размеры */
+  of: z.enum(['shoes', 'accessory', 'kids']).nullable().optional(),
+  label: z.string().max(200),
+  categoryId: z.string().uuid().nullable().optional(),
+  colorId: z.string().uuid().nullable().optional(),
+  value: z.string().trim().max(40).nullable().optional(),
+  /** Только для категорий: такие товары не загружать */
+  skip: z.boolean().optional(),
+});
+export type ImportMappingInput = z.infer<typeof importMappingSchema>;
+/** jobId — импорт, который после сохранения нужно проверить заново */
+export const importMappingsSchema = z.object({ items: z.array(importMappingSchema).min(1).max(300), jobId: z.string().uuid().nullable().optional().default(null) });
+export type ImportMappingsInput = z.infer<typeof importMappingsSchema>;

@@ -28,6 +28,14 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
+.progress {
+  font: 400 14px/20px var(--font-sans);
+  color: var(--c-text-muted);
+}
+/* Пусто — места не занимает, но остаётся в дереве: иначе экранный диктор не услышит первое сообщение */
+.progress:empty {
+  position: absolute;
+}
 .note {
   padding: 16px 24px;
   border: 1px solid rgba(18, 61, 50, 0.3);
@@ -73,6 +81,13 @@
   font-style: normal;
   font-size: 12px;
   color: var(--c-error);
+}
+.hint {
+  font: 400 12px/16px var(--font-sans);
+  color: #5b6a62;
+}
+.hint:empty {
+  display: none;
 }
 .input {
   width: 100%;
@@ -304,8 +319,12 @@ select.input:invalid,
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
   transition: transform 0.15s;
 }
-.removeMedia:hover {
+.removeMedia:hover:enabled {
   transform: scale(1.08);
+}
+.removeMedia:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 .addMedia {
   width: 120px;
@@ -395,6 +414,11 @@ select.input:invalid,
 }
 .vLow {
   color: #b14d36;
+}
+.vNote {
+  display: block;
+  font: 400 11px/14px var(--font-sans);
+  color: #5b6a62;
 }
 .vEmpty {
   padding: 18px 0 !important;

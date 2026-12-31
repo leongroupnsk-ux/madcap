@@ -6,8 +6,11 @@ import { AuditService } from '../common/audit.service';
 import { MailService } from '../common/mail.service';
 import { PrismaService } from '../common/prisma.service';
 import { config } from '../config';
+import { retryDeadlock } from '../common/deadlock';
+import { repriceSales } from '../promotions/price';
 import { MediaService } from './media.service';
 import { pickText, type RevisionData } from './products.service';
+import { settleMoves } from './variant-moves';
 
 /** Очередь модерации товаров (ТЗ §8): первичная публикация и ревизии опубликованных. SLA 24 ч. */
 @Injectable()
@@ -87,17 +90,22 @@ export class ModerationService {
             removedMedia: data.media.removed.map((id) => mediaById.get(id)).filter((m) => m !== undefined).map((m) => this.media.view(m)),
           }
         : null,
-      variants: p.variants.map((v) => ({ sku: v.sku, size: v.size, heightRange: v.heightRange, color: v.color.name, price: toRubles(v.price), oldPrice: v.oldPrice == null ? null : toRubles(v.oldPrice), stock: v.stock })),
+      variants: p.variants.map((v) => ({ sku: v.sku, size: v.size, heightRange: v.heightRange, color: v.color.name, price: toRubles(v.price), oldPrice: v.oldPrice == null ? null : toRubles(v.oldPrice), stock: v.available })),
     };
   }
 
   async approveProduct(id: string, admin: User) {
     const p = await this.prisma.product.findUnique({ where: { id } });
     if (!p || p.moderationStatus !== 'pending') throw new BadRequestException({ message: 'Товар не ждёт модерации' });
-    await this.prisma.$transaction([
-      this.prisma.product.update({ where: { id }, data: { moderationStatus: 'published', publishedAt: p.publishedAt ?? new Date(), rejectReason: null } }),
-      this.prisma.productMedia.updateMany({ where: { productId: id }, data: { approved: true } }),
-    ]);
+    await retryDeadlock(() =>
+      this.prisma.$transaction(async (tx) => {
+        await tx.product.update({ where: { id }, data: { moderationStatus: 'published', publishedAt: p.publishedAt ?? new Date(), rejectReason: null } });
+        await tx.productMedia.updateMany({ where: { productId: id }, data: { approved: true } });
+        await settleMoves(tx, id);
+      }),
+    );
+    // Вещи могли перейти из карточки, у которой своя акция
+    await repriceSales(this.prisma);
     await this.audit.log(admin.id, 'moderation.product.approve', 'product', id);
     await this.notify(p.supplierId, `Товар «${p.title}» опубликован`, 'Товар прошёл модерацию и появился на витрине (если подключены выплаты).');
   }

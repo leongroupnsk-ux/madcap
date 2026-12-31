@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { BUDGETS, COLOR_TYPES, CapsuleSlot, heightRangeOf, type CapsuleWeights, type ColorType } from '@aesculap/shared';
+import { BUDGETS, COLOR_TYPES, CapsuleSlot, fitsHeight, fitsSize, heightLabels, heightRangeOf, sizeLabels, type CapsuleWeights, type ColorType } from '@aesculap/shared';
 import { Prisma, type BuyerProfile, type User } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { effective, shown } from '../promotions/price';
@@ -58,8 +58,7 @@ export class CapsuleService {
   /**
    * Кандидаты по слотам: только подходящие варианты в наличии. Размер и ростовка отбираются в базе, по запросу на слот:
    * раньше выбирались все варианты в наличии и отсеивались здесь — на каталоге в 50 000 вариантов сборка тянула
-   * десятки тысяч строк, и при 400 одновременных посетителях API упирался в процессор (docs/LOAD.md). Точная проверка
-   * ниже осталась прежней: база отдаёт не меньше подходящего, лишнее (размер в другом регистре) отсеивается здесь.
+   * десятки тысяч строк, и при 400 одновременных посетителях API упирался в процессор (docs/LOAD.md).
    */
   async candidates(p: Profile, slots: string[], premium = false): Promise<Map<string, Candidate[]>> {
     const hr = heightRangeOf(p.heightCm);
@@ -67,9 +66,9 @@ export class CapsuleService {
       slots.map((slot) => {
         const size = this.sizeFor(p, slot);
         const fits: Prisma.ProductVariantWhereInput = {
-          stock: { gt: 0 },
-          ...(size ? { size: { equals: size, mode: 'insensitive' } } : {}),
-          ...(hr ? { OR: [{ heightRange: null }, { heightRange: hr }] } : {}),
+          available: { gt: 0 },
+          ...(size ? { size: { in: sizeLabels(size, { oneSize: true }) } } : {}),
+          ...(hr ? { OR: [{ heightRange: null }, { heightRange: { in: heightLabels(hr) } }] } : {}),
         };
         return this.prisma.product.findMany({
           where: {
@@ -91,7 +90,7 @@ export class CapsuleService {
       const slot = r.category.slot!;
       const size = this.sizeFor(p, slot);
       const variants = r.variants
-        .filter((v) => (!size || v.size.toUpperCase() === size.toUpperCase()) && (!v.heightRange || !hr || v.heightRange === hr))
+        .filter((v) => fitsSize(v.size, size) && fitsHeight(v.heightRange, hr))
         .map((v) => ({ id: v.id, colorId: v.colorId, family: v.color.colorFamily, price: effective(v), size: v.size, heightRange: v.heightRange }));
       if (!variants.length) continue;
       bySlot.get(slot)!.push({
@@ -295,9 +294,9 @@ export class CapsuleService {
       slotLabel: SLOT_LABEL[it.slot] ?? it.slot,
       pinned: it.pinned,
       alternatives: (it.alternatives as unknown[]).length,
-      unavailable: !it.variant || it.variant.stock <= 0,
+      unavailable: !it.variant || it.variant.available <= 0,
       product: it.product && { id: it.product.id, slug: it.product.slug, title: it.product.title, brand: it.product.brand.name, image: this.storage.publicUrl(thumbKey(photosFor(it.product.media, it.variant?.colorId)[0])), imageSet: this.storage.cardSet(photosFor(it.product.media, it.variant?.colorId)[0]?.storageKey) },
-      variant: it.variant && { id: it.variant.id, size: it.variant.size, heightRange: it.variant.heightRange, color: it.variant.color.name, colorHex: it.variant.color.hex, ...shown(it.variant), stock: it.variant.stock },
+      variant: it.variant && { id: it.variant.id, size: it.variant.size, heightRange: it.variant.heightRange, color: it.variant.color.name, colorHex: it.variant.color.hex, ...shown(it.variant), stock: it.variant.available },
     }));
     const available = items.filter((i) => i.variant && !i.unavailable);
     const total = available.reduce((s, i) => s + i.variant!.price, 0);
@@ -322,7 +321,7 @@ export class CapsuleService {
     if (!item) throw new NotFoundException();
     const alts = item.alternatives as { productId: string; variantId: string }[];
     const variants = await this.prisma.productVariant.findMany({
-      where: { id: { in: alts.map((a) => a.variantId) }, stock: { gt: 0 }, product: visibleWhere() },
+      where: { id: { in: alts.map((a) => a.variantId) }, available: { gt: 0 }, product: visibleWhere() },
       include: { color: true, product: { include: { brand: true, media: PHOTOS } } },
     });
     return alts
@@ -342,7 +341,7 @@ export class CapsuleService {
     if (!item) throw new NotFoundException();
     const allowed = (item.alternatives as { productId: string; variantId: string }[]).find((a) => a.variantId === variantId);
     if (!allowed) throw new BadRequestException({ message: 'Эту вещь нельзя поставить в этот слот' });
-    const v = await this.prisma.productVariant.findFirst({ where: { id: variantId, stock: { gt: 0 }, product: visibleWhere() } });
+    const v = await this.prisma.productVariant.findFirst({ where: { id: variantId, available: { gt: 0 }, product: visibleWhere() } });
     if (!v) throw new BadRequestException({ message: 'Вещь закончилась — выберите другую' });
     const prev = item.productId && item.variantId ? [{ productId: item.productId, variantId: item.variantId }] : [];
     const alternatives = [...prev, ...(item.alternatives as { productId: string; variantId: string }[]).filter((a) => a.variantId !== variantId)].slice(0, ALTERNATIVES);

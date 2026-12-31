@@ -150,7 +150,9 @@ export class CdekProvider implements DeliveryProvider {
     const res = await this.call<{ entity?: { cdek_number?: string; statuses?: { code: string; name: string; date_time: string }[] } }>('GET', `/orders/${uuid}`);
     const statuses = [...(res.entity?.statuses ?? [])].sort((a, b) => b.date_time.localeCompare(a.date_time));
     const last = statuses[0];
-    return { trackNo: res.entity?.cdek_number ?? null, statusCode: last?.code ?? null, statusName: last?.name ?? null, status: last ? mapCdekStatus(last.code) : null };
+    // «2026-12-30T12:45:00+0000»: двоеточие в поясе стандарт требует, а СДЭК не пишет
+    const accepted = statuses.filter((s) => mapCdekStatus(s.code)).map((s) => new Date(s.date_time.replace(/([+-]\d{2})(\d{2})$/, '$1:$2'))).filter((d) => !Number.isNaN(d.getTime())).at(-1);
+    return { trackNo: res.entity?.cdek_number ?? null, statusCode: last?.code ?? null, statusName: last?.name ?? null, status: last ? mapCdekStatus(last.code) : null, acceptedAt: accepted ?? null };
   }
 
   async print(uuid: string, kind: 'waybill' | 'barcode'): Promise<Buffer> {

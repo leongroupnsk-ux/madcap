@@ -189,7 +189,8 @@
   background: rgba(0, 0, 0, 0.1);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.1);
   font: 400 12px/18px var(--font-sans);
-  color: var(--c-text-muted);
+  /* на тон темнее общего приглушённого: AA на сером и оливковом */
+  color: #4c5b53;
 }
 .counter b {
   font: 400 24px/26px var(--font-serif);
@@ -344,4 +345,197 @@
 }
 .schedule .textBtn {
   justify-self: start;
+}
+
+/* Неполный фид: ждёт решения поставщика */
+.hold {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 16px 20px;
+  border: 1px solid rgba(217, 92, 64, 0.35);
+  border-radius: 12px;
+  background: #fdf0e9;
+  color: #173d32;
+}
+.hold b {
+  font: 700 15px/20px var(--font-sans);
+}
+.hold p {
+  margin: 0 0 6px;
+  font: 400 14px/21px var(--font-sans);
+}
+.hold .textBtn,
+.saved .textBtn {
+  white-space: normal;
+  text-align: left;
+}
+
+.hold .applyActions:empty {
+  display: none;
+}
+
+/* Сводка: одинаковые ошибки одной строкой */
+.errors h3 {
+  color: #5b6a62;
+}
+.issues {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.issues li {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  gap: 12px;
+  color: #3f5048;
+}
+.issues b {
+  font-weight: 600;
+  color: #173d32;
+}
+.errCount,
+.warnCount {
+  font: 600 12px/18px var(--font-sans);
+  color: #b2442b;
+}
+.warnCount {
+  color: #5b6a62;
+}
+.rows {
+  color: #5b6a62;
+}
+
+/* Сопоставление значений со справочником */
+.match {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+  padding: 20px;
+  border: 1px solid rgba(23, 61, 50, 0.18);
+  border-radius: 12px;
+}
+.matchTitle {
+  font: 700 15px/20px var(--font-sans);
+  color: #173d32;
+}
+.match > p {
+  margin: 0;
+}
+.matchList {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.matchList li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+.matchFrom {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.matchFrom b {
+  font: 600 14px/20px var(--font-sans);
+  color: #173d32;
+}
+.matchFrom small {
+  font: 400 12px/16px var(--font-sans);
+  color: #5b6a62;
+}
+.matchArrow {
+  color: #5b6a62;
+}
+.matchField {
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid rgba(23, 61, 50, 0.25);
+  border-radius: 8px;
+  background: var(--c-surface);
+  font: 400 14px var(--font-sans);
+  color: #173d32;
+}
+.matchSize {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.matchSize small {
+  font: 400 12px/16px var(--font-sans);
+  color: #4c5b53;
+}
+.matchField:focus-visible,
+.openJob:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 1px;
+}
+.saved {
+  margin-top: 32px;
+}
+.saved summary {
+  font: 700 15px/24px var(--font-sans);
+  color: #173d32;
+  cursor: pointer;
+}
+.saved[open] summary {
+  margin-bottom: 16px;
+}
+.saved > p {
+  margin: 16px 0 0;
+}
+.savedTo {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font: 400 14px/20px var(--font-sans);
+  color: #173d32;
+}
+.dot {
+  width: 14px;
+  height: 14px;
+  border: 1px solid rgba(23, 61, 50, 0.25);
+  border-radius: 50%;
+}
+.openJob {
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: rgba(23, 61, 50, 0.3);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.openJob:hover,
+.openJob[aria-current] {
+  text-decoration-color: currentColor;
+}
+.lastHead h2:focus {
+  outline: none;
+}
+
+@media (max-width: 560px) {
+  .issues li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .matchList li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .matchArrow {
+    display: none;
+  }
 }

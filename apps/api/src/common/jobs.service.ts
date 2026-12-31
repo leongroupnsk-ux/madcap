@@ -159,8 +159,9 @@ export class JobsService implements OnModuleInit, OnApplicationBootstrap, OnModu
    * Поставить задачу. Redis недоступен — ошибка не позже чем через 3 секунды, и тогда задача точно не выполнится.
    * drop — не хранить запись после выполнения. patient — для фоновых задач: дождаться Redis (до 10 минут). Если за это
    * время сервер остановят, ждущая задача останется незавершённой, и очередь отдаст её следующему запуску.
+   * once — пока такая задача ждёт или выполняется, вторую не ставим; только для задач, которые безвредно выполнить и после ошибки постановки.
    */
-  async enqueue(name: string, data: unknown, opts: { attempts?: number; backoffMs?: number; drop?: boolean; patient?: boolean } = {}) {
+  async enqueue(name: string, data: unknown, opts: { attempts?: number; backoffMs?: number; drop?: boolean; patient?: boolean; once?: string } = {}) {
     const lane = this.lane(name);
     if (this.inline) {
       await this.handlers.get(name)!.run(data, { resumed: false, last: true });
@@ -177,11 +178,12 @@ export class JobsService implements OnModuleInit, OnApplicationBootstrap, OnModu
     }
   }
 
-  private async add(queue: Queue, name: string, data: unknown, opts: { attempts?: number; backoffMs?: number; drop?: boolean }) {
+  private async add(queue: Queue, name: string, data: unknown, opts: { attempts?: number; backoffMs?: number; drop?: boolean; once?: string }) {
     if (!this.redis.up || Date.now() < this.pausedUntil) throw new Error(`${name}: Redis недоступен`);
     const jobId = randomUUID();
     const added = queue.add(name, data, {
       jobId,
+      ...(opts.once ? { deduplication: { id: opts.once } } : {}),
       attempts: opts.attempts ?? 3,
       backoff: { type: 'exponential', delay: opts.backoffMs ?? 5000 },
       removeOnComplete: opts.drop ? true : KEEP_DONE,
@@ -192,10 +194,18 @@ export class JobsService implements OnModuleInit, OnApplicationBootstrap, OnModu
     } catch (e) {
       // Команда уже отправлена и выполнится, когда Redis очнётся. Вызвавший к тому времени обойдётся без очереди —
       // например, отправит письмо сам, — и задача сделала бы то же второй раз
-      this.abandoned.add(jobId);
+      // С once повтор второй задачи не создаст, он найдёт эту же: пропустить её — значит не выполнить вовсе
+      if (!opts.once) this.abandoned.add(jobId);
       this.pausedUntil = Date.now() + ENQUEUE_TIMEOUT_MS;
       throw e;
     }
+  }
+
+  /** Данные задач, которые ещё ждут или выполняются (и прерванных: очередь отдаст их снова). null — узнать не у кого */
+  async unfinished(name: string): Promise<unknown[] | null> {
+    if (this.inline) return null;
+    const jobs = await deadline(this.queues.get(this.lane(name))!.getJobs(['active', 'waiting', 'delayed', 'prioritized']), ENQUEUE_TIMEOUT_MS, name).catch(() => null);
+    return jobs && jobs.filter((j) => j?.name === name).map((j) => j.data);
   }
 
   /** Повторяющаяся задача (cron). В inline-режиме не планируется. */

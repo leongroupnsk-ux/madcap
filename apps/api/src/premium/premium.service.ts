@@ -131,7 +131,7 @@ export class PremiumService {
 
     const ids = [...new Set(chosen.flatMap((c) => [c.pick?.variantId, ...c.alternatives.map((x) => x.variantId)]).filter((x): x is string => !!x))];
     const rows = await this.prisma.productVariant.findMany({
-      where: { id: { in: ids }, stock: { gt: 0 }, product: { AND: [visibleWhere(), { premium: true }] } },
+      where: { id: { in: ids }, available: { gt: 0 }, product: { AND: [visibleWhere(), { premium: true }] } },
       include: { color: true, product: { include: { brand: true, media: PHOTOS } } },
     });
     const byId = new Map(rows.map((r) => [r.id, r]));

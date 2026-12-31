@@ -92,6 +92,35 @@ ops/deploy.sh
 
 Миграции применяются при старте контейнера API. Откат: `git checkout <предыдущий тег>` и та же команда; миграции в проекте только добавляют столбцы и таблицы, поэтому старая версия работает на новой схеме.
 
+Исключение — миграция `20261230150000_stock_and_import`: после неё `stock` — это всё, что лежит у поставщика, вместе с проданным и ещё не принятым СДЭК, а прежняя версия считает его доступным к продаже. Откатываясь на версию до неё, остановите API и верните прежний смысл **до** запуска старой версии — иначе она успеет продать уже проданное:
+
+```sql
+UPDATE product_variants SET stock = GREATEST(stock - reserved, 0), reserved = 0, "refusedStock" = NULL, "saidStock" = NULL, "stockAt" = NULL;
+```
+
+При повторном обновлении миграция уже отмечена применённой, поэтому резерв и даты отгрузки восстановите сами, пока API остановлен:
+
+```sql
+UPDATE product_variants v SET reserved = o.qty, stock = v.stock + o.qty
+FROM (SELECT i."variantId" AS id, SUM(i.qty)::int AS qty FROM shipment_items i JOIN shipments s ON s.id = i."shipmentId"
+      WHERE s.status IN ('awaiting_payment', 'new', 'confirmed', 'packed', 'handed_over') AND i."variantId" IS NOT NULL GROUP BY 1) o
+WHERE v.id = o.id;
+UPDATE shipments s SET "handedOverAt" = (SELECT MIN(e.at) FROM shipment_events e WHERE e."shipmentId" = s.id AND e.status IN ('in_transit', 'ready_for_pickup', 'delivered'))
+WHERE s."handedOverAt" IS NULL;
+UPDATE product_variants v SET "fromFeed" = true FROM products p WHERE p.id = v."productId" AND p.source = 'yml';
+```
+
+Если старая версия успела загрузить фиды, часть проданного после этого окажется в продаже: сразу после запуска попросите поставщиков обновить остатки (кнопка синхронизации в разделе «Импорт»).
+
+Остатки миграция переводит в новый смысл так: заказ, оформленный после последней загрузки поставщика, прибавляется к `stock` (прежняя версия его уже вычла), а оформленный до неё — нет (загрузка записала полный остаток). Файл и фид касались только товаров с внешним кодом. По каким SKU приходили остатки через API, журнал не хранит, поэтому считается, что по всем: у товара, которого в запросе не было, доступный остаток выйдет меньше настоящего на число открытых заказов — до следующего обновления остатков.
+
+После первого обновления с этой миграцией приведите старые размеры товаров («48-50», «2XL», «рост 170») к справочнику — сначала посмотрите, что изменится:
+
+```bash
+docker compose -f docker-compose.prod.yml exec api npx tsx scripts/sizes-backfill.ts --dry-run
+docker compose -f docker-compose.prod.yml exec api npx tsx scripts/sizes-backfill.ts
+```
+
 Копии фото по ширине (320/640/1200 для `srcset` витрины) создаются при загрузке, а для загруженных раньше — при первом запросе. Чтобы первые посетители не ждали их создания, после выкладки, где они появились, можно один раз досоздать всё заранее (повторный запуск безопасен):
 
 ```bash

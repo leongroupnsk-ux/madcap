@@ -1,7 +1,8 @@
-import { Body, Controller, Get, Header, HttpCode, Param, ParseUUIDPipe, Post, Put, StreamableFile, UploadedFile, UseInterceptors, BadRequestException } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Param, ParseUUIDPipe, Post, Put, StreamableFile, UploadedFile, UseInterceptors, BadRequestException } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { uploadLimits } from '../common/upload';
 import type { User } from '@prisma/client';
+import { importMappingsSchema, type ImportMappingsInput } from '@aesculap/shared';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth.guard';
 import { ZodPipe } from '../common/zod.pipe';
@@ -71,6 +72,22 @@ export class ImportController {
     return this.imports.setFeedSchedule(ctx.supplier, body, user);
   }
 
+  /** Как значения поставщика называются в справочниках площадки */
+  @Get('mappings')
+  mappings(@CurrentSupplier() ctx: SupplierContext) {
+    return this.imports.mappings(ctx.supplier.id);
+  }
+
+  @Put('mappings')
+  saveMappings(@Body(new ZodPipe(importMappingsSchema)) body: ImportMappingsInput, @CurrentSupplier() ctx: SupplierContext, @CurrentUser() user: User) {
+    return this.imports.saveMappings(ctx.supplier, body.items, body.jobId, user);
+  }
+
+  @Delete('mappings/:id')
+  deleteMapping(@Param('id', ParseUUIDPipe) id: string, @CurrentSupplier() ctx: SupplierContext) {
+    return this.imports.deleteMapping(ctx.supplier.id, id);
+  }
+
   @Get(':id')
   get(@Param('id', ParseUUIDPipe) id: string, @CurrentSupplier() ctx: SupplierContext) {
     return this.imports.get(ctx.supplier.id, id);
@@ -80,7 +97,14 @@ export class ImportController {
   @Header('Content-Type', 'text/csv; charset=utf-8')
   @Header('Content-Disposition', 'attachment; filename="import-errors.csv"')
   errors(@Param('id', ParseUUIDPipe) id: string, @CurrentSupplier() ctx: SupplierContext) {
-    return this.imports.errorsCsv(ctx.supplier.id, id);
+    return this.imports.reportCsv(ctx.supplier.id, id, false);
+  }
+
+  @Get(':id/report.csv')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="import-report.csv"')
+  report(@Param('id', ParseUUIDPipe) id: string, @CurrentSupplier() ctx: SupplierContext) {
+    return this.imports.reportCsv(ctx.supplier.id, id, true);
   }
 
   @Post(':id/apply')

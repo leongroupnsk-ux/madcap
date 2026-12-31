@@ -1,10 +1,12 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { MAX_PHOTO_MB, MIN_PHOTOS, toKopecks, toRubles, type ProductSaveInput, type VariantInput } from '@aesculap/shared';
+import { MAX_PHOTO_MB, MIN_PHOTOS, clothesChart, sizeExample, sizeKind, normalizeVariant, sizeSpan, toKopecks, toRubles, type ProductCreateInput, type ProductSaveInput, type VariantInput } from '@aesculap/shared';
 import { Prisma, type Product, type ProductMedia, type ProductRevision, type ProductVariant, type Supplier, type User } from '@prisma/client';
 import { AuditService } from '../common/audit.service';
+import { retryDeadlock } from '../common/deadlock';
 import { repriceSales } from '../promotions/price';
 import { readFile } from 'node:fs/promises';
 import { PrismaService } from '../common/prisma.service';
+import { StockService } from '../common/stock.service';
 import { shortId, slugify } from '../common/slug';
 import { MediaService } from './media.service';
 import { RestockService } from '../favorites/restock.service';
@@ -45,6 +47,7 @@ export class ProductsService {
     private readonly media: MediaService,
     private readonly audit: AuditService,
     private readonly restock: RestockService,
+    private readonly stock: StockService,
   ) {}
 
   // ─── чтение ──────────────────────────────────────────────────────────
@@ -54,7 +57,7 @@ export class ProductsService {
     const page = Math.max(1, Number(query.page) || 1);
     const where: Prisma.ProductWhereInput = { supplierId };
     if (query.status === 'revision') where.revisions = { some: { status: 'pending' } };
-    else if (query.status === 'out_of_stock') where.variants = { none: { stock: { gt: 0 } } };
+    else if (query.status === 'out_of_stock') where.variants = { none: { available: { gt: 0 } } };
     else if (query.status) where.moderationStatus = query.status as Product['moderationStatus'];
     if (query.q?.trim()) {
       const q = query.q.trim();
@@ -76,7 +79,7 @@ export class ProductsService {
         take,
         include: {
           brand: { select: { name: true } },
-          variants: { select: { sku: true, size: true, price: true, stock: true } },
+          variants: { select: { sku: true, size: true, price: true, available: true } },
           media: { where: { type: 'photo' }, orderBy: [{ isMain: 'desc' }, { position: 'asc' }], take: 1 },
           revisions: { where: { status: 'pending' }, select: { id: true }, take: 1 },
         },
@@ -89,7 +92,6 @@ export class ProductsService {
       pages: Math.max(1, Math.ceil(total / take)),
       items: rows.map((p) => {
         const prices = p.variants.map((v) => v.price);
-        const sizes = [...new Set(p.variants.map((v) => v.size))];
         return {
           id: p.id,
           title: p.title,
@@ -97,8 +99,8 @@ export class ProductsService {
           sku: p.variants[0]?.sku ?? p.externalId ?? '—',
           thumbUrl: p.media[0] ? this.media.view(p.media[0]).thumbUrl : null,
           priceFrom: prices.length ? Math.min(...prices) : null,
-          sizes: sizes.length > 2 ? `${sizes[0]}–${sizes[sizes.length - 1]}` : sizes.join(', '),
-          stock: p.variants.reduce((s, v) => s + v.stock, 0),
+          sizes: sizeSpan(p.variants.map((v) => v.size)),
+          stock: p.variants.reduce((s, v) => s + v.available, 0),
           moderationStatus: p.moderationStatus,
           hasPendingRevision: p.revisions.length > 0,
           source: p.source,
@@ -115,7 +117,7 @@ export class ProductsService {
       this.prisma.product.count({ where: { supplierId, moderationStatus: 'published' } }),
       this.prisma.product.count({ where: { supplierId, moderationStatus: 'pending' } }),
       this.prisma.productRevision.count({ where: { status: 'pending', product: { supplierId } } }),
-      this.prisma.product.count({ where: { supplierId, moderationStatus: 'published', variants: { none: { stock: { gt: 0 } } } } }),
+      this.prisma.product.count({ where: { supplierId, moderationStatus: 'published', variants: { none: { available: { gt: 0 } } } } }),
       this.prisma.importJob.findFirst({ where: { supplierId }, orderBy: { createdAt: 'desc' }, omit: { payload: true } }),
     ]);
     return {
@@ -175,6 +177,10 @@ export class ProductsService {
         price: toRubles(v.price),
         oldPrice: v.oldPrice == null ? null : toRubles(v.oldPrice),
         stock: v.stock,
+        reserved: v.reserved,
+        available: v.available,
+        refusedStock: v.refusedStock,
+        supplierSize: v.supplierSize,
         weightG: v.weightG,
         lengthMm: v.lengthMm,
         widthMm: v.widthMm,
@@ -203,10 +209,14 @@ export class ProductsService {
     if (Object.keys(errors).length) throw new BadRequestException({ message: 'Проверьте поля формы', errors });
   }
 
-  async create(supplier: Supplier, input: ProductSaveInput, actor: User) {
+  async create(supplier: Supplier, input: ProductCreateInput, actor: User) {
+    // Ответ на первый запрос потерялся, и форма повторила его: товар уже есть
+    const id = input.requestId;
+    if (id && (await this.prisma.product.count({ where: { id, supplierId: supplier.id } }))) return this.save(supplier, id, input, actor);
     await this.checkRefs(input);
     const product = await this.prisma.product.create({
       data: {
+        id,
         supplierId: supplier.id,
         slug: `${slugify(input.title) || 'tovar'}-${shortId()}`,
         ...textData(input),
@@ -214,8 +224,15 @@ export class ProductsService {
         source: 'manual',
         specialties: { create: input.specialtyIds.map((specialtyId) => ({ specialtyId })) },
       },
+    }).catch((e) => {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw new ConflictException({ message: 'Товар уже сохраняется — подождите немного и обновите страницу' });
+      throw e;
     });
-    await this.syncVariants(product.id, input.variants);
+    await this.syncVariants(product.id, input).catch(async (e) => {
+      // Варианты не прошли проверку — товара без них быть не должно: следующая попытка создала бы второй
+      await this.prisma.product.delete({ where: { id: product.id } });
+      throw e;
+    });
     await this.audit.log(actor.id, 'product.create', 'product', product.id);
     return this.get(supplier.id, product.id);
   }
@@ -231,7 +248,7 @@ export class ProductsService {
     const order = input.media.order.filter((m) => mediaIds.has(m));
     const mainId = input.media.mainId && order.includes(input.media.mainId) ? input.media.mainId : (order[0] ?? null);
 
-    await this.syncVariants(p.id, input.variants);
+    await this.syncVariants(p.id, input);
 
     if (!LIVE.has(p.moderationStatus)) {
       await this.prisma.$transaction([
@@ -271,34 +288,91 @@ export class ProductsService {
     return this.get(supplier.id, p.id);
   }
 
-  private async syncVariants(productId: string, variants: VariantInput[]) {
+  /** Размеры и ростовки — по справочнику. Написанное непонятно остаётся, только если уже было таким */
+  private async sizes(input: ProductSaveInput, existing: ProductVariant[]) {
+    const [category, brand] = await Promise.all([
+      this.prisma.category.findUniqueOrThrow({ where: { id: input.categoryId }, select: { slot: true } }),
+      this.prisma.brand.findUniqueOrThrow({ where: { id: input.brandId }, select: { sizeChart: true } }),
+    ]);
+    const opts = { ...sizeKind(category.slot, input.title, existing.map((v) => v.size)), chart: clothesChart(brand.sizeChart) };
+    const changed = new Set<number>();
+    const list = input.variants.map((v, i) => {
+      const e = existing.find((x) => x.id === v.id);
+      if (e && e.size === v.size && (e.heightRange ?? '') === (v.heightRange || '')) {
+        // Перекрасили — и вещь могла совпасть с соседней
+        if (e.colorId !== v.colorId) changed.add(i);
+        return { size: e.size, heightRange: e.heightRange, supplierSize: e.supplierSize };
+      }
+      changed.add(i);
+      const n = normalizeVariant(v.size, v.heightRange, opts);
+      if (!('error' in n)) return n;
+      const message =
+        n.error === 'height'
+          ? `${v.sku}: рост «${v.heightRange}» не понят. Напишите, например, «170–176» или «рост 170»`
+          : `${v.sku}: размера «${v.size}» нет в справочнике. ${sizeExample(opts)}`;
+      throw new BadRequestException({ message, errors: { variants: message } });
+    });
+    // «L» и «48» — на витрине одно и то же: покупатель увидел бы одну вещь вместо двух. Старые повторы сохранять не мешаем
+    const label = (i: number) => [input.variants[i].colorId, list[i].size, list[i].heightRange].join('|');
+    for (const i of changed) {
+      const j = list.findIndex((_, k) => k !== i && label(k) === label(i));
+      if (j < 0) continue;
+      const message = `${input.variants[i].sku} и ${input.variants[j].sku}: одинаковые цвет, размер и рост — на сайте это ${[list[i].size, list[i].heightRange].filter(Boolean).join(' · ')}`;
+      throw new BadRequestException({ message, errors: { variants: message } });
+    }
+    return list;
+  }
+
+  private async syncVariants(productId: string, input: ProductSaveInput) {
+    const { variants } = input;
     const skus = variants.map((v) => v.sku.toLowerCase());
     const dup = skus.find((s, i) => skus.indexOf(s) !== i);
     if (dup) throw new BadRequestException({ message: `SKU ${dup} повторяется`, errors: { variants: `SKU ${dup} повторяется` } });
     const existing = await this.prisma.productVariant.findMany({ where: { productId } });
-    const keep = new Set(variants.map((v) => v.id).filter(Boolean));
+    const sizes = await this.sizes(input, existing);
+    const gone = existing.filter((e) => !variants.some((v) => v.id === e.id));
+    // Пока форма была открыта, вещь переехала в другую карточку или её убрали: записали бы её второй копией
+    const lost = variants.find((v) => v.id && !existing.some((e) => e.id === v.id));
+    if (lost) throw new ConflictException({ message: `Варианта ${lost.sku} в этой карточке больше нет — обновите страницу`, errors: { variants: 'Список вариантов изменился' } });
+    // Вещь переезжает в другую карточку, а та ещё не на витрине (import/relink.ts): строк две, а вещь одна — остаток, цена и SKU общие
+    const twins = await this.prisma.productVariant.findMany({ where: { OR: [{ movedToId: productId, productId: { not: productId } }, ...existing.filter((e) => e.movedToId).map((e) => ({ productId: e.movedToId!, sku: e.sku }))] }, select: { id: true, sku: true } });
     try {
-      await this.prisma.$transaction([
-        this.prisma.productVariant.deleteMany({ where: { productId, id: { notIn: [...keep] as string[] } } }),
-        ...variants.map((v) => {
+      await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
+        // Все строки сразу и в том же порядке, что у резерва заказа: иначе карточка и заказ на две вещи ждали бы друг друга
+        await tx.$queryRaw`SELECT id FROM product_variants WHERE "productId" = ${productId}::uuid OR id = ANY(${twins.map((t) => t.id)}::uuid[]) ORDER BY id FOR NO KEY UPDATE`;
+        // Вещь продана и ждёт отгрузки: без варианта отправление осталось бы без товара
+        const removed = await tx.productVariant.deleteMany({ where: { id: { in: gone.map((v) => v.id) }, reserved: 0 } });
+        if (removed.count !== gone.length) {
+          const busy = await tx.productVariant.findFirst({ where: { id: { in: gone.map((v) => v.id) }, reserved: { gt: 0 } } });
+          const message = `Вариант ${busy?.sku ?? ''} есть в открытых заказах — удалить его нельзя. Чтобы снять с продажи, поставьте остаток 0`;
+          throw new ConflictException({ message, errors: { variants: message } });
+        }
+        const stocks: { id: string; stock: number }[] = [];
+        for (const [i, v] of variants.entries()) {
           const data = {
             sku: v.sku,
-            size: v.size,
-            heightRange: v.heightRange || null,
+            ...sizes[i],
             colorId: v.colorId,
             price: toKopecks(v.price),
             oldPrice: v.oldPrice ? toKopecks(v.oldPrice) : null,
-            stock: v.stock,
             weightG: v.weightG,
             lengthMm: v.lengthMm,
             widthMm: v.widthMm,
             heightMm: v.heightMm,
           };
-          return v.id && existing.some((e) => e.id === v.id)
-            ? this.prisma.productVariant.update({ where: { id: v.id }, data })
-            : this.prisma.productVariant.create({ data: { ...data, productId } });
-        }),
-      ]);
+          const e = existing.find((x) => x.id === v.id);
+          if (!e) await tx.productVariant.create({ data: { ...data, productId, stock: v.stock, saidStock: v.stock, stockAt: new Date() } });
+          else {
+            await tx.productVariant.update({ where: { id: e.id }, data });
+            // Остаток не меняли — не трогаем: пока форма была открыта, его могли изменить продажа или фид
+            const twin = twins.find((x) => x.sku === e.sku);
+            const repriced = data.price !== e.price || data.oldPrice !== e.oldPrice;
+            if (twin && (repriced || v.sku !== e.sku)) await tx.productVariant.update({ where: { id: twin.id }, data: { sku: v.sku, ...(repriced ? { price: data.price, oldPrice: data.oldPrice } : {}) } });
+            if (v.stock !== (v.stockWas ?? e.stock)) for (const x of twin ? [e, twin] : [e]) stocks.push({ id: x.id, stock: v.stock });
+          }
+        }
+        await this.stock.report(stocks, { trusted: true, tx });
+      }));
       // Цена поставщика могла измениться — акционная цена пересчитывается от неё.
       await repriceSales(this.prisma);
     } catch (e) {
@@ -316,6 +390,8 @@ export class ProductsService {
 
   async submit(supplier: Supplier, id: string, actor: User) {
     const p = await this.load(supplier.id, id);
+    // Повторное нажатие: товар уже в очереди
+    if (p.moderationStatus === 'pending') return this.get(supplier.id, id);
     if (p.moderationStatus !== 'draft' && p.moderationStatus !== 'rejected') {
       throw new BadRequestException({ message: 'Отправить на модерацию можно черновик или отклонённый товар' });
     }
@@ -334,13 +410,13 @@ export class ProductsService {
     const p = await this.load(supplier.id, id);
     const from = hidden ? 'published' : 'hidden';
     if (p.moderationStatus !== from) throw new BadRequestException({ message: hidden ? 'Снять с витрины можно только опубликованный товар' : 'Товар не снят с витрины' });
-    await this.prisma.product.update({ where: { id }, data: { moderationStatus: hidden ? 'hidden' : 'published' } });
+    await this.prisma.product.update({ where: { id }, data: { moderationStatus: hidden ? 'hidden' : 'published', autoHidden: false } });
     await this.audit.log(actor.id, hidden ? 'product.hide' : 'product.unhide', 'product', id);
     return this.get(supplier.id, id);
   }
 
   async bulkHide(supplier: Supplier, ids: string[], actor: User) {
-    const res = await this.prisma.product.updateMany({ where: { id: { in: ids }, supplierId: supplier.id, moderationStatus: 'published' }, data: { moderationStatus: 'hidden' } });
+    const res = await this.prisma.product.updateMany({ where: { id: { in: ids }, supplierId: supplier.id, moderationStatus: 'published' }, data: { moderationStatus: 'hidden', autoHidden: false } });
     await this.audit.log(actor.id, 'product.bulk_hide', 'supplier', supplier.id, { ids });
     return { hidden: res.count };
   }
@@ -348,8 +424,10 @@ export class ProductsService {
   async remove(supplier: Supplier, id: string, actor: User) {
     const p = await this.load(supplier.id, id);
     if (p.publishedAt) throw new BadRequestException({ message: 'Товар уже был на витрине — его можно только снять с витрины' });
-    await this.media.deleteMedia(p.media.map((m) => m.id));
-    await this.prisma.product.delete({ where: { id } });
+    // Вещь могла приехать сюда из другой карточки вместе с открытыми заказами: без неё отправление осталось бы без товара
+    const gone = await this.prisma.product.deleteMany({ where: { id, variants: { none: { reserved: { gt: 0 } } } } });
+    if (!gone.count) throw new ConflictException({ message: 'В товаре есть вещи из открытых заказов — удалить его нельзя, пока они не отправлены' });
+    await this.media.deleteFilesOf(p.media);
     await this.audit.log(actor.id, 'product.delete', 'product', id);
   }
 

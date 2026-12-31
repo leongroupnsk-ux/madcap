@@ -90,7 +90,7 @@ describe('премиум-заявка → заказ одной кнопкой',
     expect(order.expiresAt.getTime() - Date.now()).toBeGreaterThan(23 * 3600000);
     expect(order.user).toMatchObject({ email: 'anna@example.ru', role: 'buyer', emailVerifiedAt: null });
     expect(order.user.consents.map((c) => c.type)).toEqual(['pdn']);
-    expect((await prisma.productVariant.findUniqueOrThrow({ where: { id: vTop } })).stock).toBe(1);
+    expect((await prisma.productVariant.findUniqueOrThrow({ where: { id: vTop } })).available).toBe(1);
 
     const updated = (await admin.get(`/api/admin/premium/${l.id}`)).body;
     expect(updated).toMatchObject({ status: 'in_progress', order: { number: res.body.number, status: 'pending_payment' } });

@@ -1,9 +1,9 @@
 'use client';
 
-import { HEIGHT_RANGES, MAX_PHOTO_MB, MAX_PHOTOS, MAX_VIDEO_MB, MAX_VIDEO_SECONDS, MIN_PHOTOS, SIZES } from '@aesculap/shared';
+import { HEIGHT_RANGES, MAX_PHOTO_MB, MAX_PHOTOS, MAX_VIDEO_MB, MAX_VIDEO_SECONDS, MAX_VIDEOS, MIN_PHOTOS, SIZES, normalizeVariant, plural, sizeExample, sizeKind, type SizeOptions } from '@aesculap/shared';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Badge } from '@/components/supplier/Badge';
 import { ProductPromotions } from './ProductPromotions';
 import s from '@/components/supplier/cabinet.module.css';
@@ -18,6 +18,10 @@ type Pack = { weightG: string; lengthMm: string; widthMm: string; heightMm: stri
 
 const emptyVariant = (colorId: string): Variant => ({ sku: '', size: 'M', heightRange: '170–176', colorId, price: 0, oldPrice: null, stock: 0, weightG: null, lengthMm: null, widthMm: null, heightMm: null });
 const LIVE = new Set(['published', 'hidden']);
+/** Фото и видео нового товара лежат в форме, пока товар не сохранён: id начинается с local- */
+const isLocal = (id: string) => id.startsWith('local-');
+/** Ошибки этих полей показаны рядом с ними, вариантов — под таблицей; остальные — в общем сообщении */
+const OWN_PLACE = /^(title|brandId|categoryId|description|variants)(\.|$)/;
 
 export function ProductForm({ dict, initial }: Props) {
   const router = useRouter();
@@ -41,8 +45,32 @@ export function ProductForm({ dict, initial }: Props) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
   const [specOpen, setSpecOpen] = useState(false);
   const dragId = useRef<string | null>(null);
+  const files = useRef(new Map<string, File>());
+  // Номер новой карточки: повтор после обрыва связи не создаст второй товар
+  const requestId = useRef<string | null>(null);
+  // Ушли со страницы, пока товар сохранялся: он досохранится, но назад к нему не перебрасываем
+  const alive = useRef(true);
+  useEffect(() => {
+    const urls = files.current;
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      for (const id of urls.keys()) URL.revokeObjectURL(id.slice('local-'.length));
+    };
+  }, []);
+
+  // Ответ сервера заменит то, что в форме: пока сохраняем, правки пропали бы молча
+  const saving = busy === 'save' || busy === 'submit';
+  const sending = saving || busy === 'upload';
+  useEffect(() => {
+    if (!sending) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [sending]);
 
   // Подкатегории — сразу под родительской.
   const categoryOptions = useMemo(
@@ -55,10 +83,12 @@ export function ProductForm({ dict, initial }: Props) {
   const photos = media.filter((m) => m.type === 'photo');
   const videos = media.filter((m) => m.type === 'video');
 
-  const payload = () => ({
+  const payload = (items = variants, list = media, main = mainId) => ({
     ...text,
-    variants: variants.map((v) => ({
+    variants: items.map((v) => ({
       ...v,
+      // Каким остаток был при открытии: не меняли — сервер его не тронет, даже если за это время вещь продалась
+      stockWas: (items === variants ? product?.variants.find((x) => x.id && x.id === v.id)?.stock : v.stock) ?? null,
       weightG: Number(pack.weightG) || 0,
       lengthMm: Math.round(Number(pack.lengthMm) * 10) || 0,
       widthMm: Math.round(Number(pack.widthMm) * 10) || 0,
@@ -66,7 +96,7 @@ export function ProductForm({ dict, initial }: Props) {
       oldPrice: v.oldPrice || null,
       heightRange: v.heightRange || null,
     })),
-    media: { order: media.map((m) => m.id), mainId },
+    media: { order: list.map((m) => m.id).filter((id) => !isLocal(id)), mainId: main && !isLocal(main) ? main : null },
   });
 
   const apply = (p: Product) => {
@@ -84,25 +114,45 @@ export function ProductForm({ dict, initial }: Props) {
     } catch (e) {
       if (isApiError(e)) {
         setErrors(e.errors ?? {});
-        setMessage({ tone: 'error', text: e.errors ? 'Проверьте отмеченные поля' : e.message });
+        const rest = Object.entries(e.errors ?? {}).filter(([k]) => !OWN_PLACE.test(k)).map(([, text]) => text);
+        const marked = Object.keys(e.errors ?? {}).length > rest.length;
+        setMessage({ tone: 'error', text: !e.errors ? e.message : [marked && 'Проверьте отмеченные поля', ...new Set(rest)].filter(Boolean).join('. ') || e.message });
       } else setMessage({ tone: 'error', text: 'Нет связи с сервером' });
     } finally {
       setBusy(null);
+      setProgress(null);
     }
   }
+
+  /** Чего не хватает для модерации — говорим до сохранения, а не после: иначе на каждую попытку появлялся бы черновик */
+  const missing = () =>
+    [
+      photos.length < MIN_PHOTOS && `нужно минимум ${MIN_PHOTOS} фото (сейчас ${photos.length})`,
+      !variants.length && 'добавьте хотя бы один вариант с ценой и остатком',
+      !text.description.trim() && 'добавьте описание',
+    ].filter(Boolean);
 
   const save = (thenSubmit = false) =>
     run(thenSubmit ? 'submit' : 'save', async () => {
       setErrors({});
-      let p: Product;
-      if (!product) {
-        p = await api<Product>('/supplier/products', payload());
-        if (thenSubmit) p = await api<Product>(`/supplier/products/${p.id}/submit`, {});
-        router.replace(`/supplier/products/${p.id}?created=1`);
+      const problems = thenSubmit ? missing() : [];
+      if (problems.length) throw { status: 400, message: `Нельзя отправить на модерацию: ${problems.join('; ')}` };
+      const isNew = !product;
+      requestId.current ??= newId();
+      let p = product ? await api<Product>(`/supplier/products/${product.id}`, payload(), 'PUT') : await api<Product>('/supplier/products', { ...payload(), requestId: requestId.current });
+      if (isNew) {
+        // Дальше форма правит этот товар: повторное нажатие не создаст второй, а обновление страницы его не потеряет
+        setProduct(p);
+        setVariants(p.variants);
+        if (alive.current) window.history.replaceState(null, '', `/supplier/products/${p.id}`);
+      }
+      const uploaded = await uploadLocal(p);
+      if (uploaded) p = await api<Product>(`/supplier/products/${p.id}`, payload(p.variants, uploaded.list, uploaded.main), 'PUT');
+      if (thenSubmit) p = await api<Product>(`/supplier/products/${p.id}/submit`, {});
+      if (isNew) {
+        if (alive.current) router.replace(`/supplier/products/${p.id}?${thenSubmit ? 'submitted' : 'created'}=1`);
         return;
       }
-      p = await api<Product>(`/supplier/products/${product.id}`, payload(), 'PUT');
-      if (thenSubmit) p = await api<Product>(`/supplier/products/${p.id}/submit`, {});
       apply(p);
       setMessage({
         tone: 'success',
@@ -110,19 +160,71 @@ export function ProductForm({ dict, initial }: Props) {
       });
     });
 
-  const upload = (file: File) =>
+  /** Фото, выбранные до сохранения: каждое загруженное сразу заменяет своё место в списке — повтор продолжит со следующего */
+  async function uploadLocal(p: Product) {
+    if (!media.some((m) => isLocal(m.id))) return null;
+    let list = media;
+    let main = mainId;
+    const queue = media.filter((m) => files.current.has(m.id));
+    for (const [n, m] of queue.entries()) {
+      const file = files.current.get(m.id)!;
+      setProgress(`Загружаем ${m.type === 'video' ? 'видео' : 'фото'}: ${n + 1} из ${queue.length}`);
+      const known = new Set(list.map((x) => x.id));
+      const added = (await sendFile(p.id, file, 'уберите или замените этот файл и сохраните ещё раз.')).media.find((x) => !known.has(x.id));
+      if (!added) continue;
+      files.current.delete(m.id);
+      URL.revokeObjectURL(m.id.slice('local-'.length));
+      list = list.map((x) => (x.id === m.id ? { ...added, colorId: x.colorId } : x));
+      if (main === m.id) main = added.id;
+      setMedia(list);
+      setMainId(main);
+    }
+    return { list, main };
+  }
+
+  /** Файлов выбирают сразу несколько: без имени не понять, какой из них не подошёл */
+  const sendFile = async (id: string, file: File, hint = '') => {
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      return await api<Product>(`/supplier/products/${id}/media`, form);
+    } catch (e) {
+      if (!isApiError(e)) throw e;
+      // Сервер не ответил или вход истёк — файл ни при чём
+      const own = [400, 413, 415].includes(e.status);
+      const said = e.message.replace(/\.$/, '');
+      throw { ...e, errors: undefined, message: own ? `«${file.name}»: ${said}.${hint && ` Остальное сохранено: ${hint}`}` : hint ? `${said}. Остальное сохранено — нажмите «Сохранить» ещё раз.` : e.message };
+    }
+  };
+
+  const upload = (picked: File[]) =>
     run('upload', async () => {
-      if (!product) return;
-      const isVideo = file.type === 'video/mp4';
-      if (file.size > (isVideo ? MAX_VIDEO_MB : MAX_PHOTO_MB) * 1048576) throw { status: 400, message: `Файл больше ${isVideo ? MAX_VIDEO_MB : MAX_PHOTO_MB} МБ` };
-      const form = new FormData();
-      form.append('file', file);
-      const p = await api<Product>(`/supplier/products/${product.id}/media`, form);
-      // Новые медиа добавляем в конец текущего (несохранённого) порядка.
-      const known = new Set(media.map((m) => m.id));
-      const added = p.media.filter((m) => !known.has(m.id));
-      setMedia([...media, ...added]);
-      if (!mainId && added[0]?.type === 'photo') setMainId(added[0].id);
+      let list = media;
+      let main = mainId;
+      for (const [n, file] of picked.entries()) {
+        const isVideo = file.type === 'video/mp4';
+        if (product && picked.length > 1) setProgress(`Загружаем ${isVideo ? 'видео' : 'фото'}: ${n + 1} из ${picked.length}`);
+        const max = isVideo ? MAX_VIDEO_MB : MAX_PHOTO_MB;
+        if (file.size > max * 1048576) throw { status: 400, message: `«${file.name}» больше ${max} МБ` };
+        if (list.filter((m) => m.type === (isVideo ? 'video' : 'photo')).length >= (isVideo ? MAX_VIDEOS : MAX_PHOTOS)) throw { status: 400, message: isVideo ? `Не больше ${MAX_VIDEOS} видео` : `Не больше ${MAX_PHOTOS} фото` };
+        let added: Media[];
+        if (product) {
+          const p = await sendFile(product.id, file);
+          // Новые медиа добавляем в конец текущего (несохранённого) порядка.
+          const known = new Set(list.map((m) => m.id));
+          added = p.media.filter((m) => !known.has(m.id));
+        } else {
+          const url = URL.createObjectURL(file);
+          files.current.set(`local-${url}`, file);
+          // HEIC браузер не покажет, видео — без постера: вместо картинки имя файла
+          const shown = !isVideo && file.type !== 'image/heic' && file.type !== '';
+          added = [{ id: `local-${url}`, type: isVideo ? 'video' : 'photo', url, thumbUrl: shown ? url : null, posterUrl: null, isMain: false, approved: false, durationS: null, name: file.name }];
+        }
+        list = [...list, ...added];
+        if (!main && added[0]?.type === 'photo') main = added[0].id;
+        setMedia(list);
+        setMainId(main);
+      }
     });
 
   const move = (targetId: string) => {
@@ -187,279 +289,288 @@ export function ProductForm({ dict, initial }: Props) {
 
       <div className={f.stack}>
         {message && <Alert tone={message.tone}>{message.text}</Alert>}
+        <p className={f.progress} role="status">
+          {progress}
+        </p>
         {status === 'rejected' && product?.rejectReason && <Alert tone="error">Модерация отклонила товар: {product.rejectReason}. Исправьте и отправьте снова.</Alert>}
         {status === 'pending' && <div className={f.note}>Товар на модерации — обычно до 24 часов. Правки можно вносить, они попадут к модератору.</div>}
         {live && <div className={f.note}>⚠&nbsp; Правки названия, фото, видео и описания уйдут на модерацию; цены и остатки обновляются сразу.</div>}
         {product?.revision?.status === 'rejected' && <Alert tone="error">Последние правки отклонены: {product.revision.rejectReason}. На витрине прежняя версия.</Alert>}
 
-        <section className={f.card}>
-          <div className={f.grid3}>
-            <label className={f.field}>
-              <span className={f.label}>Название товара</span>
-              <input className={f.input} value={text.title} onChange={(e) => setText({ ...text, title: e.target.value })} placeholder="Хирург" />
-              {errors.title && <em>{errors.title}</em>}
-            </label>
-            <label className={f.field}>
-              <span className={f.label}>Бренд</span>
-              <span className={f.withAdd}>
-                <select className={`${f.input} ${text.brandId ? '' : f.placeholder}`} value={text.brandId} onChange={(e) => setText({ ...text, brandId: e.target.value })}>
+        <div className={f.stack} inert={saving}>
+          <section className={f.card}>
+            <div className={f.grid3}>
+              <label className={f.field}>
+                <span className={f.label}>Название товара</span>
+                <input className={f.input} value={text.title} onChange={(e) => setText({ ...text, title: e.target.value })} placeholder="Хирург" />
+                {errors.title && <em>{errors.title}</em>}
+              </label>
+              <label className={f.field}>
+                <span className={f.label}>Бренд</span>
+                <span className={f.withAdd}>
+                  <select className={`${f.input} ${text.brandId ? '' : f.placeholder}`} value={text.brandId} onChange={(e) => setText({ ...text, brandId: e.target.value })}>
+                    <option value="">Выберите из списка</option>
+                    {brands.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className={f.addBtn}
+                    title="Добавить бренд"
+                    aria-label="Добавить бренд"
+                    onClick={() =>
+                      run('brand', async () => {
+                        const name = prompt('Название нового бренда')?.trim();
+                        if (!name) return;
+                        const b = await api<Dictionaries['brands'][number]>('/supplier/brands', { name });
+                        setBrands([...brands, b].sort((x, y) => x.name.localeCompare(y.name)));
+                        setText((t) => ({ ...t, brandId: b.id }));
+                      })
+                    }
+                  >
+                    +
+                  </button>
+                </span>
+                {errors.brandId && <em>{errors.brandId}</em>}
+              </label>
+              <label className={f.field}>
+                <span className={f.label}>Категория</span>
+                <select className={`${f.input} ${text.categoryId ? '' : f.placeholder}`} value={text.categoryId} onChange={(e) => setText({ ...text, categoryId: e.target.value })}>
                   <option value="">Выберите из списка</option>
-                  {brands.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
+                  {categoryOptions.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.parentId ? `— ${c.name}` : c.name}
                     </option>
                   ))}
                 </select>
-                <button
-                  type="button"
-                  className={f.addBtn}
-                  title="Добавить бренд"
-                  aria-label="Добавить бренд"
-                  onClick={() =>
-                    run('brand', async () => {
-                      const name = prompt('Название нового бренда')?.trim();
-                      if (!name) return;
-                      const b = await api<{ id: string; name: string; slug: string }>('/supplier/brands', { name });
-                      setBrands([...brands, b].sort((x, y) => x.name.localeCompare(y.name)));
-                      setText((t) => ({ ...t, brandId: b.id }));
-                    })
-                  }
-                >
-                  +
-                </button>
-              </span>
-              {errors.brandId && <em>{errors.brandId}</em>}
-            </label>
-            <label className={f.field}>
-              <span className={f.label}>Категория</span>
-              <select className={`${f.input} ${text.categoryId ? '' : f.placeholder}`} value={text.categoryId} onChange={(e) => setText({ ...text, categoryId: e.target.value })}>
-                <option value="">Выберите из списка</option>
-                {categoryOptions.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.parentId ? `— ${c.name}` : c.name}
-                  </option>
-                ))}
-              </select>
-              {errors.categoryId && <em>{errors.categoryId}</em>}
-            </label>
-            <label className={f.field}>
-              <span className={f.label}>Пол</span>
-              <select className={f.input} value={text.gender} onChange={(e) => setText({ ...text, gender: e.target.value as Text['gender'] })}>
-                <option value="unisex">Унисекс</option>
-                <option value="female">Женский</option>
-                <option value="male">Мужской</option>
-              </select>
-            </label>
-            <label className={f.field}>
-              <span className={f.label}>Состав ткани</span>
-              <input className={f.input} value={text.fabric} onChange={(e) => setText({ ...text, fabric: e.target.value })} placeholder="65% ПЭ · 35% хлопок" />
-            </label>
-            <label className={f.field}>
-              <span className={f.label}>Обработка</span>
-              <input className={f.input} value={text.treatment} onChange={(e) => setText({ ...text, treatment: e.target.value })} placeholder="Антибактериальная" />
-            </label>
-            <label className={f.field}>
-              <span className={f.label}>Стирка</span>
-              <input className={f.input} value={text.washing} onChange={(e) => setText({ ...text, washing: e.target.value })} placeholder="до 60° · 600+ циклов" />
-            </label>
-            <div className={`${f.field} ${f.span2}`}>
-              <span className={f.label}>Специальности</span>
-              <div className={f.chips}>
-                {text.specialtyIds.map((id) => (
-                  <button key={id} type="button" className={f.chip} onClick={() => setText({ ...text, specialtyIds: text.specialtyIds.filter((x) => x !== id) })} title="Убрать" aria-label={`Убрать специальность «${specName.get(id)}»`}>
-                    {specName.get(id)} <span aria-hidden>×</span>
-                  </button>
-                ))}
-                <button type="button" className={f.addChip} onClick={() => setSpecOpen(true)}>
-                  + добавить
-                </button>
-              </div>
-            </div>
-            {/* Премиум-коллекция: товар участвует в премиальном подборе /premium; у опубликованного — через модерацию */}
-            <label className={`${f.field} ${f.span2}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
-              <input type="checkbox" checked={text.premium} onChange={(e) => setText({ ...text, premium: e.target.checked })} style={{ width: 18, height: 18, accentColor: 'var(--c-primary)' }} />
-              <span>
-                <span className={f.label}>Премиум-коллекция</span>
-                <span style={{ display: 'block', fontSize: 12, color: 'var(--c-text-muted)' }}>Товар попадёт в премиальный подбор капсулы; в каталоге он продаётся как обычно.</span>
-              </span>
-            </label>
-          </div>
-          <label className={`${f.field} ${f.descr}`}>
-            <span className={f.label}>Описание</span>
-            <textarea className={f.textarea} rows={3} value={text.description} onChange={(e) => setText({ ...text, description: e.target.value })} placeholder="Добавьте краткое описание товара." />
-            {errors.description && <em>{errors.description}</em>}
-          </label>
-        </section>
-
-        <div className={f.cols}>
-          <section className={f.box}>
-            <div className={f.boxHead}>
-              <span className={f.boxTitle}>
-                Фото<span> · {photos.length}</span>
-              </span>
-              <span className={f.boxHint}>
-                мин. {MIN_PHOTOS}, нейтральный фон, до {MAX_PHOTO_MB} МБ
-              </span>
-            </div>
-            <MediaGrid
-              live={live}
-              items={photos}
-              mainId={mainId}
-              disabled={!product}
-              onMain={setMainId}
-              onRemove={(id) => {
-                setMedia(media.filter((m) => m.id !== id));
-                if (mainId === id) setMainId(photos.find((p) => p.id !== id)?.id ?? null);
-              }}
-              onDragStart={(id) => (dragId.current = id)}
-              onDrop={move}
-              addLabel="+ Фото"
-              accept="image/jpeg,image/png,image/webp,image/heic"
-              canAdd={photos.length < MAX_PHOTOS}
-              onFile={upload}
-              busy={busy === 'upload'}
-              colors={[...new Set(variants.map((v) => v.colorId))].map((id) => dict.colors.find((c) => c.id === id)).filter((c): c is (typeof dict.colors)[number] => !!c)}
-              onColor={async (mediaId, colorId) => {
-                if (!product) return;
-                try {
-                  const p = await api<Product>(`/supplier/products/${product.id}/media/${mediaId}/color`, { colorId }, 'PUT');
-                  setMedia(media.map((m) => ({ ...m, colorId: p.media.find((x) => x.id === m.id)?.colorId ?? m.colorId })));
-                } catch (e) {
-                  setMessage({ tone: 'error', text: isApiError(e) ? e.message : 'Не удалось сохранить цвет фото' });
-                }
-              }}
-            />
-            {!product && <p className={f.boxHint}>Фото можно добавить после сохранения черновика.</p>}
-            {variants.some((v) => v.colorId !== variants[0]?.colorId) && (
-              <p className={f.boxHint}>
-                Укажите цвет у фото — покупатель увидит снимки выбранного цвета. Фото «для всех цветов» показываются, если своих нет. Сохранённые цвета вариантов — после «Сохранить».
-              </p>
-            )}
-          </section>
-          <section className={f.box}>
-            <div className={f.boxHead}>
-              <span className={f.boxTitle}>
-                Видео<span> · {videos.length}</span>
-              </span>
-              <span className={f.boxHint}>
-                mp4, до {MAX_VIDEO_MB} МБ, до {MAX_VIDEO_SECONDS} секунд
-              </span>
-            </div>
-            <MediaGrid
-              live={live}
-              items={videos}
-              mainId={null}
-              disabled={!product}
-              onRemove={(id) => setMedia(media.filter((m) => m.id !== id))}
-              onDragStart={(id) => (dragId.current = id)}
-              onDrop={move}
-              addLabel="+ Видео"
-              accept="video/mp4"
-              canAdd={videos.length < 2}
-              onFile={upload}
-              busy={busy === 'upload'}
-            />
-          </section>
-        </div>
-
-        <div className={f.cols}>
-          <section className={f.box} style={{ gap: 16 }}>
-            <div className={f.boxHead} style={{ alignItems: 'center' }}>
-              <span className={f.boxTitle}>
-                Варианты<span> · {variants.length}</span>
-              </span>
-              <button type="button" className={f.linkBtn} onClick={() => setEditing('new')}>
-                + Добавить вариант
-              </button>
-            </div>
-            <div className={f.vscroll}>
-              <table className={f.vtable}>
-                <colgroup>
-                  <col style={{ width: '19%' }} />
-                  <col style={{ width: '17%' }} />
-                  <col style={{ width: '13%' }} />
-                  <col style={{ width: '15%' }} />
-                  <col style={{ width: '14%' }} />
-                  <col style={{ width: '22%' }} />
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th scope="col">Размер-рост</th>
-                    <th scope="col">Цвет</th>
-                    <th scope="col">Цена, ₽</th>
-                    <th scope="col">Старая, ₽</th>
-                    <th scope="col">Ост., шт</th>
-                    <th scope="col">SKU</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {variants.map((v, i) => (
-                    <tr key={v.id ?? `new-${i}`}>
-                      <td>
-                        <button type="button" className={f.vEdit} onClick={() => setEditing(i)}>
-                          {v.size}
-                          {v.heightRange ? ` · ${v.heightRange}` : ''}
-                        </button>
-                      </td>
-                      <td title={colorName(v.colorId)}>{colorName(v.colorId)}</td>
-                      <td className={f.vPrice}>{v.price ? v.price.toLocaleString('ru-RU') : '—'}</td>
-                      <td className={v.oldPrice ? f.vOld : undefined}>{v.oldPrice ? v.oldPrice.toLocaleString('ru-RU') : '—'}</td>
-                      <td className={v.stock <= 2 ? f.vLow : f.vOk}>{v.stock}</td>
-                      <td title={v.sku}>{v.sku || '—'}</td>
-                    </tr>
+                {errors.categoryId && <em>{errors.categoryId}</em>}
+              </label>
+              <label className={f.field}>
+                <span className={f.label}>Пол</span>
+                <select className={f.input} value={text.gender} onChange={(e) => setText({ ...text, gender: e.target.value as Text['gender'] })}>
+                  <option value="unisex">Унисекс</option>
+                  <option value="female">Женский</option>
+                  <option value="male">Мужской</option>
+                </select>
+              </label>
+              <label className={f.field}>
+                <span className={f.label}>Состав ткани</span>
+                <input className={f.input} value={text.fabric} onChange={(e) => setText({ ...text, fabric: e.target.value })} placeholder="65% ПЭ · 35% хлопок" />
+              </label>
+              <label className={f.field}>
+                <span className={f.label}>Обработка</span>
+                <input className={f.input} value={text.treatment} onChange={(e) => setText({ ...text, treatment: e.target.value })} placeholder="Антибактериальная" />
+              </label>
+              <label className={f.field}>
+                <span className={f.label}>Стирка</span>
+                <input className={f.input} value={text.washing} onChange={(e) => setText({ ...text, washing: e.target.value })} placeholder="до 60° · 600+ циклов" />
+              </label>
+              <div className={`${f.field} ${f.span2}`}>
+                <span className={f.label}>Специальности</span>
+                <div className={f.chips}>
+                  {text.specialtyIds.map((id) => (
+                    <button key={id} type="button" className={f.chip} onClick={() => setText({ ...text, specialtyIds: text.specialtyIds.filter((x) => x !== id) })} title="Убрать" aria-label={`Убрать специальность «${specName.get(id)}»`}>
+                      {specName.get(id)} <span aria-hidden>×</span>
+                    </button>
                   ))}
-                  {!variants.length && (
-                    <tr>
-                      <td colSpan={6} className={f.vEmpty} />
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+                  <button type="button" className={f.addChip} onClick={() => setSpecOpen(true)}>
+                    + добавить
+                  </button>
+                </div>
+              </div>
+              {/* Премиум-коллекция: товар участвует в премиальном подборе /premium; у опубликованного — через модерацию */}
+              <label className={`${f.field} ${f.span2}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
+                <input type="checkbox" checked={text.premium} onChange={(e) => setText({ ...text, premium: e.target.checked })} style={{ width: 18, height: 18, accentColor: 'var(--c-primary)' }} />
+                <span>
+                  <span className={f.label}>Премиум-коллекция</span>
+                  <span style={{ display: 'block', fontSize: 12, color: 'var(--c-text-muted)' }}>Товар попадёт в премиальный подбор капсулы; в каталоге он продаётся как обычно.</span>
+                </span>
+              </label>
             </div>
-            <div className={f.pack}>{packText ? `Вес и габариты для СДЭК: ${packText}` : 'Вес и габариты для СДЭК — укажите при создании варианта.'}</div>
-            {variantErrors.length > 0 && (
-              <ul className={f.errors}>
-                {variantErrors.map(([k, msg]) => (
-                  <li key={k}>{describeVariantError(k, msg)}</li>
-                ))}
-              </ul>
-            )}
+            <label className={`${f.field} ${f.descr}`}>
+              <span className={f.label}>Описание</span>
+              <textarea className={f.textarea} rows={3} value={text.description} onChange={(e) => setText({ ...text, description: e.target.value })} placeholder="Добавьте краткое описание товара." />
+              {errors.description && <em>{errors.description}</em>}
+            </label>
           </section>
 
-          <div className={f.colStack}>
-            {product && (status === 'published' || status === 'pending') && <ProductPromotions productId={product.id} />}
-            <section className={`${f.box} ${f.boxSm}`}>
-              <span className={f.boxTitle}>Источник данных</span>
-              <div className={f.source}>
-                <span className={f.sourceIcon}>
-                  <img src="/design/icons/sup-source.svg" alt="" width={16} height={16} />
+          <div className={f.cols}>
+            <section className={f.box}>
+              <div className={f.boxHead}>
+                <span className={f.boxTitle}>
+                  Фото<span> · {photos.length}</span>
                 </span>
-                <p>
-                  {!product
-                    ? 'Товар создаётся вручную — источник зафиксируется при сохранении.'
-                    : product.source === 'manual'
-                      ? `Создан вручную ${new Date(product.createdAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Moscow' })} (МСК)`
-                      : `Создан из ${product.source === 'yml' ? 'YML-фида' : 'файла импорта'} (артикул модели ${product.externalId}) · остатки и цены обновляются при каждом импорте`}
-                  {product?.manualOverride && ' · медиа и описание отредактированы вручную и защищены от перезаписи (manual_override)'}
-                </p>
+                <span className={f.boxHint}>
+                  мин. {MIN_PHOTOS}, нейтральный фон, до {MAX_PHOTO_MB} МБ
+                </span>
               </div>
-            </section>
-            {product && draftLike && status !== undefined && (
-              <div>
-                <Button
-                  variant="ghost"
-                  onClick={() =>
-                    confirm('Удалить черновик без возможности восстановления?') &&
-                    run('delete', async () => {
-                      await api(`/supplier/products/${product.id}`, undefined, 'DELETE');
-                      router.replace('/supplier/products');
-                    })
+              <MediaGrid
+                live={live}
+                items={photos}
+                mainId={mainId}
+                disabled={!!busy}
+                onMain={setMainId}
+                onRemove={(id) => {
+                  setMedia(media.filter((m) => m.id !== id));
+                  if (mainId === id) setMainId(photos.find((p) => p.id !== id)?.id ?? null);
+                }}
+                onDragStart={(id) => (dragId.current = id)}
+                onDrop={move}
+                addLabel="+ Фото"
+                accept="image/jpeg,image/png,image/webp,image/heic"
+                canAdd={photos.length < MAX_PHOTOS}
+                onFiles={upload}
+                busy={busy === 'upload'}
+                colors={[...new Set(variants.map((v) => v.colorId))].map((id) => dict.colors.find((c) => c.id === id)).filter((c): c is (typeof dict.colors)[number] => !!c)}
+                onColor={async (mediaId, colorId) => {
+                  if (!product || isLocal(mediaId)) return;
+                  try {
+                    const p = await api<Product>(`/supplier/products/${product.id}/media/${mediaId}/color`, { colorId }, 'PUT');
+                    setMedia(media.map((m) => ({ ...m, colorId: p.media.find((x) => x.id === m.id)?.colorId ?? m.colorId })));
+                  } catch (e) {
+                    setMessage({ tone: 'error', text: isApiError(e) ? e.message : 'Не удалось сохранить цвет фото' });
                   }
-                >
-                  Удалить черновик
-                </Button>
+                }}
+              />
+              {!product && photos.length > 0 && <p className={f.boxHint}>Фото загрузятся вместе с товаром — по кнопке «Сохранить черновик» или «Отправить на модерацию».</p>}
+              {variants.some((v) => v.colorId !== variants[0]?.colorId) && (
+                <p className={f.boxHint}>
+                  Укажите цвет у фото — покупатель увидит снимки выбранного цвета. Фото «для всех цветов» показываются, если своих нет. Сохранённые цвета вариантов — после «Сохранить».
+                </p>
+              )}
+            </section>
+            <section className={f.box}>
+              <div className={f.boxHead}>
+                <span className={f.boxTitle}>
+                  Видео<span> · {videos.length}</span>
+                </span>
+                <span className={f.boxHint}>
+                  mp4, до {MAX_VIDEO_MB} МБ, до {MAX_VIDEO_SECONDS} секунд
+                </span>
               </div>
-            )}
+              <MediaGrid
+                live={live}
+                items={videos}
+                mainId={null}
+                disabled={!!busy}
+                onRemove={(id) => setMedia(media.filter((m) => m.id !== id))}
+                onDragStart={(id) => (dragId.current = id)}
+                onDrop={move}
+                addLabel="+ Видео"
+                accept="video/mp4"
+                canAdd={videos.length < MAX_VIDEOS}
+                onFiles={upload}
+                busy={busy === 'upload'}
+              />
+            </section>
+          </div>
+
+          <div className={f.cols}>
+            <section className={f.box} style={{ gap: 16 }}>
+              <div className={f.boxHead} style={{ alignItems: 'center' }}>
+                <span className={f.boxTitle}>
+                  Варианты<span> · {variants.length}</span>
+                </span>
+                <button type="button" className={f.linkBtn} onClick={() => setEditing('new')}>
+                  + Добавить вариант
+                </button>
+              </div>
+              <div className={f.vscroll}>
+                <table className={f.vtable}>
+                  <colgroup>
+                    <col style={{ width: '19%' }} />
+                    <col style={{ width: '17%' }} />
+                    <col style={{ width: '13%' }} />
+                    <col style={{ width: '15%' }} />
+                    <col style={{ width: '14%' }} />
+                    <col style={{ width: '22%' }} />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th scope="col">Размер-рост</th>
+                      <th scope="col">Цвет</th>
+                      <th scope="col">Цена, ₽</th>
+                      <th scope="col">Старая, ₽</th>
+                      <th scope="col">Ост., шт</th>
+                      <th scope="col">SKU</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {variants.map((v, i) => (
+                      <tr key={v.id ?? `new-${i}`}>
+                        <td>
+                          <button type="button" className={f.vEdit} onClick={() => setEditing(i)}>
+                            {v.size}
+                            {v.heightRange ? ` · ${v.heightRange}` : ''}
+                          </button>
+                        </td>
+                        <td title={colorName(v.colorId)}>{colorName(v.colorId)}</td>
+                        <td className={f.vPrice}>{v.price ? v.price.toLocaleString('ru-RU') : '—'}</td>
+                        <td className={v.oldPrice ? f.vOld : undefined}>{v.oldPrice ? v.oldPrice.toLocaleString('ru-RU') : '—'}</td>
+                        <td className={v.stock - (v.reserved ?? 0) <= 2 ? f.vLow : f.vOk}>
+                          {v.stock}
+                          {!!v.reserved && <small className={f.vNote}>{v.reserved} в заказах</small>}
+                          {v.refusedStock != null && v.stock === 0 && <small className={f.vNote}>был отказ</small>}
+                        </td>
+                        <td title={v.sku}>{v.sku || '—'}</td>
+                      </tr>
+                    ))}
+                    {!variants.length && (
+                      <tr>
+                        <td colSpan={6} className={f.vEmpty} />
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <div className={f.pack}>{packText ? `Вес и габариты для СДЭК: ${packText}` : 'Вес и габариты для СДЭК — укажите при создании варианта.'}</div>
+              {variantErrors.length > 0 && (
+                <ul className={f.errors}>
+                  {variantErrors.map(([k, msg]) => (
+                    <li key={k}>{describeVariantError(k, msg)}</li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <div className={f.colStack}>
+              {product && (status === 'published' || status === 'pending') && <ProductPromotions productId={product.id} />}
+              <section className={`${f.box} ${f.boxSm}`}>
+                <span className={f.boxTitle}>Источник данных</span>
+                <div className={f.source}>
+                  <span className={f.sourceIcon}>
+                    <img src="/design/icons/sup-source.svg" alt="" width={16} height={16} />
+                  </span>
+                  <p>
+                    {!product
+                      ? 'Товар создаётся вручную — источник зафиксируется при сохранении.'
+                      : product.source === 'manual'
+                        ? `Создан вручную ${new Date(product.createdAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Moscow' })} (МСК)`
+                        : `Создан из ${product.source === 'yml' ? 'YML-фида' : 'файла импорта'} (артикул модели ${product.externalId}) · остатки и цены обновляются при каждом импорте`}
+                    {product?.manualOverride && ' · медиа и описание отредактированы вручную и защищены от перезаписи (manual_override)'}
+                  </p>
+                </div>
+              </section>
+              {product && draftLike && status !== undefined && (
+                <div>
+                  <Button
+                    variant="ghost"
+                    onClick={() =>
+                      confirm('Удалить черновик без возможности восстановления?') &&
+                      run('delete', async () => {
+                        await api(`/supplier/products/${product.id}`, undefined, 'DELETE');
+                        router.replace('/supplier/products');
+                      })
+                    }
+                  >
+                    Удалить черновик
+                  </Button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -470,6 +581,7 @@ export function ProductForm({ dict, initial }: Props) {
           initial={editing === 'new' ? { ...emptyVariant(variants.at(-1)?.colorId ?? dict.colors[0]?.id ?? ''), price: variants.at(-1)?.price ?? 0, oldPrice: variants.at(-1)?.oldPrice ?? null } : variants[editing]}
           isNew={editing === 'new'}
           colors={dict.colors}
+          sizing={{ ...sizeKind(dict.categories.find((c) => c.id === text.categoryId)?.slot, text.title, product?.variants.map((v) => v.size)), chart: brands.find((b) => b.id === text.brandId)?.clothes ?? null }}
           pack={pack}
           onClose={() => setEditing(null)}
           onDelete={() => {
@@ -511,6 +623,14 @@ export function ProductForm({ dict, initial }: Props) {
   );
 }
 
+/** crypto.randomUUID недоступен на http (локальная сеть, старый Safari) */
+function newId() {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  return [...b].map((x, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + x.toString(16).padStart(2, '0')).join('');
+}
+
 function describeVariantError(key: string, msg: string) {
   const m = key.match(/^variants\.(\d+)\.(\w+)/);
   return m ? `Вариант ${Number(m[1]) + 1}: ${msg}` : msg;
@@ -522,7 +642,7 @@ function describeVariantError(key: string, msg: string) {
  * Изменения попадают в форму; на сервер — по кнопке «Сохранить» товара.
  */
 function VariantModal(props: {
-  productTitle: string; initial: Variant; isNew: boolean; colors: Dictionaries['colors']; pack: Pack;
+  productTitle: string; initial: Variant; isNew: boolean; colors: Dictionaries['colors']; sizing: SizeOptions; pack: Pack;
   onClose: () => void; onDelete: () => void; onSave: (v: Variant, pack: Pack) => void;
 }) {
   const [v, setV] = useState<Variant>(props.initial);
@@ -530,10 +650,26 @@ function VariantModal(props: {
   const [weight, setWeight] = useState(props.pack.weightG);
   const [err, setErr] = useState<string | null>(null);
   const set = (patch: Partial<Variant>) => setV((x) => ({ ...x, ...patch }));
+  // Что увидит покупатель: «48» и «рост 170» на витрине — L и 170–176. Тот же расчёт делает сервер
+  const changed = props.isNew || v.size !== props.initial.size || (v.heightRange ?? '') !== (props.initial.heightRange ?? '');
+  const known = v.size.trim() ? normalizeVariant(v.size, v.heightRange, props.sizing) : null;
+  const sizeHint = !known
+    ? null
+    : 'error' in known
+      ? known.error === 'height'
+        ? 'Рост не понят. Подойдут 170–176 или «рост 170»'
+        : `Такого размера нет в справочнике. ${sizeExample(props.sizing)}`
+      : known.supplierSize
+        ? `На сайте: ${[known.size, known.heightRange].filter(Boolean).join(' · ')}`
+        : v.supplierSize && !changed
+          ? `У вас: ${v.supplierSize}`
+          : null;
+  const reserved = v.reserved ?? 0;
 
   const submit = () => {
     const parts = dims.trim() ? dims.split(/\s*[x×х*]\s*/i).map((n) => n.replace(',', '.').trim()) : [];
     if (!v.size.trim()) return setErr('Укажите размер');
+    if (known && 'error' in known && changed) return setErr(sizeHint!);
     if (!v.sku.trim()) return setErr('Укажите SKU');
     if (!(v.price > 0)) return setErr('Укажите цену');
     if (parts.length && (parts.length !== 3 || parts.some((n) => !(Number(n) > 0)))) return setErr('Размер посылки — три числа через «×», например 30×25×5');
@@ -561,14 +697,15 @@ function VariantModal(props: {
           <div className={f.field}>
             <span className={f.label}>Размер-рост</span>
             <span className={f.pair}>
-              <input className={f.input} list="sizes" value={v.size} onChange={(e) => set({ size: e.target.value })} aria-label="Размер" placeholder="M" autoFocus />
+              <input className={f.input} list="sizes" value={v.size} onChange={(e) => set({ size: e.target.value })} aria-label="Размер" placeholder="M или 48" autoFocus />
               <select className={f.input} value={v.heightRange ?? ''} onChange={(e) => set({ heightRange: e.target.value || null })} aria-label="Ростовка">
                 <option value="">без роста</option>
-                {HEIGHT_RANGES.map((h) => (
+                {[...new Set([...HEIGHT_RANGES, ...(props.initial.heightRange ? [props.initial.heightRange] : [])])].map((h) => (
                   <option key={h}>{h}</option>
                 ))}
               </select>
             </span>
+            <span className={f.hint} role="status">{sizeHint}</span>
           </div>
           <label className={f.field}>
             <span className={f.label}>Цвет</span>
@@ -591,6 +728,13 @@ function VariantModal(props: {
           <label className={f.field}>
             <span className={f.label}>Остаток, шт</span>
             <input className={f.input} type="number" min={0} inputMode="numeric" value={v.stock} onChange={(e) => set({ stock: Number(e.target.value) })} />
+            <span className={f.hint}>
+              {v.refusedStock != null && v.stock === 0
+                ? 'Вы отказали по этой вещи: «нет в наличии». Впишите, сколько есть на самом деле.'
+                : reserved
+                  ? `${reserved} ${plural(reserved, 'вещь', 'вещи', 'вещей')} в открытых заказах, к продаже ${Math.max(0, v.stock - reserved)}. Считайте всё, что лежит на складе.`
+                  : 'Всё, что лежит на складе'}
+            </span>
           </label>
           <label className={f.field}>
             <span className={f.label}>SKU</span>
@@ -610,7 +754,7 @@ function VariantModal(props: {
           <Button type="button" variant="outline" className={f.btnOutline} onClick={props.onClose}>
             Отмена
           </Button>
-          {!props.isNew && (
+          {!props.isNew && !reserved && (
             <Button type="button" variant="outline" className={f.btnOutline} onClick={props.onDelete}>
               Удалить вариант
             </Button>
@@ -627,7 +771,7 @@ function VariantModal(props: {
 function MediaGrid(props: {
   live: boolean;
   items: Media[]; mainId: string | null; disabled: boolean; onMain?: (id: string) => void; onRemove: (id: string) => void;
-  onDragStart: (id: string) => void; onDrop: (id: string) => void; addLabel: string; accept: string; canAdd: boolean; onFile: (f: File) => void; busy: boolean;
+  onDragStart: (id: string) => void; onDrop: (id: string) => void; addLabel: string; accept: string; canAdd: boolean; onFiles: (list: File[]) => void; busy: boolean;
   colors?: { id: string; name: string; hex: string }[]; onColor?: (mediaId: string, colorId: string | null) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -637,20 +781,21 @@ function MediaGrid(props: {
         <div key={m.id} className={f.mediaCell}>
           <div
             className={`${f.tileMedia} ${m.id === props.mainId ? f.main : ''}`}
-            draggable
+            draggable={!props.disabled}
             onDragStart={() => props.onDragStart(m.id)}
             onDragOver={(e) => e.preventDefault()}
-            onDrop={() => props.onDrop(m.id)}
-            onClick={() => props.onMain?.(m.id)}
-            title={props.onMain ? 'Нажмите, чтобы сделать главным; перетащите, чтобы изменить порядок' : 'Перетащите, чтобы изменить порядок'}
+            onDrop={() => !props.disabled && props.onDrop(m.id)}
+            onClick={() => !props.disabled && props.onMain?.(m.id)}
+            title={[m.name, props.onMain ? 'Нажмите, чтобы сделать главным; перетащите, чтобы изменить порядок' : 'Перетащите, чтобы изменить порядок'].filter(Boolean).join('. ')}
           >
-            {m.thumbUrl ? <img src={m.thumbUrl} alt="" /> : <span className={f.processing}>{m.type === 'video' ? 'Готовим постер…' : ''}</span>}
+            {m.thumbUrl ? <img src={m.thumbUrl} alt="" /> : <span className={f.processing}>{m.name ?? (m.type === 'video' ? 'Готовим постер…' : '')}</span>}
             {m.type === 'video' && <span className={f.play}>▶ {m.durationS ? `${Math.round(m.durationS)} с` : ''}</span>}
             {m.id === props.mainId && <span className={f.mainTag}>Главное</span>}
             {props.live && !m.approved && <span className={f.pendingTag}>на модерации</span>}
             <button
               type="button"
               className={f.removeMedia}
+              disabled={props.disabled}
               onClick={(e) => {
                 e.stopPropagation();
                 props.onRemove(m.id);
@@ -660,7 +805,7 @@ function MediaGrid(props: {
               <img src="/design/icons/circle-x.svg" alt="" width={36} height={36} />
             </button>
           </div>
-          {props.onColor && props.colors && props.colors.length > 1 && (
+          {props.onColor && props.colors && props.colors.length > 1 && !isLocal(m.id) && (
             <select className={f.mediaColor} value={m.colorId ?? ''} disabled={props.disabled} onChange={(e) => props.onColor!(m.id, e.target.value || null)} aria-label="Цвет на фото">
               <option value="">Все цвета</option>
               {props.colors.map((c) => (
@@ -681,10 +826,11 @@ function MediaGrid(props: {
         ref={input}
         type="file"
         accept={props.accept}
+        multiple
         hidden
         onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) props.onFile(file);
+          const list = [...(e.target.files ?? [])];
+          if (list.length) props.onFiles(list);
           e.target.value = '';
         }}
       />

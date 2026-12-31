@@ -1,5 +1,5 @@
 import { z } from './zod.js';
-import { HEIGHT_RANGES, SIZES } from './supplier.js';
+import { HEIGHT_RANGES, SIZES } from './sizes.js';
 
 /** Бюджет на всю капсулу (ТЗ §5.1, шаг 5). Границы в рублях. */
 export const BUDGETS = [

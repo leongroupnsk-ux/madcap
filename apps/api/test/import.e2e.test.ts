@@ -77,15 +77,17 @@ describe('импорт каталога', () => {
         row('MT-1101-M', 'M', 1),
       ]),
     );
-    expect(job).toMatchObject({ status: 'checked', totalRows: 5, newProducts: 2, updates: 0, errorRows: 3 });
-    expect(job.errors.map((e: { row: number; field: string }) => `${e.row}:${e.field}`)).toEqual(['4:color', '5:stock', '6:sku']);
+    expect(job).toMatchObject({ status: 'checked', totalRows: 5, newProducts: 3, updates: 0, errorRows: 2, warningRows: 1 });
+    expect(job.errors.map((e: { row: number; field: string }) => `${e.row}:${e.field}`)).toEqual(['4:color', '6:sku', '5:stock']);
+    // Минус в учётной системе — вещи нет: это замечание, а не ошибка строки
+    expect(job.summary).toContainEqual(expect.objectContaining({ level: 'warning', field: 'stock', message: 'остаток «-1» меньше нуля: считаем, что вещи нет', rows: [5] }));
     expect(await prisma.product.count()).toBe(0);
 
     const applied = await sup.post(`/api/supplier/import/${job.id}/apply`).set('Origin', ORIGIN);
     expect(applied.body.status).toBe('applied');
     const p = await prisma.product.findFirstOrThrow({ where: { supplierId }, include: { variants: true, media: true, specialties: true } });
     expect(p).toMatchObject({ externalId: 'MT-1101', source: 'file', moderationStatus: 'pending' });
-    expect(p.variants.map((v) => v.sku).sort()).toEqual(['MT-1101-L', 'MT-1101-M']);
+    expect(p.variants.map((v) => `${v.sku} ${v.stock}`).sort()).toEqual(['MT-1101-L 7', 'MT-1101-M 12', 'MT-1101-S 0']);
     expect(p.media).toHaveLength(3);
     expect(p.specialties).toHaveLength(1);
   });

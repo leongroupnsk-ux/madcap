@@ -59,18 +59,18 @@ export class SupplierAnalyticsService {
       ),
       // Капсулы — текущее состояние: в скольких капсулах покупателей товар сейчас стоит (основная позиция слота)
       this.prisma.$queryRawUnsafe<CapsuleRow[]>(
-        `SELECT p.id::text AS "productId", p.slug, p.title, COUNT(*)::int AS hits, COUNT(*) FILTER (WHERE COALESCE(v.stock, 0) <= 0)::int AS "zeroHits",
-                (SELECT COALESCE(SUM(GREATEST(pv.stock, 0)), 0)::int FROM product_variants pv WHERE pv."productId" = p.id) AS stock
+        `SELECT p.id::text AS "productId", p.slug, p.title, COUNT(*)::int AS hits, COUNT(*) FILTER (WHERE COALESCE(v.available, 0) <= 0)::int AS "zeroHits",
+                (SELECT COALESCE(SUM(pv.available), 0)::int FROM product_variants pv WHERE pv."productId" = p.id) AS stock
          FROM capsule_items ci JOIN products p ON p.id = ci."productId" LEFT JOIN product_variants v ON v.id = ci."variantId"
          WHERE p."supplierId" = $1::uuid GROUP BY p.id ORDER BY hits DESC, p.title LIMIT 10`,
         supplierId,
       ),
       // Нулевой остаток у варианта, выбранного в капсуле, — покупатель видит «нет в наличии»
       this.prisma.$queryRawUnsafe<CapsuleRow[]>(
-        `SELECT p.id::text AS "productId", p.slug, p.title, COUNT(*)::int AS hits, COUNT(*) FILTER (WHERE COALESCE(v.stock, 0) <= 0)::int AS "zeroHits",
-                (SELECT COALESCE(SUM(GREATEST(pv.stock, 0)), 0)::int FROM product_variants pv WHERE pv."productId" = p.id) AS stock
+        `SELECT p.id::text AS "productId", p.slug, p.title, COUNT(*)::int AS hits, COUNT(*) FILTER (WHERE COALESCE(v.available, 0) <= 0)::int AS "zeroHits",
+                (SELECT COALESCE(SUM(pv.available), 0)::int FROM product_variants pv WHERE pv."productId" = p.id) AS stock
          FROM capsule_items ci JOIN products p ON p.id = ci."productId" LEFT JOIN product_variants v ON v.id = ci."variantId"
-         WHERE p."supplierId" = $1::uuid GROUP BY p.id HAVING COUNT(*) FILTER (WHERE COALESCE(v.stock, 0) <= 0) > 0
+         WHERE p."supplierId" = $1::uuid GROUP BY p.id HAVING COUNT(*) FILTER (WHERE COALESCE(v.available, 0) <= 0) > 0
          ORDER BY "zeroHits" DESC, hits DESC, p.title LIMIT 10`,
         supplierId,
       ),

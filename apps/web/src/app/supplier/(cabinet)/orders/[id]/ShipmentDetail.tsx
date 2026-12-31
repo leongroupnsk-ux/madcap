@@ -27,6 +27,9 @@ export function ShipmentDetail({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [reject, setReject] = useState<{ kind: 'order' | 'return'; id: string } | null>(null);
   const [reason, setReason] = useState('');
+  // Почему отклоняем заказ: нет вещей (тогда они снимаются с продажи) или другая причина
+  const [absent, setAbsent] = useState(true);
+  const [gone, setGone] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     api<Detail>(`/supplier/orders/${id}`)
@@ -68,7 +71,13 @@ export function ShipmentDetail({ id }: { id: string }) {
         </div>
         <div className={s.actions}>
           {['new', 'confirmed'].includes(d.status) && (
-            <Button variant="ghost" className={s.rowBtn} disabled={busy} onClick={() => setReject({ kind: 'order', id: d.id })}>
+            <Button variant="ghost" className={s.rowBtn} disabled={busy} onClick={() => {
+                setAbsent(true);
+                setReason('');
+                // Вещь одна — выбирать не из чего
+                setGone(new Set(d.items.length === 1 ? [d.items[0].id] : []));
+                setReject({ kind: 'order', id: d.id });
+              }}>
               Отклонить
             </Button>
           )}
@@ -211,15 +220,60 @@ export function ShipmentDetail({ id }: { id: string }) {
       {reject && (
         <Modal eyebrow={`№ ${d.number}`} title={reject.kind === 'order' ? 'Отклонить заказ' : 'Отказать в возврате'} onClose={() => setReject(null)}>
           <p className={s.muted} style={{ marginBottom: 12 }}>
-            {reject.kind === 'order' ? 'Покупателю вернутся деньги за товары и доставку этого отправления, резерв снимется.' : 'Покупатель увидит причину отказа в заказе.'}
+            {reject.kind === 'order' ? 'Покупателю вернутся деньги за товары и доставку этого отправления.' : 'Покупатель увидит причину отказа в заказе.'}
           </p>
-          <Field label="Причина" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={reject.kind === 'order' ? 'Нет в наличии' : 'Товар был в использовании'} maxLength={500} />
+          {reject.kind === 'order' && (
+            <>
+              <fieldset className={s.choice}>
+                <legend>Почему отклоняете</legend>
+                <label>
+                  <input type="radio" name="why" checked={absent} onChange={() => setAbsent(true)} />
+                  Нет в наличии
+                </label>
+                <label>
+                  <input type="radio" name="why" checked={!absent} onChange={() => setAbsent(false)} />
+                  Другая причина
+                </label>
+              </fieldset>
+              {absent && (
+                <fieldset className={s.choice}>
+                  <legend>Каких вещей нет</legend>
+                  {d.items.map((i) => (
+                    <label key={i.id}>
+                      <input
+                        type="checkbox"
+                        checked={gone.has(i.id)}
+                        onChange={(e) => {
+                          const next = new Set(gone);
+                          if (e.target.checked) next.add(i.id);
+                          else next.delete(i.id);
+                          setGone(next);
+                        }}
+                      />
+                      <span>
+                        {i.title} · {[i.size, i.heightRange, i.color].filter(Boolean).join(', ')}
+                      </span>
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+              <p className={s.muted} style={{ marginBottom: 12 }}>
+                {absent ? 'Отмеченные вещи снимем с продажи: остаток станет 0, пока вы не впишете новый или не придёт поставка. Остальные вернутся в продажу.' : 'Все вещи из заказа вернутся в продажу.'}
+              </p>
+            </>
+          )}
+          {!(reject.kind === 'order' && absent) && (
+            <Field label="Причина" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={reject.kind === 'order' ? 'Не успеваем собрать заказ' : 'Товар был в использовании'} maxLength={500} />
+          )}
           {error && <Alert tone="error">{error}</Alert>}
           <div className={s.actions} style={{ marginTop: 14 }}>
             <Button
-              disabled={busy}
+              disabled={busy || (reject.kind === 'order' && (absent ? !gone.size : !reason.trim()))}
               onClick={async () => {
-                const ok = await run(reject.kind === 'order' ? `/supplier/orders/${reject.id}/reject` : `/supplier/returns/${reject.id}/reject`, { reason });
+                const ok = await run(
+                  reject.kind === 'order' ? `/supplier/orders/${reject.id}/reject` : `/supplier/returns/${reject.id}/reject`,
+                  reject.kind === 'order' ? (absent ? { outOfStock: [...gone] } : { reason }) : { reason },
+                );
                 if (ok) {
                   setReject(null);
                   setReason('');

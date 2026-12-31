@@ -8,6 +8,7 @@ import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
 import { ExternalUnavailable, OUTAGE_STREAK } from '../common/external';
 import { OrdersService } from './orders.service';
+import { SupplierOrdersService } from './supplier-orders.service';
 import { HELD, OWN_REFUNDS, RefundsService, deliveryReturned, refundLines } from './refunds.service';
 
 const DAY = 86400000;
@@ -26,6 +27,7 @@ export class AdminOrdersService implements OnApplicationBootstrap {
     private readonly alerts: AlertService,
     private readonly jobs: JobsService,
     private readonly refunds: RefundsService,
+    private readonly supplierOrders: SupplierOrdersService,
   ) {}
 
   /** Ежедневная сверка за двое суток: расхождения — алертом дежурному (ТЗ §10: «ежедневная сверка») */
@@ -102,6 +104,8 @@ export class AdminOrdersService implements OnApplicationBootstrap {
     const o = await this.load(number);
     const s = o.shipments.find((x) => x.no === no);
     if (!s) throw new NotFoundException();
+    // Посылку могли уже сдать, а мы об этом ещё не знаем: вещь вернулась бы в продажу до следующего опроса. СДЭК молчит — отменяем так
+    if (s.status === 'handed_over') await this.supplierOrders.sync(s.id).catch(() => undefined);
     await this.orders.cancelShipment(s.id, 'cancelled', `Отменено поддержкой: ${reason}`, { force: true });
     await this.audit.log(admin.id, 'order.cancel.admin', 'shipment', s.id, { number, reason });
     return this.view(number);

@@ -67,7 +67,7 @@ export class FavoritesService {
       .map((id) => byId.get(id))
       .filter((p): p is NonNullable<typeof p> => p !== undefined && p.variants.length > 0)
       .map((p) => {
-        const inStock = p.variants.filter((v) => v.stock > 0);
+        const inStock = p.variants.filter((v) => v.available > 0);
         const pool = inStock.length ? inStock : p.variants;
         const best = pool.reduce((a, b) => (effective(b) < effective(a) ? b : a));
         const photo = photosFor(p.media, best.colorId)[0];

@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { DEFAULT_SIZE_CHART, SIZES } from '@aesculap/shared';
+import { DEFAULT_SIZE_CHART, fitsHeight, fitsSize, heightLabels, heightsOf, sizeLabels, sizeRank, sizeSpan, sizesOf } from '@aesculap/shared';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
@@ -25,19 +25,21 @@ export type FitContext = {
 };
 
 function fitsProduct(
-  p: { gender: string; category: { slot: string | null }; specialties: { specialtyId: string }[]; variants: { size: string; heightRange: string | null; stock: number }[] },
+  p: { gender: string; category: { slot: string | null }; specialties: { specialtyId: string }[]; variants: { size: string; heightRange: string | null; available: number }[] },
   fit: FitContext,
 ) {
   if (fit.gender && p.gender !== 'unisex' && p.gender !== fit.gender) return false;
   const size = fit.sizeFor(p.category.slot);
-  const sizeOk = p.variants.some((v) => v.stock > 0 && (!size || v.size.toUpperCase() === size.toUpperCase()) && (!v.heightRange || !fit.heightRange || v.heightRange === fit.heightRange));
+  const sizeOk = p.variants.some((v) => v.available > 0 && fitsSize(v.size, size) && fitsHeight(v.heightRange, fit.heightRange));
   const specOk = !p.specialties.length || p.specialties.some((s) => fit.specialtyIds.includes(s.specialtyId));
   return sizeOk && specOk;
 }
-const sizeRank = (s: string) => {
-  const i = (SIZES as readonly string[]).indexOf(s.toUpperCase());
-  return i >= 0 ? i : 100 + (Number(s) || 0);
-};
+/** Двойной размер («L–XL») считается и у L, и у XL: так его находят в фильтре */
+function tally(rows: { value: string; count: number }[], split: (v: string) => string[]) {
+  const out = new Map<string, number>();
+  for (const r of rows) for (const v of split(r.value)) out.set(v, (out.get(v) ?? 0) + r.count);
+  return [...out].map(([value, count]) => ({ value, count }));
+}
 
 export { swapLayout } from './search-text';
 
@@ -49,7 +51,7 @@ export function visibleWhere(): Prisma.ProductWhereInput {
   return {
     moderationStatus: 'published',
     supplier: { status: 'active', ...(config.storefrontRequirePayouts ? { payoutStatus: 'active' as const } : {}) },
-    variants: { some: { stock: { gt: 0 } } },
+    variants: { some: { available: { gt: 0 } } },
   };
 }
 
@@ -243,7 +245,10 @@ export class CatalogService {
   async list(raw: CatalogQuery, fit: FitContext | null = null) {
     const query = cleanQuery(raw);
     const { where: base, scope, searchIds } = await this.baseWhere(query);
-    const { size: sizes, color: colors, height: heights, sale, perPage } = query;
+    const { color: colors, sale, perPage } = query;
+    // Вещь двойного размера подходит под фильтр любого из двух
+    const sizes = query.size.flatMap((s) => sizeLabels(s));
+    const heights = query.height.flatMap(heightLabels);
     const productWhere: Prisma.ProductWhereInput = {
       AND: [
         base,
@@ -256,7 +261,7 @@ export class CatalogService {
     const from = query.priceFrom && Math.round(query.priceFrom * 100);
     const to = query.priceTo && Math.round(query.priceTo * 100);
     const variantWhere: Prisma.ProductVariantWhereInput = {
-      stock: { gt: 0 },
+      available: { gt: 0 },
       ...(sizes.length ? { size: { in: sizes } } : {}),
       ...(colors.length ? { colorId: { in: colors } } : {}),
       ...(heights.length ? { heightRange: { in: heights } } : {}),
@@ -295,7 +300,7 @@ export class CatalogService {
     if (query.fit && fit) {
       const rows = await this.prisma.product.findMany({
         where: { id: { in: sorted } },
-        select: { id: true, gender: true, category: { select: { slot: true } }, specialties: { select: { specialtyId: true } }, variants: { where: { stock: { gt: 0 } }, select: { size: true, heightRange: true, stock: true } } },
+        select: { id: true, gender: true, category: { select: { slot: true } }, specialties: { select: { specialtyId: true } }, variants: { where: { available: { gt: 0 } }, select: { size: true, heightRange: true, available: true } } },
       });
       const ok = new Set(rows.filter((r) => fitsProduct(r, fit)).map((r) => r.id));
       ordered = sorted.filter((id) => ok.has(id));
@@ -345,7 +350,7 @@ export class CatalogService {
         category: { select: { slot: true } },
         specialties: { select: { specialtyId: true } },
         media: PHOTOS,
-        variants: { where: { stock: { gt: 0 } }, include: { color: true, salePromotion: { select: { badge: true } } } },
+        variants: { where: { available: { gt: 0 } }, include: { color: true, salePromotion: { select: { badge: true } } } },
       },
     });
     const byId = new Map(rows.map((r) => [r.id, r]));
@@ -358,7 +363,6 @@ export class CatalogService {
         const pool = matching.length ? matching : p.variants;
         const best = pool.reduce((a, b) => (effective(b) < effective(a) ? b : a));
         const price = shown(best);
-        const sizes = [...new Set(pool.filter((v) => v.colorId === best.colorId).map((v) => v.size))].sort((a, b) => sizeRank(a) - sizeRank(b));
         return {
           id: p.id,
           slug: p.slug,
@@ -372,7 +376,7 @@ export class CatalogService {
           sale: p.variants.some((v) => v.oldPrice != null || v.salePrice != null),
           promo: p.variants.find((v) => v.salePromotion)?.salePromotion?.badge ?? null,
           color: best.color.name,
-          sizes: sizes.length > 2 ? `${sizes[0]}–${sizes.at(-1)}` : sizes.join(', '),
+          sizes: sizeSpan(pool.filter((v) => v.colorId === best.colorId).map((v) => v.size)),
           heightRange: best.heightRange,
           fits: fit ? fitsProduct(p, fit) : false,
           /** Средняя оценка и число одобренных отзывов; null — отзывов нет */
@@ -453,7 +457,7 @@ export class CatalogService {
 
   /** Значения фильтров со счётчиками в пределах категории и поиска (ТЗ §4.4). */
   private async facets(base: Prisma.ProductWhereInput) {
-    const inStock = { stock: { gt: 0 }, product: base };
+    const inStock = { available: { gt: 0 }, product: base };
     const [sizes, colors, heights, brands, specialties, price, genders] = await Promise.all([
       this.prisma.productVariant.groupBy({ by: ['size'], where: inStock, _count: { productId: true } }),
       this.prisma.productVariant.groupBy({ by: ['colorId'], where: inStock, _count: { productId: true } }),
@@ -478,8 +482,8 @@ export class CatalogService {
     const ru = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, 'ru');
     return {
       genders: genders.map((g) => ({ value: g.gender, count: g._count._all })),
-      sizes: sizes.map((s) => ({ value: s.size, count: s._count.productId })).sort((a, b) => sizeRank(a.value) - sizeRank(b.value)),
-      heights: heights.map((h) => ({ value: h.heightRange!, count: h._count.productId })).sort((a, b) => a.value.localeCompare(b.value)),
+      sizes: tally(sizes.map((s) => ({ value: s.size, count: s._count.productId })), sizesOf).sort((a, b) => sizeRank(a.value) - sizeRank(b.value)),
+      heights: tally(heights.map((h) => ({ value: h.heightRange!, count: h._count.productId })), heightsOf).sort((a, b) => a.value.localeCompare(b.value)),
       colors: colorRows.map((c) => ({ id: c.id, name: c.name, hex: c.hex, count: colors.find((x) => x.colorId === c.id)!._count.productId })).sort(ru),
       brands: brandRows.map((b) => ({ slug: b.slug, name: b.name, count: brands.find((x) => x.brandId === b.id)!._count._all })).sort(ru),
       specialties: specRows.map((s) => ({ id: s.id, name: s.name, count: specialties.find((x) => x.specialtyId === s.id)!._count._all })).sort(ru),
@@ -515,7 +519,7 @@ export class CatalogService {
       title: p.title,
       brand: { name: p.brand.name, slug: p.brand.slug },
       sizeChart: (p.brand.sizeChart as unknown) ?? DEFAULT_SIZE_CHART,
-      category: { name: p.category.name, slug: p.category.slug, parent: p.category.parent && { name: p.category.parent.name, slug: p.category.parent.slug } },
+      category: { name: p.category.name, slug: p.category.slug, slot: p.category.slot, parent: p.category.parent && { name: p.category.parent.name, slug: p.category.parent.slug } },
       gender: p.gender,
       fabric: p.fabric,
       treatment: p.treatment,
@@ -537,7 +541,7 @@ export class CatalogService {
         thumb: m.type === 'photo' ? this.storage.cardSet(m.storageKey) : null,
       })),
       promo: promo ? { name: promo.name, badge: promo.badge, endsAt: promo.endsAt } : null,
-      variants: variants.map((v) => ({ id: v.id, sku: v.sku, size: v.size, heightRange: v.heightRange, color: { id: v.color.id, name: v.color.name, hex: v.color.hex }, ...shown(v), stock: v.stock })),
+      variants: variants.map((v) => ({ id: v.id, sku: v.sku, size: v.size, heightRange: v.heightRange, supplierSize: v.supplierSize, color: { id: v.color.id, name: v.color.name, hex: v.color.hex }, ...shown(v), stock: v.available })),
       articles: p.articles.map((a) => ({ slug: a.article.slug, title: a.article.title, lead: a.article.lead, coverUrl: this.storage.publicUrl(a.article.coverKey), cover: this.storage.imageSet(a.article.coverKey) })),
       collections: p.collections.map((c) => ({ slug: c.collection.slug, title: c.collection.title, coverUrl: this.storage.publicUrl(c.collection.coverKey), cover: this.storage.imageSet(c.collection.coverKey), count: c.collection._count.products })),
     };
@@ -551,10 +555,10 @@ export class CatalogService {
   async deliveryEstimate(slug: string, variantId: string | undefined, cityCode: number) {
     const p = await this.prisma.product.findFirst({
       where: { AND: [{ slug }, visibleWhere()] },
-      select: { supplier: { select: { cdekCityCode: true, shipDays: true, warehouseAddress: true } }, variants: { select: { id: true, stock: true, weightG: true, lengthMm: true, widthMm: true, heightMm: true } } },
+      select: { supplier: { select: { cdekCityCode: true, shipDays: true, warehouseAddress: true } }, variants: { select: { id: true, available: true, weightG: true, lengthMm: true, widthMm: true, heightMm: true } } },
     });
     if (!p) throw new NotFoundException({ message: 'Товар не найден или снят с продажи' });
-    const v = (variantId && p.variants.find((x) => x.id === variantId)) || p.variants.find((x) => x.stock > 0) || p.variants[0];
+    const v = (variantId && p.variants.find((x) => x.id === variantId)) || p.variants.find((x) => x.available > 0) || p.variants[0];
     const from = p.supplier.warehouseAddress?.split(',')[0]?.trim() || null;
     const none = { from, pvz: null, courier: null, periodMin: null, periodMax: null };
     if (!p.supplier.cdekCityCode || !v) return none;
@@ -628,7 +632,7 @@ export class CatalogService {
       const promos = await this.prisma.promotion.findMany({ where: { onHomepage: true, startsAt: { lte: now }, endsAt: { gt: now } }, orderBy: { endsAt: 'asc' }, take: 2 });
       const promotions = [];
       for (const p of promos) {
-        const ids = await this.prisma.product.findMany({ where: { AND: [visibleWhere(), { variants: { some: { salePromotionId: p.id, stock: { gt: 0 } } } }] }, select: { id: true }, take: 8 });
+        const ids = await this.prisma.product.findMany({ where: { AND: [visibleWhere(), { variants: { some: { salePromotionId: p.id, available: { gt: 0 } } } }] }, select: { id: true }, take: 8 });
         if (ids.length) promotions.push({ name: p.name, badge: p.badge, description: p.description, endsAt: p.endsAt, ids: ids.map((x) => x.id) });
       }
       return { hits: hits.map((h) => h.id), promotions, hero: sf.hero, premium: sf.premium, capsule: capsuleIds.length >= 2 ? { title: sf.capsuleOfWeek.title, text: sf.capsuleOfWeek.text, ids: capsuleIds } : null };
@@ -658,7 +662,7 @@ export class CatalogService {
       heightRange: v.heightRange,
       color: v.color.name,
       ...shown(v),
-      stock: v.stock,
+      stock: v.available,
       product: { slug: v.product.slug, title: v.product.title, brand: v.product.brand.name, supplier: v.product.supplier.legalName, image: this.storage.publicUrl(thumbKey(photosFor(v.product.media, v.colorId)[0])), imageSet: this.storage.cardSet(photosFor(v.product.media, v.colorId)[0]?.storageKey) },
     }));
   }
@@ -680,11 +684,11 @@ type SearchTerm = { w: string; exact: boolean };
 type VariantFilter = { sizes?: string[]; colors?: string[]; heights?: string[]; from?: number; to?: number; sale?: boolean };
 const range = (from?: number, to?: number) => ({ ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) });
 
-function matchesVariant(v: { size: string; colorId: string; heightRange: string | null; price: number; oldPrice: number | null; salePrice: number | null; stock: number }, f: VariantFilter) {
+function matchesVariant(v: { size: string; colorId: string; heightRange: string | null; price: number; oldPrice: number | null; salePrice: number | null; available: number }, f: VariantFilter) {
   const inList = (list: string[] | undefined, value: string | null) => !list?.length || list.includes(value ?? '');
   const price = effective(v);
   return (
-    v.stock > 0 &&
+    v.available > 0 &&
     inList(f.sizes, v.size) &&
     inList(f.colors, v.colorId) &&
     inList(f.heights, v.heightRange) &&

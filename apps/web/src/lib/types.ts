@@ -2,7 +2,8 @@ export type Dictionaries = {
   categories: { id: string; name: string; slug: string; parentId: string | null; slot: string | null }[];
   colors: { id: string; name: string; hex: string }[];
   specialtyGroups: { id: string; name: string; specialties: { id: string; name: string }[] }[];
-  brands: { id: string; name: string; slug: string }[];
+  /** clothes — своя таблица размеров бренда */
+  brands: { id: string; name: string; slug: string; clothes?: { columns: string[]; rows: string[][] } }[];
 };
 
 export type SupplierMe = {
@@ -14,11 +15,18 @@ export type SupplierMe = {
   };
 };
 
-export type Media = { id: string; type: 'photo' | 'video'; url: string; thumbUrl: string | null; posterUrl: string | null; isMain: boolean; approved: boolean; durationS: number | null; colorId?: string | null };
+export type Media = { id: string; type: 'photo' | 'video'; url: string; thumbUrl: string | null; posterUrl: string | null; isMain: boolean; approved: boolean; durationS: number | null; colorId?: string | null; /** Файл ещё не загружен: показываем имя */ name?: string };
 
 export type Variant = {
   id?: string; sku: string; size: string; heightRange: string | null; colorId: string; price: number; oldPrice: number | null;
+  /** Сколько вещей у поставщика, включая проданные, но не отгруженные */
   stock: number; weightG: number | null; lengthMm: number | null; widthMm: number | null; heightMm: number | null;
+  /** В открытых заказах; к продаже — available */
+  reserved?: number; available?: number;
+  /** Остаток, по которому поставщик отказал «нет в наличии» */
+  refusedStock?: number | null;
+  /** Размер и рост, как их пишет поставщик */
+  supplierSize?: string | null;
 };
 
 export type Product = {
@@ -30,8 +38,21 @@ export type Product = {
   variants: Variant[]; media: Media[];
 };
 
+export type MappingKind = 'category' | 'color' | 'size' | 'height';
+/** Соответствие значения поставщика справочнику площадки */
+/** Чей размер: «38» у обуви и у халата — разные размеры; пусто — одежда */
+export type SizeOf = 'shoes' | 'accessory' | 'kids' | null;
+export type Mapping = { id: string; kind: MappingKind; of: SizeOf; key: string; label: string; skip: boolean; categoryId: string | null; colorId: string | null; value: string | null; target: string | null; hex: string | null };
+
 export type ImportJob = {
   id: string; source: 'file' | 'yml'; fileName: string | null; status: 'queued' | 'checking' | 'checked' | 'applying' | 'applied' | 'failed';
   totalRows: number; newProducts: number; updates: number; errorRows: number; failReason: string | null;
-  createdAt: string; checkedAt: string | null; appliedAt: string | null; errors: { row: number; field: string; message: string }[];
+  warningRows: number; skippedRows: number; photoErrors: number;
+  /** Фид на паузе: в нём нет большой части товаров (missing) или под прежними SKU другие товары (replaced) */
+  holdReason: string | null;
+  holdKind: 'missing' | 'replaced' | null;
+  createdAt: string; checkedAt: string | null; appliedAt: string | null; errors: { row: number; field: string; label: string; message: string }[];
+  /** Только у открытого импорта */
+  summary?: { level: 'error' | 'warning'; field: string; label: string; message: string; count: number; rows: number[] }[];
+  unknown?: { kind: MappingKind; of?: SizeOf; key: string; label: string; count: number; example?: string }[];
 };

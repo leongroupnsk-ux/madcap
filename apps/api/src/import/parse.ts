@@ -6,11 +6,13 @@ import type { Readable } from 'node:stream';
 
 /** Каноническая строка импорта: одна строка = один вариант (SKU) товара. */
 export type RawRow = Partial<Record<ColumnKey, string>> & { __row: number };
+/** dataAt — на какой момент верны остатки, если фид об этом говорит */
+export type Parsed = { rows: RawRow[]; dataAt?: Date };
 
 export const COLUMNS = [
   { key: 'external_id', label: 'Артикул модели', hint: 'Общий для всех размеров и цветов одной модели', required: true },
   { key: 'title', label: 'Название', hint: 'Без размера и цвета', required: true },
-  { key: 'brand', label: 'Бренд', hint: 'Новый бренд будет создан', required: true },
+  { key: 'brand', label: 'Бренд', hint: 'Новый бренд будет создан. Не указан — подставим название вашей компании', required: false },
   { key: 'category', label: 'Категория', hint: 'Как на сайте: Костюмы, Халаты, Топы, Брюки, Обувь…', required: true },
   { key: 'gender', label: 'Пол', hint: 'Женский / Мужской / Унисекс', required: false },
   { key: 'fabric', label: 'Состав ткани', hint: 'Например: 65% ПЭ · 35% хлопок', required: false },
@@ -19,16 +21,16 @@ export const COLUMNS = [
   { key: 'description', label: 'Описание', hint: '', required: false },
   { key: 'specialties', label: 'Специальности', hint: 'Через запятую: Хирург, Стоматолог-терапевт', required: false },
   { key: 'sku', label: 'SKU', hint: 'Уникальный код варианта', required: true },
-  { key: 'size', label: 'Размер', hint: 'XS, S, M, L, XL, XXL или 38, 39…', required: true },
-  { key: 'height_range', label: 'Ростовка', hint: 'Например: 170–176', required: false },
+  { key: 'size', label: 'Размер', hint: 'L, 48, 48-50 или 38 для обуви; без размера — «без размера»', required: true },
+  { key: 'height_range', label: 'Ростовка', hint: 'Например: 170–176 или рост 170', required: false },
   { key: 'color', label: 'Цвет', hint: 'Из справочника: Белый, Графит, Бирюзовый…', required: true },
   { key: 'price', label: 'Цена, ₽', hint: '', required: true },
   { key: 'old_price', label: 'Старая цена, ₽', hint: 'Если есть скидка', required: false },
   { key: 'stock', label: 'Остаток, шт', hint: '', required: true },
-  { key: 'weight_g', label: 'Вес, г', hint: 'Для СДЭК', required: true },
-  { key: 'length_mm', label: 'Длина, мм', hint: 'Упаковка', required: true },
-  { key: 'width_mm', label: 'Ширина, мм', hint: 'Упаковка', required: true },
-  { key: 'height_mm', label: 'Высота, мм', hint: 'Упаковка', required: true },
+  { key: 'weight_g', label: 'Вес, г', hint: 'Для СДЭК. Не указан — возьмём обычный для категории', required: false },
+  { key: 'length_mm', label: 'Длина, мм', hint: 'Упаковка. Не указана — возьмём обычную для категории', required: false },
+  { key: 'width_mm', label: 'Ширина, мм', hint: 'Упаковка. Не указана — возьмём обычную для категории', required: false },
+  { key: 'height_mm', label: 'Высота, мм', hint: 'Упаковка. Не указана — возьмём обычную для категории', required: false },
   { key: 'photos', label: 'Фото (ссылки через |)', hint: 'Минимум 3, первое — главное', required: false },
 ] as const;
 export type ColumnKey = (typeof COLUMNS)[number]['key'];
@@ -43,10 +45,16 @@ for (const c of COLUMNS) {
 for (const [alias, key] of [
   ['артикул', 'external_id'], ['модель', 'external_id'], ['наименование', 'title'], ['производитель', 'brand'],
   ['цена', 'price'], ['старая цена', 'old_price'], ['остаток', 'stock'], ['количество', 'stock'], ['вес', 'weight_g'],
-  ['рост', 'height_range'], ['фото', 'photos'], ['изображения', 'photos'], ['состав', 'fabric'],
+  ['рост', 'height_range'], ['рост, см', 'height_range'], ['фото', 'photos'], ['изображения', 'photos'], ['ссылки на фото', 'photos'], ['состав', 'fabric'], ['материал', 'fabric'],
+  ['артикул товара', 'external_id'], ['код модели', 'external_id'], ['артикул варианта', 'sku'], ['код', 'sku'], ['штрихкод', 'sku'], ['номенклатура', 'title'],
+  ['торговая марка', 'brand'], ['марка', 'brand'], ['группа', 'category'], ['раздел', 'category'], ['цена руб', 'price'], ['розничная цена', 'price'], ['цена до скидки', 'old_price'],
+  ['остаток', 'stock'], ['остатки', 'stock'], ['кол-во', 'stock'], ['свободный остаток', 'stock'], ['в наличии', 'stock'], ['размер одежды', 'size'], ['расцветка', 'color'], ['вес, кг', 'weight_g'], ['масса', 'weight_g'],
 ] as const) HEADER_MAP.set(norm(alias), key);
 
 export class ParseError extends Error {}
+
+/** Уровни категории фида: «Одежда > Халаты > Женские». Здесь, а не в match.ts: этот файл поток разбора загружает один */
+export const PATH = ' > ';
 
 /** Строк товаров в одном файле или фиде */
 export const MAX_ROWS = 10_000;
@@ -70,7 +78,8 @@ function mapRows(table: Line[]): RawRow[] {
     if (cells.every((c) => !c?.trim())) continue;
     const row: RawRow = { __row: n };
     header.forEach((key, col) => {
-      if (key) row[key] = (cells[col] ?? '').trim();
+      // Две колонки одного смысла («Артикул» и «Модель»): вторая не стирает первую
+      if (key && !row[key]) row[key] = (cells[col] ?? '').trim();
     });
     rows.push(row);
   }
@@ -107,11 +116,15 @@ export async function fitsUnzipped(file: Buffer, max: number): Promise<boolean |
   return true;
 }
 
+/** «455.175» из формулы или фида — это 455 рублей с копейками. В тексте прайса так пишут тысячи: отличаем лишним нулём */
+const decimal = (s: string) => (/^\d{1,3}\.\d{3}$/.test(s) ? `${s}0` : s);
+
 const cellText = (v: ExcelJS.CellValue): string => {
   if (v == null) return '';
+  if (typeof v === 'number') return decimal(String(v));
   if (typeof v === 'object') {
     if ('text' in v && typeof v.text === 'string') return v.text;
-    if ('result' in v) return String(v.result ?? '');
+    if ('result' in v) return typeof v.result === 'number' ? decimal(String(v.result)) : String(v.result ?? '');
     if ('richText' in v) return v.richText.map((t) => t.text).join('');
     if (v instanceof Date) return v.toISOString().slice(0, 10);
   }
@@ -145,23 +158,82 @@ export async function parseXlsx(buffer: Buffer): Promise<RawRow[]> {
   return mapRows(table);
 }
 
-export function parseCsv(buffer: Buffer): RawRow[] {
-  const text = buffer.toString('utf8').replace(/^﻿/, '');
-  const firstLine = text.split(/\r?\n/, 1)[0] ?? '';
-  const delimiter = (firstLine.match(/;/g)?.length ?? 0) >= (firstLine.match(/,/g)?.length ?? 0) ? ';' : ',';
+/**
+ * Текст файла в любой из ходовых кодировок. Русский Excel и 1С пишут CSV и фиды в windows-1251, новые программы —
+ * в UTF-8, «Текст Юникод» из Excel — в UTF-16. Подписи внутри XML не верим, пока байты сами читаются как UTF-8:
+ * сайты часто отдают UTF-8 с пометкой windows-1251.
+ */
+export function decodeText(data: Buffer): string {
+  if (data[0] === 0xff && data[1] === 0xfe) return new TextDecoder('utf-16le').decode(data);
+  if (data[0] === 0xfe && data[1] === 0xff) return new TextDecoder('utf-16be').decode(data);
   try {
-    const table = parseCsvSync(text, { delimiter, relax_column_count: true, skip_empty_lines: false, to: MAX_ROWS + SPARE_ROWS + 1 }) as string[][];
+    return new TextDecoder('utf-8', { fatal: true }).decode(data);
+  } catch {
+    // Один битый символ в большом файле UTF-8 — ещё не другая кодировка
+    const text = new TextDecoder('utf-8').decode(data);
+    const broken = text.match(/\ufffd/g)?.length ?? 0;
+    const russian = text.match(/[а-яё]/gi)?.length ?? 0;
+    if (russian > broken * 20) return text;
+  }
+  const declared = /^\s*<\?xml[^>]*encoding=["']([\w-]+)["']/i.exec(data.subarray(0, 200).toString('latin1'))?.[1].toLowerCase();
+  const known = declared && declared !== 'utf-8' && /^(windows-125\d|cp125\d|koi8-[ru]|ibm866|cp866|iso-8859-\d+)$/.test(declared) ? declared : 'windows-1251';
+  return new TextDecoder(known).decode(data);
+}
+
+/** Разделитель — тот, с которым в первых строках находится больше всего знакомых заголовков */
+function delimiterOf(text: string) {
+  const head = text.split(/\r?\n/, 30).join('\n');
+  const known = (d: string) => Math.max(0, ...head.split('\n').map((l) => l.split(d).filter((c) => HEADER_MAP.has(norm(c))).length));
+  return [';', '\t', ','].reduce((best, d) => (known(d) > known(best) ? d : best));
+}
+
+export function parseCsv(buffer: Buffer): RawRow[] {
+  const text = decodeText(buffer);
+  const delimiter = delimiterOf(text);
+  try {
+    const table = parseCsvSync(text, { delimiter, relax_column_count: true, relax_quotes: true, skip_empty_lines: false, to: MAX_ROWS + SPARE_ROWS + 1 }) as string[][];
     if (table.length > MAX_ROWS + SPARE_ROWS) throw tooManyRows();
     return mapRows(table.map((cells, i) => ({ n: i + 1, cells })));
   } catch (e) {
     if (e instanceof ParseError) throw e;
-    throw new ParseError('Не удалось прочитать CSV: проверьте кодировку (UTF-8) и разделитель (; или ,)');
+    throw new ParseError('Не удалось прочитать CSV: сохраните файл в Excel как «CSV (разделители — запятые)» или пришлите XLSX');
   }
 }
 
+/** Дата фида: «2026-12-30 14:05» без пояса — по Москве. Непонятная или из будущего — не верим */
+export function feedDate(raw: string, now = new Date()): Date | undefined {
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:\d{2}(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/.exec(raw.trim());
+  if (!m) return undefined;
+  const zone = !m[4] ? '+03:00' : m[4] === 'Z' ? 'Z' : `${m[4].slice(0, 3)}:${m[4].slice(-2)}`;
+  const d = new Date(`${m[1]}T${m[2]}${m[3] ?? ':00'}${zone}`);
+  return Number.isNaN(d.getTime()) || d > now ? undefined : d;
+}
+
+/** Названия параметров: у каждой программы свои. «Рост модели» и «Размер на фото» — не про вещь, их здесь нет */
+const PARAMS: Partial<Record<ColumnKey, string[]>> = {
+  size: ['Размер', 'Размер одежды', 'Российский размер', 'Размер RU', 'Размер RUS', 'Размер обуви', 'Размер головного убора', 'Размер производителя', 'Size'],
+  height_range: ['Рост', 'Ростовка', 'Рост, см', 'Рост (см)', 'Height'],
+  color: ['Цвет', 'Цвет товара', 'Основной цвет', 'Расцветка', 'Цвет производителя', 'Color'],
+  gender: ['Пол', 'Для кого', 'Целевая аудитория', 'Gender'],
+  fabric: ['Состав', 'Состав ткани', 'Материал', 'Ткань'],
+  treatment: ['Обработка', 'Пропитка', 'Покрытие'],
+  washing: ['Стирка', 'Уход', 'Уход за вещами'],
+  specialties: ['Специальность', 'Специальности'],
+  stock: ['Остаток', 'Количество', 'Остаток на складе'],
+};
+
+const ENTITIES: Record<string, string> = { nbsp: ' ', quot: '"', apos: "'", laquo: '«', raquo: '»', mdash: '—', ndash: '–', hellip: '…', deg: '°', times: '×', lt: '<', gt: '>', amp: '&' };
+/** Описание из HTML магазина: без тегов, а «&amp;laquo;», оставшееся после разбора XML, — обычным знаком */
+const plainText = (html: string) =>
+  html
+    .replace(/<[^<>]+>/g, ' ')
+    .replace(/&(?:#(\d{2,5})|([a-z]{2,6}));/g, (m, code, name) => (code ? (Number(code) < 32 ? ' ' : String.fromCodePoint(Number(code))) : (ENTITIES[name] ?? m)))
+    .replace(/\s+/g, ' ')
+    .trim();
+
 /** Яндекс YML: offer → вариант, group_id (или vendorCode) → модель (ТЗ §10). */
-export function parseYml(xml: string): RawRow[] {
-  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', textNodeName: '#text', parseTagValue: false, isArray: (name) => ['offer', 'category', 'param', 'picture'].includes(name) });
+export function parseYml(xml: string): Parsed {
+  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', textNodeName: '#text', parseTagValue: false, isArray: (name) => ['offer', 'category', 'param', 'picture', 'outlet'].includes(name) });
   let doc: any;
   try {
     doc = parser.parse(xml);
@@ -170,53 +242,70 @@ export function parseYml(xml: string): RawRow[] {
   }
   const shop = doc?.yml_catalog?.shop;
   if (!shop) throw new ParseError('Это не YML-фид: нет yml_catalog/shop');
-  const catNames = new Map<string, string>();
-  for (const c of shop.categories?.category ?? []) catNames.set(String(c['@_id']), String(c['#text'] ?? '').trim());
+  // Файл в этот момент перезаписывался или программа упала на полпути. Вещи из потерянного хвоста снялись бы с продажи
+  if (!/<\/yml_catalog\s*>/i.test(xml.slice(-20_000))) throw new ParseError('Фид оборван: в конце файла нет </yml_catalog>. Товары не изменились — проверьте выгрузку');
   const text = (v: unknown) => (v == null ? '' : typeof v === 'object' ? String((v as any)['#text'] ?? '') : String(v)).trim();
+  const cats = new Map<string, { name: string; parent: string }>();
+  for (const c of shop.categories?.category ?? []) cats.set(String(c['@_id']), { name: text(c), parent: String(c['@_parentId'] ?? '') });
+  // «Одежда > Халаты > Женские»: последнее слово часто ничего не говорит без родителя
+  const path = (id: string) => {
+    const out: string[] = [];
+    for (let c = cats.get(id), n = 0; c && n < 8; c = cats.get(c.parent), n++) if (c.name) out.unshift(c.name);
+    return out.join(PATH);
+  };
 
   const offers: any[] = shop.offers?.offer ?? [];
   if (offers.length > MAX_ROWS) throw new ParseError(`В фиде больше ${MAX_ROWS} предложений`);
-  return offers.map((o: any, i: number): RawRow => {
+  const rows = offers.map((o: any, i: number): RawRow => {
     const params = new Map<string, string>();
-    for (const p of o.param ?? []) params.set(norm(String(p['@_name'] ?? '')), text(p));
+    for (const p of o.param ?? []) {
+      const key = norm(String(p['@_name'] ?? ''));
+      // Два значения одного параметра: «Пол» Женский и Мужской — это унисекс
+      params.set(key, params.has(key) ? `${params.get(key)}, ${text(p)}` : text(p));
+    }
+    const param = (key: ColumnKey) => (PARAMS[key] ?? []).map((n) => params.get(norm(n))).find(Boolean) ?? '';
     const dims = text(o.dimensions).split('/').map((n) => Math.round(Number(n.replace(',', '.')) * 10));
+    const boxed = dims.length === 3 && dims.every((d) => d > 0);
     const weightKg = Number(text(o.weight).replace(',', '.'));
-    const available = String(o['@_available'] ?? 'true') !== 'false';
-    const count = text(o.count) || text(o.quantity) || text(o.stock);
+    const off = String(o['@_available'] ?? 'true') === 'false' || String(o['@_disabled'] ?? o.disabled ?? '') === 'true';
+    // Остаток по складам: <outlets><outlet id="1" instock="5"/></outlets>
+    const outlets = (o.outlets?.outlet ?? []).map((x: any) => Number(x['@_instock'] ?? NaN)).filter((n: number) => Number.isFinite(n));
+    const count = text(o.count) || text(o.quantity) || text(o.stock) || text(o.stock_quantity) || (outlets.length ? String(outlets.reduce((a: number, b: number) => a + b, 0)) : '') || param('stock');
     return {
       __row: i + 1,
       external_id: text(o['@_group_id']) || text(o.vendorCode) || text(o['@_id']),
-      title: text(o.model) || text(o.name),
+      title: text(o.name) || [text(o.typePrefix), text(o.model)].filter(Boolean).join(' '),
       brand: text(o.vendor),
-      category: catNames.get(text(o.categoryId)) ?? '',
-      gender: params.get(norm('Пол')) ?? '',
-      fabric: params.get(norm('Состав')) ?? params.get(norm('Материал')) ?? '',
-      treatment: params.get(norm('Обработка')) ?? '',
-      washing: params.get(norm('Стирка')) ?? params.get(norm('Уход')) ?? '',
-      description: text(o.description).replace(/<[^<>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_DESCRIPTION),
-      specialties: params.get(norm('Специальность')) ?? params.get(norm('Специальности')) ?? '',
+      category: path(text(o.categoryId)),
+      gender: param('gender'),
+      fabric: param('fabric'),
+      treatment: param('treatment'),
+      washing: param('washing'),
+      description: plainText(text(o.description)).slice(0, MAX_DESCRIPTION),
+      specialties: param('specialties'),
       sku: text(o['@_id']),
-      size: params.get(norm('Размер')) ?? '',
-      height_range: params.get(norm('Рост')) ?? params.get(norm('Ростовка')) ?? '',
-      color: params.get(norm('Цвет')) ?? '',
-      price: text(o.price),
-      old_price: text(o.oldprice),
-      stock: !available ? '0' : count,
+      size: param('size'),
+      height_range: param('height_range'),
+      color: param('color'),
+      price: decimal(text(o.price)),
+      old_price: decimal(text(o.oldprice) || text(o.old_price)),
+      stock: off ? '0' : count || 'есть',
       weight_g: Number.isFinite(weightKg) && weightKg > 0 ? String(Math.round(weightKg * 1000)) : '',
-      length_mm: dims.length === 3 && dims.every((d) => d > 0) ? String(dims[0]) : '',
-      width_mm: dims.length === 3 && dims.every((d) => d > 0) ? String(dims[1]) : '',
-      height_mm: dims.length === 3 && dims.every((d) => d > 0) ? String(dims[2]) : '',
+      length_mm: boxed ? String(dims[0]) : '',
+      width_mm: boxed ? String(dims[1]) : '',
+      height_mm: boxed ? String(dims[2]) : '',
       photos: (o.picture ?? []).map(text).filter(Boolean).join('|'),
     };
   });
+  return { rows, dataAt: feedDate(String(doc.yml_catalog['@_date'] ?? '')) };
 }
 
 export type FileKind = 'xlsx' | 'csv' | 'yml';
 
 /** Вызывается в отдельном потоке — parse-worker.ts */
-export async function parseFile(kind: FileKind, data: Buffer): Promise<RawRow[]> {
-  if (kind === 'yml') return parseYml(data.toString('utf8'));
-  return kind === 'csv' ? parseCsv(data) : parseXlsx(data);
+export async function parseFile(kind: FileKind, data: Buffer): Promise<Parsed> {
+  if (kind === 'yml') return parseYml(decodeText(data));
+  return { rows: kind === 'csv' ? parseCsv(data) : await parseXlsx(data) };
 }
 
 /** Шаблон XLSX: лист «Товары» с примером и лист «Инструкция». */
@@ -244,5 +333,6 @@ export async function buildTemplate(): Promise<Buffer> {
   help.addRow([]);
   help.addRow(['Одна строка — один вариант (размер × цвет). Строки одной модели объединяются по «Артикул модели».']);
   help.addRow(['Новые товары уходят на модерацию; у существующих цены и остатки обновляются сразу.']);
+  help.addRow(['Остаток — сколько вещей у вас на складе вместе с уже проданными, но не отгруженными: заказы сайта мы вычтем сами.']);
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

@@ -17,6 +17,16 @@ const took = async (work: () => unknown) => {
 
 /** Файл поставщика: время и память не должны зависеть от его странностей, а сайт не должен останавливаться из-за разбора */
 describe('разбор файлов поставщика', () => {
+  it('YML: описание из HTML магазина — без тегов, знаки обычные, 10 000 вещей разбираются быстро', async () => {
+    const d = '&lt;p&gt;Ткань &amp;laquo;Стрейч&amp;raquo;&amp;nbsp;&amp;mdash; &lt;b&gt;72%&lt;/b&gt;&amp;#00;&amp;#8381;&lt;/p&gt;';
+    const feed = (n: number, text: string) =>
+      `<yml_catalog><shop><offers>${Array.from({ length: n }, (_, i) => `<offer id="${i}"><name>Халат &quot;Доктор&quot;</name><price>3000</price><description>${text}</description></offer>`).join('')}</offers></shop></yml_catalog>`;
+    expect(parseYml(feed(1, d)).rows[0]).toMatchObject({ title: 'Халат "Доктор"', description: 'Ткань «Стрейч» — 72% ₽' });
+    let rows: unknown[] = [];
+    expect(await took(() => (rows = parseYml(feed(10_000, d.repeat(8))).rows))).toBeLessThan(5000);
+    expect(rows).toHaveLength(10_000);
+  });
+
   it('XLSX: 3000 строк — быстро, номера строк как в Excel', async () => {
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Товары');
@@ -77,14 +87,14 @@ describe('разбор файлов поставщика', () => {
   it('YML: описание из одних «<» и слишком длинный фид', async () => {
     const yml = (offers: string) => `<yml_catalog><shop><categories><category id="1">Халаты</category></categories><offers>${offers}</offers></shop></yml_catalog>`;
     const evil = yml(`<offer id="1"><name>Халат</name><description><![CDATA[${'<'.repeat(1_000_000)}]]></description></offer>`);
-    expect(await took(() => expect(parseYml(evil)).toHaveLength(1))).toBeLessThan(1500);
-    expect(parseYml(yml('<offer id="1"><description><![CDATA[<p>Тёплый <b>халат</b></p>]]></description></offer>'))[0].description).toBe('Тёплый халат');
+    expect(await took(() => expect(parseYml(evil).rows).toHaveLength(1))).toBeLessThan(1500);
+    expect(parseYml(yml('<offer id="1"><description><![CDATA[<p>Тёплый <b>халат</b></p>]]></description></offer>')).rows[0].description).toBe('Тёплый халат');
     expect(() => parseYml(yml('<offer id="1"/>'.repeat(MAX_ROWS + 1)))).toThrow(ParseError);
     expect(() => parseYml(yml('<offer/>'.repeat(MAX_ROWS + 1)))).toThrow(ParseError);
-    expect(parseYml(yml('<offer id="1"/>'.repeat(MAX_ROWS)))).toHaveLength(MAX_ROWS);
+    expect(parseYml(yml('<offer id="1"/>'.repeat(MAX_ROWS))).rows).toHaveLength(MAX_ROWS);
     // Оформление длиннее предела описания: текст сохраняется целиком, обрывков разметки нет
     const styled = `<p style="${'margin: 0; '.repeat(30)}">Плотная ткань.</p>`.repeat(80);
-    const text = parseYml(yml(`<offer id="1"><description><![CDATA[${styled}<p>Стирать при 60°</p>]]></description></offer>`))[0].description!;
+    const text = parseYml(yml(`<offer id="1"><description><![CDATA[${styled}<p>Стирать при 60°</p>]]></description></offer>`)).rows[0].description!;
     expect(styled.length).toBeGreaterThan(20_000);
     expect(text).toMatch(/^Плотная ткань\. .*Стирать при 60°$/);
     expect(text).not.toContain('margin');
@@ -107,8 +117,8 @@ describe('разбор файлов поставщика', () => {
   });
 
   it('поток разбора: результат и отказ — как обычно, файл не по силам — отказ с причиной, а сайт продолжает отвечать', async () => {
-    expect(await parseInWorker('xlsx', await buildTemplate())).toHaveLength(2);
-    expect(await parseInWorker('csv', Buffer.from(`${HEAD.join(';')}\n${row(1).join(';')}`))).toHaveLength(1);
+    expect((await parseInWorker('xlsx', await buildTemplate())).rows).toHaveLength(2);
+    expect((await parseInWorker('csv', Buffer.from(`${HEAD.join(';')}\n${row(1).join(';')}`))).rows).toHaveLength(1);
     await expect(parseInWorker('yml', Buffer.from('<html></html>'))).rejects.toThrow(/Это не YML-фид/);
     await expect(parseInWorker('yml', Buffer.from('<html></html>'))).rejects.toBeInstanceOf(ParseError);
     // Объединение на весь лист — 17 миллиардов ячеек: раньше процесс API завершался по нехватке памяти
@@ -124,7 +134,7 @@ describe('разбор файлов поставщика', () => {
     clearInterval(timer);
     expect(ticks).toBeGreaterThan(20);
     // После неудачи следующий файл разбирается
-    expect(await parseInWorker('xlsx', await buildTemplate())).toHaveLength(2);
+    expect((await parseInWorker('xlsx', await buildTemplate())).rows).toHaveLength(2);
   }, 60_000);
 });
 

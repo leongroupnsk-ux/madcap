@@ -37,6 +37,7 @@ pnpm --filter @aesculap/api admin:create admin@example.ru
 
 Фоновые задачи (импорт, фото по ссылкам, постеры видео, синк YML-фидов по расписанию поставщика — 1, 6 или 24 ч) выполняются очередью BullMQ на Redis внутри процесса API. Для постеров нужен `ffmpeg` (`brew install ffmpeg`). Файлы в dev лежат в `apps/api/.storage`.
 Фото товаров и обложки журнала хранятся вместе с копиями по ширине 320/640/1200 px (WebP) для `srcset`: они создаются при загрузке, недостающие — при первом запросе файла или командой `pnpm --filter @aesculap/api thumbs:backfill` (подробнее — `apps/api/src/common/image-keys.ts`, docs/PERF.md). Шрифты лежат в `apps/web/src/fonts` (OFL), сборке сайта интернет не нужен.
+Остатки, размеры и импорт — [docs/IMPORT.md](docs/IMPORT.md); проверить фид или прайс поставщика до подключения — `pnpm --filter @aesculap/api feed:check <файл>`.
 Партнёрский API поставщиков (остатки, цены, заказы по ключу) — [docs/PARTNER_API.md](docs/PARTNER_API.md); лимит запросов на ключ — `PARTNER_API_RPM` (120/мин).
 Письма в dev не отправляются, а пишутся в лог API (`MAIL_DRIVER=console`): ссылки подтверждения email и сброса пароля берутся оттуда.
 

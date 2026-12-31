@@ -119,7 +119,7 @@ test.describe('вёрстка админки 1440', () => {
     // снимаем экран до таблицы (меню, шапка, фильтры, поиск)
     { name: 'admin-orders', path: '/admin/orders', mask: () => [], aboveTable: true },
     // Число товаров в категориях зависит от каталога
-    { name: 'admin-dictionaries', path: '/admin/dictionaries', mask: (p) => [p.locator('main tbody td:nth-child(4)')] },
+    { name: 'admin-dictionaries', path: '/admin/dictionaries', mask: (p) => [p.locator('main tbody td:nth-child(5)')] },
     // Последняя активность сотрудников
     { name: 'admin-system', path: '/admin/system', mask: (p) => [p.locator('main tbody td:nth-child(3)')] },
   ];

@@ -127,6 +127,7 @@ describe('избранное и «Сообщить о поступлении»',
     // Неоплаченный заказ держал последнюю штуку L; отмена возвращает резерв → письмо
     await makeUser(app, 'other@example.ru');
     const user = await prisma.user.findUniqueOrThrow({ where: { email: 'other@example.ru' } });
+    await prisma.productVariant.update({ where: { id: out.id }, data: { stock: 1, reserved: 1 } });
     const order = await prisma.order.create({
       data: {
         number: '800001', userId: user.id, goodsTotal: 459000, deliveryTotal: 0, total: 459000, recipientName: 'Д', recipientPhone: '+79990000000', recipientEmail: 'other@example.ru', expiresAt: new Date(Date.now() - 1000),
@@ -139,7 +140,7 @@ describe('избранное и «Сообщить о поступлении»',
       },
     });
     expect(await app.get(OrdersService).cancelUnpaid(order.id, 'Не оплачен вовремя')).toBe(true);
-    expect((await prisma.productVariant.findUniqueOrThrow({ where: { id: out.id } })).stock).toBe(1);
+    expect((await prisma.productVariant.findUniqueOrThrow({ where: { id: out.id } })).available).toBe(1);
     expect(restockMails('buyer@example.ru')).toHaveLength(1);
     expect((await buyer.get('/api/me/restock')).body).toEqual([]);
 

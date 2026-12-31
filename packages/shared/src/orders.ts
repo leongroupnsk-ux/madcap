@@ -99,3 +99,9 @@ export const returnRequestSchema = z.object({
 export const reasonSchema = z.object({ reason: z.string().trim().min(3, 'Укажите причину').max(500) });
 
 export const maskAccount = (acc: string | null | undefined) => (acc ? `•••• ${acc.slice(-4)}` : null);
+
+/** Отказ поставщика: outOfStock — позиции, которых не оказалось на складе. Причина нужна, если дело не в наличии */
+export const shipmentRejectSchema = z
+  .object({ reason: z.string().trim().max(1000).optional().default(''), outOfStock: z.array(z.string().uuid()).max(100).optional().default([]) })
+  .refine((v) => v.outOfStock.length > 0 || v.reason.length >= 3, { path: ['reason'], message: 'Укажите причину' });
+export type ShipmentRejectInput = z.infer<typeof shipmentRejectSchema>;

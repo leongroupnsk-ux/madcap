@@ -19,7 +19,8 @@ export type CreateDeliveryOrder = {
   items: { name: string; sku: string; price: number; qty: number; weightG: number }[];
 };
 
-export type DeliveryOrderState = { trackNo: string | null; statusCode: string | null; status: ShipmentStatus | null; statusName: string | null };
+/** acceptedAt — когда СДЭК принял посылку; пусто — ещё не принял или время не сообщил */
+export type DeliveryOrderState = { trackNo: string | null; statusCode: string | null; status: ShipmentStatus | null; statusName: string | null; acceptedAt?: Date | null };
 
 /** Проверка заказа СДЭК идёт уже после ответа на создание: pending — ещё не закончена */
 export type DeliveryOrderCheck = { state: 'ok' | 'pending' } | { state: 'invalid'; reason: string };

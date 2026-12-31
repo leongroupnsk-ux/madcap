@@ -27,7 +27,29 @@ const slug = z
   .default('');
 const position = z.coerce.number().int().min(0).max(999).optional().default(0);
 
-export const categorySchema = z.object({ name, slug, parentId: z.string().uuid().nullable().optional().default(null), slot: z.enum(slotIds).nullable().optional().default(null), position });
+export type Pack = { weightG: number; lengthMm: number; widthMm: number; heightMm: number };
+const PACKS: Record<CapsuleSlotId, Pack> = {
+  top: { weightG: 250, lengthMm: 280, widthMm: 220, heightMm: 30 },
+  pants: { weightG: 400, lengthMm: 300, widthMm: 250, heightMm: 40 },
+  gown: { weightG: 500, lengthMm: 300, widthMm: 250, heightMm: 50 },
+  shoes: { weightG: 900, lengthMm: 330, widthMm: 220, heightMm: 130 },
+  accessory: { weightG: 150, lengthMm: 200, widthMm: 150, heightMm: 40 },
+};
+const SUIT: Pack = { weightG: 600, lengthMm: 300, widthMm: 250, heightMm: 60 };
+export const PACK_FIELDS = ['weightG', 'lengthMm', 'widthMm', 'heightMm'] as const;
+
+/** Вес и габариты посылки, если поставщик их не указал: из категории, её раздела или обычные для такой вещи */
+export function defaultPack(c: { slot: string | null } & Partial<Record<keyof Pack, number | null>>, parent?: Partial<Record<keyof Pack, number | null>> | null): Pack {
+  const base = PACKS[c.slot as CapsuleSlotId] ?? SUIT;
+  return Object.fromEntries(PACK_FIELDS.map((f) => [f, c[f] ?? parent?.[f] ?? base[f]])) as Pack;
+}
+
+const pack = (max: number, what: string) =>
+  z.preprocess((v) => (v === '' ? null : v), z.coerce.number().int(`${what} — целое число`).min(1, `${what} больше нуля`).max(max, `${what} — не больше ${max}`).nullable().optional().default(null));
+export const categorySchema = z.object({
+  name, slug, parentId: z.string().uuid().nullable().optional().default(null), slot: z.enum(slotIds).nullable().optional().default(null), position,
+  weightG: pack(30_000, 'Вес'), lengthMm: pack(1500, 'Длина'), widthMm: pack(1500, 'Ширина'), heightMm: pack(1500, 'Высота'),
+});
 export const specialtyGroupSchema = z.object({ name, position });
 export const specialtySchema = z.object({ name, slug, groupId: z.string().uuid('Выберите группу'), slots: z.array(z.enum(slotIds)).max(5).default([]), position });
 export const colorSchema = z.object({ name, hex: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, 'Цвет в формате #RRGGBB'), colorFamily: z.enum(familyIds) });

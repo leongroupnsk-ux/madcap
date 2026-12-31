@@ -97,6 +97,12 @@ describe('устойчивость: провайдеры, очередь, Redis,
       await expect(cdek.findOrder('123-1')).rejects.toBeInstanceOf(ExternalRefused);
       f.mockResolvedValueOnce(json(200, { requests: [{ type: 'CREATE', state: 'INVALID', errors: [{ message: 'нет такого ПВЗ' }] }] }));
       expect(await cdek.checkOrder('u-1')).toEqual({ state: 'invalid', reason: 'нет такого ПВЗ' });
+      // Приёмка — первый статус в пути, а не создание накладной и не последний; время СДЭК пишет без двоеточия в поясе
+      const status = (code: string, date_time: string) => ({ code, name: code, date_time });
+      f.mockResolvedValueOnce(json(200, { entity: { cdek_number: '77', statuses: [status('SENT_TO_TRANSIT_CITY', '2026-12-30T18:00:00+0000'), status('RECEIVED_AT_SHIPMENT_WAREHOUSE', '2026-12-30T12:45:00+0000'), status('CREATED', '2026-12-29T09:00:00+0000')] } }));
+      expect(await cdek.getOrder('u-1')).toMatchObject({ trackNo: '77', status: 'in_transit', acceptedAt: new Date('2026-12-30T12:45:00Z') });
+      f.mockResolvedValueOnce(json(200, { entity: { statuses: [status('CREATED', '2026-12-29T09:00:00+0000')] } }));
+      expect(await cdek.getOrder('u-1')).toMatchObject({ status: null, acceptedAt: null });
     });
 
     it('обход списка прекращается после трёх недоступностей подряд, отдельные ошибки его не останавливают', async () => {
@@ -151,6 +157,29 @@ describe('устойчивость: провайдеры, очередь, Redis,
       for (const j of made.splice(0)) await j.onModuleDestroy();
       await wipe();
     });
+
+    it('постановка не ответила вовремя: обычную задачу потом пропускаем, а «одну на всех» выполняем — новой ей взамен не будет', async () => {
+      const jobs = create(app.get(RedisService));
+      const done: string[] = [];
+      for (const n of ['t.plain', 't.photo', 't.last']) jobs.register(n, async () => void done.push(n));
+      await jobs.onModuleInit();
+      jobs.onApplicationBootstrap();
+      const queue = (jobs as unknown as { queues: Map<string, Queue> }).queues.values().next().value!;
+      const real = queue.add.bind(queue);
+      // Команда дойдёт до Redis, когда её уже перестали ждать
+      const late: Promise<unknown>[] = [];
+      const slow = vi.spyOn(queue, 'add').mockImplementation((...a) => {
+        const p = new Promise((r) => setTimeout(r, 3300)).then(() => real(...a));
+        late.push(p);
+        return p;
+      });
+      const res = await Promise.allSettled([jobs.enqueue('t.plain', {}), jobs.enqueue('t.photo', {}, { once: 'photo:1' })]);
+      expect(res.map((r) => r.status)).toEqual(['rejected', 'rejected']);
+      await Promise.all(late);
+      slow.mockRestore();
+      await real('t.last', {});
+      await vi.waitFor(() => expect([...done].sort()).toEqual(['t.last', 't.photo']), { timeout: 5000 });
+    }, 20_000);
 
     it('задача выполняется, повторяется после сбоя и знает о последней попытке; расписание переезжает в свою очередь', async () => {
       // Прошлая версия держала расписание в общей очереди

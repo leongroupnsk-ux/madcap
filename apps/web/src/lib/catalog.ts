@@ -71,13 +71,13 @@ export type ProductDetails = {
   recommended?: { size: string | null; heightRange: string | null } | null;
   id: string; slug: string; title: string; brand: { name: string; slug: string };
   sizeChart: { clothes: { columns: string[]; rows: string[][] }; shoes: { columns: string[]; rows: string[][] } };
-  category: { name: string; slug: string; parent: { name: string; slug: string } | null };
+  category: { name: string; slug: string; slot: string | null; parent: { name: string; slug: string } | null };
   gender: string; fabric: string | null; treatment: string | null; washing: string | null; description: string | null; externalId: string | null;
   specialties: string[];
   promo?: { name: string; badge: string; endsAt: string } | null;
   seller: { name: string; inn: string; city: string | null; shipDays: number };
   media: { id: string; type: 'photo' | 'video'; colorId: string | null; url: string; thumbUrl: string | null; posterUrl: string | null; image?: ImageSet | null; thumb?: ImageSet | null }[];
-  variants: { id: string; sku: string; size: string; heightRange: string | null; color: { id: string; name: string; hex: string }; price: number; oldPrice: number | null; stock: number }[];
+  variants: { id: string; sku: string; size: string; heightRange: string | null; /** Как размер пишет производитель, если иначе */ supplierSize?: string | null; color: { id: string; name: string; hex: string }; price: number; oldPrice: number | null; stock: number }[];
   articles: { slug: string; title: string; lead: string | null; coverUrl: string | null; cover?: ImageSet | null }[];
   collections: { slug: string; title: string; coverUrl: string | null; cover?: ImageSet | null; count: number }[];
 };

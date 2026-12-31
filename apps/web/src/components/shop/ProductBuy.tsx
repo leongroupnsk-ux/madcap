@@ -1,6 +1,7 @@
 'use client';
 
 import { dateRu, formatRub, plural } from '@aesculap/shared/format';
+import { ONE_SIZE, fitsHeight, fitsSize } from '@aesculap/shared/sizes';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { addToCart } from '@/lib/cart';
@@ -21,7 +22,7 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
   const rec = product.recommended;
   // Стартовый выбор — размер и ростовка из профиля, если они есть в наличии (ТЗ §4.5).
   const firstInStock =
-    vs.find((v) => v.stock > 0 && rec?.size && v.size.toUpperCase() === rec.size.toUpperCase() && (!v.heightRange || v.heightRange === rec.heightRange)) ??
+    vs.find((v) => v.stock > 0 && rec?.size && fitsSize(v.size, rec.size) && fitsHeight(v.heightRange, rec.heightRange)) ??
     vs.find((v) => v.stock > 0) ??
     vs[0];
   const [colorId, setColorId] = useState(firstInStock.color.id);
@@ -33,7 +34,9 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
   const [size, setSize] = useState(firstInStock.size);
   const heights = [...new Set(ofColor.filter((v) => v.size === size).map((v) => v.heightRange).filter((h): h is string => Boolean(h)))];
   const [height, setHeight] = useState<string | null>(firstInStock.heightRange);
-  const variant = ofColor.find((v) => v.size === size && (heights.length === 0 || v.heightRange === height));
+  const same = ofColor.filter((v) => v.size === size && (heights.length === 0 || v.heightRange === height));
+  // Две вещи с одной подписью («L» и «48» у поставщика): продаём ту, что в наличии
+  const variant = same.find((v) => v.stock > 0) ?? same[0];
   const [qty, setQty] = useState(1);
   const [added, setAdded] = useState(false);
   const [chart, setChart] = useState<'clothes' | 'shoes' | null>(null);
@@ -52,10 +55,11 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
     setAdded(false);
   };
   const sizeAvailable = (s: string) => ofColor.some((v) => v.size === s && v.stock > 0);
-  const isShoes = sizes.every((s) => /^\d+$/.test(s));
+  const isShoes = product.category.slot === 'shoes';
   const price = variant?.price ?? firstInStock.price;
   const oldPrice = variant ? variant.oldPrice : firstInStock.oldPrice;
   const color = colors.find((c) => c.id === colorId)!;
+  const chosen = `${size === ONE_SIZE ? 'Единый размер' : size}${height ? ` · ${height}` : ''}`;
   // «Стирка 60°» как в макете — из «до 60° · 600+ циклов» берём температуру
   const washDeg = product.washing?.match(/(\d+)\s*°/)?.[1];
   const ship = product.seller.shipDays <= 1 ? 'отгрузка завтра' : `отгрузка через ${product.seller.shipDays} дн.`;
@@ -126,7 +130,7 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
               aria-label={sizeAvailable(s) ? undefined : `${s} — нет в наличии`}
             >
               {s}
-              {rec?.size?.toUpperCase() === s.toUpperCase() && <small className={p.rec}>Рекомендуем</small>}
+              {rec?.size && s !== ONE_SIZE && fitsSize(s, rec.size) && <small className={p.rec}>Рекомендуем</small>}
             </button>
           ))}
         </div>
@@ -146,7 +150,7 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
                     setAdded(false);
                   }} aria-pressed={h === height}>
                   {h}
-                  {rec?.heightRange === h && <small className={p.rec}>Рекомендуем</small>}
+                  {rec?.heightRange && fitsHeight(h, rec.heightRange) && <small className={p.rec}>Рекомендуем</small>}
                 </button>
               );
             })}
@@ -156,10 +160,11 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
 
       <div className={p.stock}>
         {variant && variant.stock > 0
-          ? `${size}${height ? ` · ${height}` : ''} в наличии: ${variant.stock} шт., ${ship}`
+          ? `${chosen} в наличии: ${variant.stock} шт., ${ship}`
           : variant
-            ? `${size}${height ? ` · ${height}` : ''} — нет в наличии. Сообщим, когда появится`
+            ? `${chosen} — нет в наличии. Сообщим, когда появится`
             : 'Этого сочетания нет в наличии — выберите другой размер или цвет'}
+        {variant?.supplierSize && <span className={p.supplierSize}>Размер производителя: {variant.supplierSize}</span>}
       </div>
 
       {variant && variant.stock === 0 ? (
