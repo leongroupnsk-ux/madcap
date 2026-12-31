@@ -4,6 +4,7 @@ import { REVIEW_FITS, REVIEW_FIT_LABEL, REVIEW_MAX_PHOTOS, type ReviewFit } from
 import { useId, useRef, useState } from 'react';
 import { Alert, Button, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
+import { PHOTO_ACCEPT, PHOTO_MAX_MB, PHOTO_TOO_BIG, preparePhoto } from '@/lib/photo';
 import r from './reviews.module.css';
 
 export type MyReview = {
@@ -30,11 +31,13 @@ export function ReviewForm({ product, initial, onClose, onSaved }: { product: { 
   const file = useRef<HTMLInputElement>(null);
 
   const upload = async (f: File) => {
-    const form = new FormData();
-    form.append('file', f);
     setBusy(true);
     setError(null);
     try {
+      const photo = await preparePhoto(f);
+      if (photo.size > PHOTO_MAX_MB * 1048576) throw { status: 400, message: PHOTO_TOO_BIG };
+      const form = new FormData();
+      form.append('file', photo);
       const res = await api<{ key: string; url: string | null }>('/me/reviews/photos', form);
       setPhotos((p) => [...p, res].slice(0, REVIEW_MAX_PHOTOS));
     } catch (e) {
@@ -138,7 +141,7 @@ export function ReviewForm({ product, initial, onClose, onSaved }: { product: { 
           <input
             ref={file}
             type="file"
-            accept="image/jpeg,image/png,image/webp,image/heic"
+            accept={PHOTO_ACCEPT}
             hidden
             onChange={(e) => {
               const f = e.target.files?.[0];

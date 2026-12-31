@@ -51,13 +51,16 @@ export class CartService {
     const productOf = new Map(variants.map((v) => [v.id, v.productId]));
     const merged = new Map<string, CartLineInput>();
     for (const l of lines) if (productOf.has(l.variantId)) merged.set(l.variantId, { ...l, qty: Math.min(l.qty, 99) });
+    const before = await this.prisma.$transaction(async (tx) => {
+      // Корзину одного покупателя пишем по очереди: две открытые вкладки отправляют одну и ту же правку одновременно
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('cart'), hashtext(${userId}))`;
+      const was = await tx.cartItem.findMany({ where: { userId }, select: { variantId: true, qty: true } });
+      await tx.cartItem.deleteMany({ where: { userId } });
+      await tx.cartItem.createMany({ data: [...merged.values()].map((l) => ({ userId, variantId: l.variantId, qty: l.qty, fromCapsule: Boolean(l.fromCapsule) })) });
+      return new Map(was.map((r) => [r.variantId, r.qty]));
+    });
     // Аналитика поставщика: позиции, которых не было в корзине (или стало больше), — «добавление в корзину»
-    const before = new Map((await this.prisma.cartItem.findMany({ where: { userId }, select: { variantId: true, qty: true } })).map((r) => [r.variantId, r.qty]));
     const added = [...merged.values()].filter((l) => l.qty > (before.get(l.variantId) ?? 0)).map((l) => productOf.get(l.variantId)!);
-    await this.prisma.$transaction([
-      this.prisma.cartItem.deleteMany({ where: { userId } }),
-      this.prisma.cartItem.createMany({ data: [...merged.values()].map((l) => ({ userId, variantId: l.variantId, qty: l.qty, fromCapsule: Boolean(l.fromCapsule) })) }),
-    ]);
     await this.stats.cartAdds(added);
     return this.get(userId);
   }

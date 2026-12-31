@@ -111,7 +111,7 @@ export default async function ProductPage({ params }: { params: P }) {
 
       <div className={p.layout}>
         <Gallery media={product.media} title={product.title} initialColorId={product.variants.find((v) => v.stock > 0)?.color.id ?? null} />
-        <ProductBuy product={product} viewer={user && user.role === 'buyer' ? { email: user.email } : null} />
+        <ProductBuy product={product} viewer={user && user.role === 'buyer' ? { email: user.email, hasCapsule: Boolean(user.hasCapsule) } : null} />
       </div>
 
       <div className={p.sections}>

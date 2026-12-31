@@ -7,6 +7,7 @@ import { Badge } from '@/components/supplier/Badge';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
+import { PHOTO_ACCEPT, PHOTO_MAX_MB, PHOTO_TOO_BIG, preparePhoto } from '@/lib/photo';
 import e from './editor.module.css';
 
 type Kind = 'article' | 'collection';
@@ -214,15 +215,17 @@ export function ContentEditor({ kind, initial, space = SUPPLIER_SPACE }: { kind:
               <input
                 ref={coverInput}
                 type="file"
-                accept="image/*"
+                accept={PHOTO_ACCEPT}
                 hidden
                 onChange={(ev) => {
                   const file = ev.target.files?.[0];
                   ev.target.value = '';
                   if (!file) return;
                   void run(async () => {
+                    const photo = await preparePhoto(file);
+                    if (photo.size > PHOTO_MAX_MB * 1048576) throw { status: 400, message: PHOTO_TOO_BIG };
                     const form = new FormData();
-                    form.append('file', file);
+                    form.append('file', photo);
                     setCover(await api<{ key: string; url: string }>(`${space.api}/image`, form));
                   });
                 }}

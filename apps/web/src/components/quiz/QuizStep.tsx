@@ -1,71 +1,44 @@
 'use client';
 
-import { BUDGETS, COLOR_TYPES, MAX_PROFILE_PHOTOS, PHOTO_ANGLES, QUIZ_STEPS, SHOE_SIZES, SIZES, bodyTypeOf, colorTypeOf } from '@aesculap/shared';
+import { BUDGETS, COLOR_TYPES, MAX_PROFILE_PHOTOS, PHOTO_ANGLES, QUIZ_STEPS, SHOE_SIZES, SIZES, bodyTypeOf, colorTypeOf, profileUpdateSchema } from '@aesculap/shared';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Logo } from '@/components/Logo';
 import { Button, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
+import { PHOTO_ACCEPT, PHOTO_MAX_MB, PHOTO_TOO_BIG, preparePhoto } from '@/lib/photo';
 import type { Dictionaries } from '@/lib/types';
+import { DressColor } from './DressColor';
+import { SHOE_HINT } from './labels';
+import { DictRetry, Field, FieldError, QuizConflict, QuizLoading, QuizNotice, describedBy, fieldId, inputProps } from './parts';
 import s from './quiz.module.css';
-import { useQuiz, type QuizData } from './useQuiz';
+import { QUIZ_FIELDS, useQuiz, type QuizData } from './useQuiz';
+import { useStep, type Errors } from './useStep';
 
-const TITLES = ['Для кого подбираем?', 'Ваши параметры', 'Определим ваш цветотип', 'Ваша специальность', 'Сколько вы готовы потратить?', 'Покажите себя'];
+const TITLES = ['Для кого подбираем?', 'Ваши параметры', 'Цвет формы', 'Ваша специальность', 'Сколько вы готовы потратить?', 'Покажите себя'];
 const LEADS = [
   'Учитываем посадку и размерную сетку брендов.',
   'Достаточно приблизительных значений — они помогут определить посадку.',
-  'Несколько простых вопросов помогут подобрать подходящую палитру.',
-  'От специальности зависят требования к ткани, крою и обработке. Вы можете выбрать несколько вариантов.',
+  'От этого зависит, в каких цветах искать верх и низ.',
+  'От специальности зависят требования к ткани, крою и обработке. Вы можете выбрать несколько вариантов, но не больше 10.',
   '',
   'Добавьте от 1 до 3 фотографий в полный рост. Они помогут точнее подобрать для вас одежду.',
 ];
 const SIZE_CHART: string[][] = [['42', 'XS', '86', '68', '92'], ['44', 'S', '88', '72', '96'], ['46', 'M', '92', '74', '98'], ['48', 'L', '96', '76', '100'], ['50', 'XL', '100', '80', '104'], ['52', 'XXL', '104', '84', '108'], ['54', 'XXXL', '108', '88', '112']];
 
-export function QuizStep({ step, groups }: { step: number; groups: Dictionaries['specialtyGroups'] }) {
-  const router = useRouter();
+export function QuizStep({ step, groups, colors }: { step: number; groups: Dictionaries['specialtyGroups']; colors: Dictionaries['colors'] }) {
   const q = useQuiz();
-  const [local, setLocal] = useState<QuizData | null>(null);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  const d = { ...q.data, ...local };
-  const set = (patch: QuizData) => {
-    setLocal((l) => ({ ...(l ?? {}), ...patch }));
-    // Ошибка поля пропадает, как только его поправили.
-    setErrors((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !(k in patch))));
-  };
-
-  async function next(skip = false) {
-    setErrors({});
-    if (!skip) {
-      const parsed = QUIZ_STEPS[step - 1].safeParse(d);
-      if (!parsed.success) {
-        const e: Record<string, string> = {};
-        for (const i of parsed.error.issues) e[String(i.path[0])] ??= i.message;
-        setErrors(e);
-        return;
-      }
-    }
-    setBusy(true);
-    try {
-      if (local) await q.save(local);
-      router.push(step === 6 ? '/quiz/review' : `/quiz/${step + 1}`);
-    } catch (e) {
-      setErrors(isApiError(e) ? (e.errors ?? { _: e.message }) : { _: 'Нет связи с сервером' });
-      setBusy(false);
-    }
-  }
-
-  async function saveAndExit() {
-    if (local) await q.save(local).catch(() => undefined);
-    router.push(q.authed ? '/account' : '/');
-  }
-
-  if (!q.ready) return <div className={s.wrap} />;
+  const { d, set, errors, busy, next, back, leave, exit, resolve, heading, stuck } = useStep<QuizData>(
+    q,
+    { step: QUIZ_STEPS[step - 1], server: profileUpdateSchema, fields: QUIZ_FIELDS[step - 1] },
+    step === 6 ? '/quiz/review' : `/quiz/${step + 1}`,
+    q.authed ? '/account' : '/',
+  );
 
   return (
     <div className={s.wrap}>
-      <Link href="/" className={s.logo} aria-label="aesculap — на главную">
+      <Link href="/" onNavigate={leave} className={s.logo} aria-label="aesculap — на главную">
         <Logo size={20} />
       </Link>
       {/* Счётчик «N из 6» идёт по шагу: в макете он застыл на «1 из 6» — ошибка макета (ТЗ §12 п.12). */}
@@ -80,122 +53,125 @@ export function QuizStep({ step, groups }: { step: number; groups: Dictionaries[
       </div>
       <div className={s.stepRow}>
         <span>Шаг 0{step}</span>
-        <button type="button" onClick={saveAndExit}>
+        <button type="button" onClick={exit} disabled={!q.ready || busy}>
           Сохранить и выйти
         </button>
       </div>
-      <h1 className={s.title}>{TITLES[step - 1]}</h1>
+      <h1 ref={heading} tabIndex={-1} className={s.title}>
+        {TITLES[step - 1]}
+      </h1>
       {LEADS[step - 1] && <p className={s.lead}>{LEADS[step - 1]}</p>}
-      {errors._ && <p className={s.error}>{errors._}</p>}
+      <QuizNotice s={s} q={q} base="/quiz" at={step} fields={QUIZ_FIELDS} exit={stuck ? '/' : undefined} />
 
-      {step === 1 && <Step1 d={d} set={set} errors={errors} />}
-      {step === 2 && <Step2 d={d} set={set} errors={errors} />}
-      {step === 3 && <Step3 d={d} set={set} />}
-      {step === 4 && <Step4 d={d} set={set} errors={errors} groups={groups} />}
-      {step === 5 && <Step5 d={d} set={set} errors={errors} />}
-      {step === 6 && <Step6 q={q} />}
+      {!q.ready && <QuizLoading s={s} />}
+      {q.conflict ? (
+        <QuizConflict s={s} q={{ ...q, resolve }} />
+      ) : (
+        q.ready && (
+          <>
+            {step === 1 && <Step1 d={d} set={set} errors={errors} />}
+            {step === 2 && <Step2 d={d} set={set} errors={errors} />}
+            {step === 3 && <Step3 d={d} set={set} errors={errors} colors={colors} />}
+            {step === 4 && <Step4 d={d} set={set} errors={errors} groups={groups} />}
+            {step === 5 && <Step5 d={d} set={set} errors={errors} />}
+            {step === 6 && <Step6 q={q} />}
 
-      <div className={s.nav}>
-        {step > 1 ? (
-          <button type="button" className={s.back} onClick={() => router.push(`/quiz/${step - 1}`)}>
-            ← Назад
-          </button>
-        ) : (
-          <Link href="/" className={s.back}>
-            ← Назад
-          </Link>
-        )}
-        <div className={s.navRight}>
-          {(step === 3 || step === 6) && (
-            <button type="button" className={s.skip} onClick={() => next(true)}>
-              Пропустить
-            </button>
-          )}
-          <Button className={s.cta} onClick={() => next()} disabled={busy}>
-            {step === 6 ? 'Продолжить →' : 'Далее →'}
-          </Button>
-        </div>
-      </div>
+            <div className={s.nav}>
+              {step > 1 ? (
+                <button type="button" className={s.back} onClick={() => back(`/quiz/${step - 1}`)}>
+                  ← Назад
+                </button>
+              ) : (
+                <Link href="/" onNavigate={leave} className={s.back}>
+                  ← Назад
+                </Link>
+              )}
+              <div className={s.navRight}>
+                {(step === 3 || step === 6) && (
+                  <button type="button" className={s.skip} onClick={() => next(true)} disabled={busy}>
+                    Пропустить
+                  </button>
+                )}
+                <Button className={s.cta} onClick={() => next()} disabled={busy}>
+                  {step === 6 ? 'Продолжить →' : 'Далее →'}
+                </Button>
+              </div>
+            </div>
+          </>
+        )
+      )}
     </div>
   );
 }
 
 /** Кнопка-вариант (пилюля) из макета: выбранная — тёмно-зелёная. */
-function Option({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
+function Option({ id, on, onClick, children }: { id?: string; on: boolean; onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" aria-pressed={on} className={`${s.option} ${on ? s.optionOn : ''}`} onClick={onClick}>
+    <button id={id} type="button" aria-pressed={on} className={`${s.option} ${on ? s.optionOn : ''}`} onClick={onClick}>
       {children}
     </button>
   );
 }
 
-type StepProps = { d: QuizData; set: (p: QuizData) => void; errors?: Record<string, string> };
+type StepProps = { d: QuizData; set: (p: QuizData) => void; errors: Errors };
 
-function Step1({ d, set, errors = {} }: StepProps) {
+const num = (v: string) => Number(v.replace(/\D/g, '')) || null;
+
+function Step1({ d, set, errors }: StepProps) {
   return (
     <>
       <div className={s.section}>
-        <div className={s.options} role="group" aria-label="Для кого подбираем">
-          <Option on={d.gender === 'female'} onClick={() => set({ gender: 'female' })}>
+        <div className={s.options} role="group" aria-label="Для кого подбираем" aria-describedby={describedBy('gender', errors.gender)}>
+          <Option id={fieldId('gender')} on={d.gender === 'female'} onClick={() => set({ gender: 'female' })}>
             Женский
           </Option>
           <Option on={d.gender === 'male'} onClick={() => set({ gender: 'male' })}>
             Мужской
           </Option>
         </div>
-        {errors.gender && <p className={s.error}>{errors.gender}</p>}
+        <FieldError s={s} name="gender" error={errors.gender} />
       </div>
       <div className={`${s.section} ${s.grid2}`}>
-        <label className={s.field}>
-          <span className={s.label}>Имя</span>
-          <input className={s.input} value={d.name ?? ''} onChange={(e) => set({ name: e.target.value })} autoComplete="given-name" />
-          {errors.name && <p className={s.error}>{errors.name}</p>}
-        </label>
-        <label className={s.field}>
-          <span className={s.label}>Возраст</span>
-          <input className={s.input} inputMode="numeric" value={d.age ?? ''} onChange={(e) => set({ age: Number(e.target.value.replace(/\D/g, '')) || null })} />
-          {errors.age && <p className={s.error}>{errors.age}</p>}
-        </label>
+        <Field s={s} name="name" label="Имя" error={errors.name}>
+          <input {...inputProps('name', errors.name)} className={s.input} value={d.name ?? ''} onChange={(e) => set({ name: e.target.value || null })} autoComplete="given-name" maxLength={60} />
+        </Field>
+        <Field s={s} name="age" label="Возраст" error={errors.age}>
+          <input {...inputProps('age', errors.age)} className={s.input} inputMode="numeric" value={d.age ?? ''} onChange={(e) => set({ age: num(e.target.value) })} />
+        </Field>
       </div>
     </>
   );
 }
 
-function Step2({ d, set, errors = {} }: StepProps) {
+function Step2({ d, set, errors }: StepProps) {
   const [chart, setChart] = useState(false);
   const body = bodyTypeOf(d.sizeTop, d.sizeBottom);
-  const num = (v: string) => Number(v.replace(/\D/g, '')) || null;
   return (
     <>
       <div className={`${s.section} ${s.grid2}`}>
-        <label className={s.field}>
-          <span className={s.label}>Рост, см</span>
-          <input className={s.input} inputMode="numeric" value={d.heightCm ?? ''} onChange={(e) => set({ heightCm: num(e.target.value) })} />
-          {errors.heightCm && <p className={s.error}>{errors.heightCm}</p>}
-        </label>
-        <label className={s.field}>
-          <span className={s.label}>Вес, кг</span>
-          <input className={s.input} inputMode="numeric" value={d.weightKg ?? ''} onChange={(e) => set({ weightKg: num(e.target.value) })} />
-        </label>
+        <Field s={s} name="heightCm" label="Рост, см" error={errors.heightCm}>
+          <input {...inputProps('heightCm', errors.heightCm)} className={s.input} inputMode="numeric" value={d.heightCm ?? ''} onChange={(e) => set({ heightCm: num(e.target.value) })} />
+        </Field>
+        <Field s={s} name="weightKg" label="Вес, кг" error={errors.weightKg}>
+          <input {...inputProps('weightKg', errors.weightKg)} className={s.input} inputMode="numeric" value={d.weightKg ?? ''} onChange={(e) => set({ weightKg: num(e.target.value) })} />
+        </Field>
       </div>
       <div className={`${s.sectionTight} ${s.grid3}`}>
         {(
           [
             ['sizeTop', 'Размер верха', SIZES],
             ['sizeBottom', 'Размер низа', SIZES],
-            ['sizeShoes', 'Размер обуви', SHOE_SIZES],
+            ['sizeShoes', 'Размер обуви (российский)', SHOE_SIZES, SHOE_HINT],
           ] as const
-        ).map(([key, label, opts]) => (
-          <label key={key} className={s.field}>
-            <span className={s.label}>{label}</span>
-            <select className={s.select} value={d[key] ?? ''} onChange={(e) => set({ [key]: e.target.value || null })}>
-              <option value="">Выберите размер</option>
+        ).map(([key, label, opts, hint]) => (
+          <Field key={key} s={s} name={key} label={label} hint={hint} error={errors[key]}>
+            <select {...inputProps(key, errors[key], Boolean(hint))} className={s.select} value={d[key] ?? ''} onChange={(e) => set({ [key]: e.target.value || null })}>
+              <option value="">{key === 'sizeShoes' ? 'Не указывать' : 'Выберите размер'}</option>
               {opts.map((o) => (
                 <option key={o}>{o}</option>
               ))}
             </select>
-            {errors[key] && <p className={s.error}>{errors[key]}</p>}
-          </label>
+          </Field>
         ))}
       </div>
       <div className={s.sectionTight}>
@@ -242,11 +218,11 @@ function Step2({ d, set, errors = {} }: StepProps) {
   );
 }
 
-function Step3({ d, set }: StepProps) {
+function Step3({ d, set, errors, colors }: StepProps & { colors: Dictionaries['colors'] }) {
   const ct = colorTypeOf(d.skinTone, d.hair);
   const row = (label: string, key: 'skinTone' | 'hair' | 'eyes', opts: [string, string][]) => (
     <div className={s.question} role="group" aria-label={label}>
-      <p className={s.monoLabel}>{label}</p>
+      <p className={s.questionLabel}>{label}</p>
       <div className={s.options}>
         {opts.map(([v, l]) => (
           <Option key={v} on={d[key] === v} onClick={() => set({ [key]: v } as QuizData)}>
@@ -259,6 +235,13 @@ function Step3({ d, set }: StepProps) {
   return (
     <>
       <div className={s.section}>
+        <DressColor s={s} d={d} set={set} errors={errors} colors={colors} />
+      </div>
+      <div className={s.section}>
+        <h2 className={s.subhead}>Ваш цветотип — по желанию</h2>
+        <p className={s.subnote}>Несколько простых вопросов помогут подобрать подходящую палитру.</p>
+      </div>
+      <div className={s.sectionTight}>
         {row('Тон кожи', 'skinTone', [['warm', 'Тёплый'], ['cold', 'Холодный']])}
         {row('Цвет волос', 'hair', [['light', 'Светлые'], ['dark', 'Тёмные']])}
         {row('Цвет глаз', 'eyes', [['light', 'Светлые'], ['dark', 'Тёмные']])}
@@ -274,7 +257,7 @@ function Step3({ d, set }: StepProps) {
   );
 }
 
-function Step4({ d, set, errors = {}, groups }: StepProps & { groups: Dictionaries['specialtyGroups'] }) {
+function Step4({ d, set, errors, groups }: StepProps & { groups: Dictionaries['specialtyGroups'] }) {
   const selected = d.specialtyIds ?? [];
   const [term, setTerm] = useState('');
   const [open, setOpen] = useState<string | null>(() => groups.find((g) => g.specialties.some((sp) => selected.includes(sp.id)))?.id ?? null);
@@ -308,34 +291,41 @@ function Step4({ d, set, errors = {}, groups }: StepProps & { groups: Dictionari
       </div>
     );
   };
+  if (!groups.length)
+    return (
+      <>
+        <DictRetry s={s} what="список специальностей" />
+        <FieldError s={s} name="specialtyIds" error={errors.specialtyIds} />
+      </>
+    );
   // Как в макете: две независимые колонки (раскрытая группа не растягивает соседнюю), порядок — через одну.
   return (
     <>
       <div className={s.search}>
         <img src="/design/icons/quiz-search.svg" width={20} height={20} alt="" />
-        <input placeholder="Поиск специальности..." value={term} onChange={(e) => setTerm(e.target.value)} aria-label="Поиск специальности" />
+        <input {...inputProps('specialtyIds', errors.specialtyIds)} placeholder="Поиск специальности..." value={term} onChange={(e) => setTerm(e.target.value)} aria-label="Поиск специальности" />
         {!term && <span className={s.searchHint}>Например, стоматолог, хирург, ассистент</span>}
       </div>
       <div className={s.groups}>
         <div className={s.groupCol}>{matches.map(card).filter((_, i) => i % 2 === 0)}</div>
         <div className={s.groupCol}>{matches.map(card).filter((_, i) => i % 2 === 1)}</div>
       </div>
-      {errors.specialtyIds && <p className={s.error}>{errors.specialtyIds}</p>}
+      <FieldError s={s} name="specialtyIds" error={errors.specialtyIds} />
     </>
   );
 }
 
-function Step5({ d, set, errors = {} }: StepProps) {
+function Step5({ d, set, errors }: StepProps) {
   return (
     <div className={s.section}>
-      <div className={s.budget} role="radiogroup" aria-label="Бюджет на капсулу">
-        {BUDGETS.map((b) => (
-          <button key={b.id} type="button" role="radio" aria-checked={d.budgetRange === b.id} className={d.budgetRange === b.id ? s.on : undefined} onClick={() => set({ budgetRange: b.id })}>
+      <div className={s.budget} role="radiogroup" aria-label="Бюджет на капсулу" aria-invalid={errors.budgetRange ? true : undefined} aria-describedby={describedBy('budgetRange', errors.budgetRange)}>
+        {BUDGETS.map((b, i) => (
+          <button key={b.id} id={i ? undefined : fieldId('budgetRange')} type="button" role="radio" aria-checked={d.budgetRange === b.id} className={d.budgetRange === b.id ? s.on : undefined} onClick={() => set({ budgetRange: b.id })}>
             {b.label}
           </button>
         ))}
       </div>
-      {errors.budgetRange && <p className={s.error}>{errors.budgetRange}</p>}
+      <FieldError s={s} name="budgetRange" error={errors.budgetRange} />
     </div>
   );
 }
@@ -413,16 +403,25 @@ function Step6({ q }: { q: ReturnType<typeof useQuiz> }) {
       <div className={s.uploadBlock}>
         <h2 className={s.subhead}>Загрузите ваши фото</h2>
         {!q.authed ? (
-          <div className={s.hintBox}>Фото можно добавить после создания профиля — нажмите «Пропустить», а в профиле загрузите позже.</div>
+          <div className={s.hintBox}>
+            {q.who === 'guest' ? 'Фото можно добавить после создания профиля — нажмите «Пропустить», а в профиле загрузите позже.' : 'Сейчас фото не загрузить — нажмите «Пропустить», а позже добавьте их в профиле.'}
+          </div>
         ) : !consent ? (
           <div className={s.hintBox}>
             <label className={`${s.check} ${s.consent}`}>
               <input
                 type="checkbox"
                 onChange={async (e) => {
-                  if (!e.target.checked) return;
-                  const c = await api<Record<string, boolean>>('/me/consents', { type: 'photos', granted: true });
-                  setConsent(c.photos);
+                  const box = e.target;
+                  if (!box.checked) return;
+                  setError(null);
+                  try {
+                    setConsent((await api<Record<string, boolean>>('/me/consents', { type: 'photos', granted: true })).photos);
+                  } catch (err) {
+                    // Оставшаяся галочка обещала бы, что согласие принято
+                    box.checked = false;
+                    setError(isApiError(err) ? err.message : 'Не получилось сохранить согласие — попробуйте ещё раз');
+                  }
                 }}
               />
               <span>
@@ -443,8 +442,12 @@ function Step6({ q }: { q: ReturnType<typeof useQuiz> }) {
                   type="button"
                   aria-label="Удалить фото"
                   onClick={async () => {
-                    const res = await api<{ photos: typeof q.photos }>(`/me/photos/${p.id}`, undefined, 'DELETE');
-                    q.setPhotos(res.photos);
+                    setError(null);
+                    try {
+                      q.setPhotos((await api<{ photos: typeof q.photos }>(`/me/photos/${p.id}`, undefined, 'DELETE')).photos);
+                    } catch (err) {
+                      setError(isApiError(err) ? err.message : 'Не получилось удалить фото — попробуйте ещё раз');
+                    }
                   }}
                 >
                   ×
@@ -460,15 +463,17 @@ function Step6({ q }: { q: ReturnType<typeof useQuiz> }) {
             <input
               ref={input}
               type="file"
-              accept="image/jpeg,image/png,image/heic,image/webp"
+              accept={PHOTO_ACCEPT}
               hidden
               onChange={async (e) => {
-                const file = e.target.files?.[0];
+                const original = e.target.files?.[0];
                 e.target.value = '';
-                if (!file) return;
+                if (!original) return;
                 setBusy(true);
                 setError(null);
                 try {
+                  const file = await preparePhoto(original);
+                  if (file.size > PHOTO_MAX_MB * 1048576) return setError(PHOTO_TOO_BIG);
                   const form = new FormData();
                   form.append('file', file);
                   form.append('angle', nextAngle);

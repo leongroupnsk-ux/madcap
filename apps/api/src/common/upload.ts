@@ -1,7 +1,7 @@
 import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Injectable, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common';
+import { Injectable, PayloadTooLargeException, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common';
 import type { MulterOptions } from '@nestjs/platform-express/multer/interfaces/multer-options.interface';
 import { finalize, type Observable } from 'rxjs';
 
@@ -12,7 +12,20 @@ import { finalize, type Observable } from 'rxjs';
  */
 export const uploadLimits = (maxFileBytes: number): MulterOptions => ({
   limits: { fileSize: maxFileBytes, files: 1, fields: 5, parts: 6, fieldNameSize: 100, fieldSize: 1024, fieldNestingDepth: 0 } as MulterOptions['limits'],
+  fileFilter: (req: Sized, file, accept) => {
+    const photo = /^image\//.test(file.mimetype) || /\.hei[cf]$/i.test(file.originalname);
+    req.tooBig = `${photo ? 'Фото' : 'Файл'} больше ${Math.floor(maxFileBytes / 1048576)} МБ.${photo ? ' Сделайте снимок в обычном режиме или отправьте скриншот.' : ''}`;
+    accept(null, true);
+  },
 });
+
+type Sized = { tooBig?: string };
+
+/** multer отказывает по размеру сам, по-английски и без предела — человеку отвечаем текстом, который запомнил uploadLimits */
+export function explainTooBig(e: unknown, req: object | null): unknown {
+  const message = (req as Sized | null)?.tooBig;
+  return e instanceof PayloadTooLargeException && message ? new PayloadTooLargeException({ message }) : e;
+}
 
 /** Сюда падают большие загрузки: видео в сто мегабайт в памяти процесса держать нельзя, их бывает несколько сразу */
 export const uploadDir = join(tmpdir(), 'aesculap-uploads');

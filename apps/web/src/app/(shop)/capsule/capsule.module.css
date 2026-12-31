@@ -25,13 +25,12 @@
   font: 500 13px var(--font-sans);
   color: var(--c-primary);
 }
-.variantsHint {
-  font: 400 13px var(--font-sans);
-  color: var(--c-primary);
-}
 .v,
 .vOn {
-  width: 80px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
   padding: 8px 16px;
   border: 0;
   border-radius: 10px;
@@ -47,8 +46,44 @@
   background: var(--c-primary);
   color: #fff;
 }
+.dot {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 1px solid rgba(18, 61, 50, 0.35);
+  border-radius: 50%;
+}
+.vOn .dot {
+  border-color: #fff;
+}
+.v:disabled,
+.vOn:disabled {
+  cursor: progress;
+}
 .error {
   margin-top: 20px;
+}
+.ask,
+.notice {
+  margin: 20px 0 0;
+  padding: 12px 16px;
+  border-radius: var(--r-md);
+  background: var(--c-surface-mint);
+  font: 400 14px/20px var(--font-sans);
+  color: var(--c-primary);
+}
+.ask a {
+  font-weight: 600;
+  color: inherit;
+}
+.notice {
+  background: var(--c-chip);
+}
+.noNotice {
+  margin: 0;
+}
+.noNotice:focus {
+  outline: none;
 }
 
 /* Сетка: слоты + боковая панель */
@@ -148,6 +183,11 @@
   font: 400 12px/16px var(--font-sans);
   color: var(--c-text-muted);
 }
+.note {
+  margin-top: 6px;
+  font: 500 12px/16px var(--font-sans);
+  color: var(--c-primary);
+}
 .price {
   display: flex;
   align-items: baseline;
@@ -164,7 +204,6 @@
 .replace {
   width: 100%;
   height: 42px;
-  margin-top: auto;
   border: 1px solid rgba(18, 61, 50, 0.25);
   border-radius: var(--r-pill);
   background: transparent;
@@ -172,7 +211,41 @@
   font: 600 14px/20px var(--font-sans);
   cursor: pointer;
 }
-/* Кнопка прижата к низу карточки, от цены — не меньше 16 px, как в макете */
+.btns {
+  display: grid;
+  gap: 8px;
+  margin-top: auto;
+}
+.unpin {
+  min-height: 24px;
+  border: 0;
+  background: none;
+  color: var(--c-primary);
+  font: 600 13px/18px var(--font-sans);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.shoe,
+.shoe label {
+  display: grid;
+  gap: 8px;
+}
+.shoe label {
+  font: 500 13px/18px var(--font-sans);
+  color: var(--c-primary);
+}
+.shoe select {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid rgba(18, 61, 50, 0.55);
+  border-radius: var(--r-pill);
+  background: var(--c-surface);
+  color: var(--c-primary);
+  font: 400 16px var(--font-sans);
+}
+/* Кнопки прижаты к низу карточки, от цены — не меньше 16 px, как в макете */
 .body .price {
   margin-bottom: 16px;
 }
@@ -181,6 +254,8 @@
 }
 .replace:disabled,
 .choose:disabled,
+.unpin:disabled,
+.again:disabled,
 .addBtn:disabled {
   opacity: 0.5;
   cursor: progress;
@@ -198,7 +273,6 @@
   margin: 0;
 }
 .emptyLink {
-  margin-top: auto;
   font-weight: 600;
   color: var(--c-primary);
 }
@@ -266,8 +340,26 @@
   gap: 16px;
   padding-top: 20px;
 }
-.addBtn {
+.again {
   height: 44px;
+  border: 1px solid var(--c-accent);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: #fff;
+  font: 600 14px/20px var(--font-sans);
+  cursor: pointer;
+}
+.again:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+.addBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 12px;
+  text-align: center;
+  text-decoration: none;
   border: 0;
   border-radius: var(--r-pill);
   background: var(--c-accent);
@@ -290,62 +382,14 @@
 }
 
 /* Окно «Заменить» */
-.overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  display: flex;
-  padding: 16px;
-  background: rgba(24, 59, 52, 0.28);
-}
-.dialog {
-  width: 100%;
-  max-width: 1024px;
-  max-height: min(805px, 100%);
-  margin: auto;
-  padding: 28px;
-  overflow: auto;
-  border-radius: 28px;
-  background: var(--c-bg);
-  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
-}
-.dialogHead {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 16px;
-}
-.dialogHead :global(.eyebrow) {
-  color: var(--c-text-label);
-}
-.dialogTitle {
-  margin: 8px 0 0;
-  font-size: 30px;
-  line-height: 36px;
-  letter-spacing: 0;
-}
 .dialogText {
   margin: 8px 0 0;
   font: 400 14px/20px var(--font-sans);
   color: var(--c-text-muted);
 }
-.close {
-  flex: none;
-  width: 40px;
-  height: 40px;
-  border: 1px solid rgba(18, 61, 50, 0.19);
-  border-radius: 50%;
-  background: transparent;
-  color: var(--c-primary);
-  font: 400 20px/28px var(--font-sans);
-  cursor: pointer;
-}
-.close:hover {
-  background: var(--c-chip);
-}
 .alts {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
   margin-top: 24px;
 }
@@ -379,11 +423,14 @@
   color: var(--c-primary);
 }
 .altBody .price {
+  margin-top: auto;
+  padding-top: 12px;
   margin-bottom: 20px;
 }
 .choose {
-  height: 40px;
-  margin-top: auto;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 12px;
   border: 0;
   border-radius: var(--r-pill);
   background: var(--c-primary);
@@ -425,13 +472,6 @@
     gap: 10px;
     margin-top: 24px;
   }
-  .v,
-  .vOn {
-    width: 56px;
-  }
-  .variantsHint {
-    flex-basis: 100%;
-  }
   .layout {
     margin-top: 24px;
   }
@@ -451,14 +491,6 @@
   .replace {
     height: 38px;
     font-size: 13px;
-  }
-  .dialog {
-    padding: 20px;
-    border-radius: var(--r-lg);
-  }
-  .dialogTitle {
-    font-size: 24px;
-    line-height: 30px;
   }
   .alts {
     gap: 12px;

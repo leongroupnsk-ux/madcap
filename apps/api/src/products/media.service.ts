@@ -132,7 +132,8 @@ export class MediaService implements OnModuleInit {
       await this.pickMain(productId);
       return existing;
     }
-    const { data } = await fetchRemote(url, MAX_PHOTO_MB * 1048576, /^image\//);
+    // Многие серверы не знают расширения .heic и отдают такие фото как двоичный файл или без типа; что внутри, решит storePhoto
+    const { data } = await fetchRemote(url, MAX_PHOTO_MB * 1048576, /^(image\/.*|(application|binary)\/octet-stream|)$/);
     return this.addPhoto(productId, data, { url, index });
   }
 

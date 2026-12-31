@@ -52,7 +52,7 @@ describe('сбои внешних сервисов', () => {
 
   async function product(supplierId: string, title: string, price: number) {
     const brand = await prisma.brand.upsert({ where: { name: 'МедТекс' }, update: {}, create: { name: 'МедТекс', slug: 'medteks' } });
-    const cat = await prisma.category.findFirstOrThrow();
+    const cat = await prisma.category.findFirstOrThrow({ where: { slug: 'kostyumy' } });
     const color = await prisma.color.findFirstOrThrow();
     const p = await prisma.product.create({
       data: {
@@ -490,7 +490,8 @@ describe('сбои внешних сервисов', () => {
       const s = await shipmentOf(supB.supplierId);
       const { id: _id, ...copy } = s.items[0];
       const twin = await prisma.shipmentItem.create({ data: { ...copy, size: 'L' } });
-      const body = await form();
+      // Вещь названа явно: база не обещает порядка, и первой могла вернуться её двойник
+      const body = await form({ items: [{ itemId: s.items[0].id, qty: 1 }] });
       await manual(o.number, body).expect(200);
       expect((await manual(o.number, { ...body, items: [{ itemId: twin.id, qty: 1 }] })).status).toBe(409);
       await manual(o.number, body).expect(200);

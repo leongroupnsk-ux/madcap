@@ -1,9 +1,11 @@
 'use client';
 
 import { dateRu, formatRub, plural } from '@aesculap/shared/format';
-import { ONE_SIZE, fitsHeight, fitsSize } from '@aesculap/shared/sizes';
+import { ONE_SIZE, fitsSize, heightGap, isNearHeight } from '@aesculap/shared/sizes';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
+import { api, isApiError } from '@/lib/api';
+import { lastVariant, rememberVariant } from '@/lib/capsule';
 import { addToCart } from '@/lib/cart';
 import type { ProductDetails } from '@/lib/catalog';
 import { DeliveryEstimate } from './DeliveryEstimate';
@@ -16,13 +18,18 @@ import { SizeChart } from './SizeChart';
 import p from './product.module.css';
 
 /** Выбор цвета → размера → ростовки; недоступные сочетания неактивны (ТЗ §4.5). */
-export function ProductBuy({ product, viewer = null }: { product: ProductDetails; viewer?: { email: string } | null }) {
+export function ProductBuy({ product, viewer = null }: { product: ProductDetails; viewer?: { email: string; hasCapsule: boolean } | null }) {
   const vs = product.variants;
   const colors = useMemo(() => [...new Map(vs.map((v) => [v.color.id, v.color])).values()], [vs]);
   const rec = product.recommended;
   // Стартовый выбор — размер и ростовка из профиля, если они есть в наличии (ТЗ §4.5).
+  const cm = rec?.heightCm ?? null;
+  const exact = (h: string | null) => heightGap(h, cm) === 0;
+  const near = (h: string | null) => cm !== null && isNearHeight(heightGap(h, cm), cm);
+  const mySize = (v: (typeof vs)[number]) => v.stock > 0 && Boolean(rec?.size) && fitsSize(v.size, rec!.size);
   const firstInStock =
-    vs.find((v) => v.stock > 0 && rec?.size && fitsSize(v.size, rec.size) && fitsHeight(v.heightRange, rec.heightRange)) ??
+    vs.find((v) => mySize(v) && exact(v.heightRange)) ??
+    vs.find((v) => mySize(v) && near(v.heightRange)) ??
     vs.find((v) => v.stock > 0) ??
     vs[0];
   const [colorId, setColorId] = useState(firstInStock.color.id);
@@ -39,6 +46,7 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
   const variant = same.find((v) => v.stock > 0) ?? same[0];
   const [qty, setQty] = useState(1);
   const [added, setAdded] = useState(false);
+  const [capsuleNote, setCapsuleNote] = useState<string | null>(null);
   const [chart, setChart] = useState<'clothes' | 'shoes' | null>(null);
 
   const pickColor = (id: string) => {
@@ -136,6 +144,12 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
         </div>
       </div>
 
+      {isShoes && rec && !rec.size && (
+        <p className={p.shoeHint}>
+          Размеры российские. <Link href="/quiz/2">Укажите свой в анкете</Link> — отметим подходящий и подберём обувь в капсулу.
+        </p>
+      )}
+
       {heights.length > 0 && (
         <div className={p.group}>
           <div className={p.label}>
@@ -150,7 +164,8 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
                     setAdded(false);
                   }} aria-pressed={h === height}>
                   {h}
-                  {rec?.heightRange && fitsHeight(h, rec.heightRange) && <small className={p.rec}>Рекомендуем</small>}
+                  {cm !== null && exact(h) && <small className={p.rec}>Рекомендуем</small>}
+                  {cm !== null && !heights.some(exact) && near(h) && <small className={p.rec}>Ближайшая</small>}
                 </button>
               );
             })}
@@ -169,11 +184,7 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
 
       {variant && variant.stock === 0 ? (
         // Вместо «В корзину» — подписка на поступление выбранного варианта (цвет + размер + ростовка)
-        <RestockNotify key={variant.id} variantId={variant.id} productId={product.id} viewer={viewer} rowClass={p.buy} buttonClass={p.toCart}>
-          <Link href="/quiz/1" className={p.toCapsule}>
-            Добавить в капсулу
-          </Link>
-        </RestockNotify>
+        <RestockNotify key={variant.id} variantId={variant.id} productId={product.id} viewer={viewer} rowClass={p.buy} buttonClass={p.toCart} />
       ) : (
         <div className={p.buy}>
           <div className={p.qty}>
@@ -203,15 +214,54 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
               Добавить в корзину
             </button>
           )}
-          <Link href="/quiz/1" className={p.toCapsule}>
-            Добавить в капсулу
-          </Link>
+          {/* Кнопка есть, только когда она что-то сделает: у раздела есть место в капсуле, а капсула собрана */}
+          {product.category.slot &&
+            (viewer?.hasCapsule ? (
+              variant && variant.stock > 0 && <ToCapsule key={variant.id} variantId={variant.id} onSay={setCapsuleNote} />
+            ) : (
+              <Link href="/quiz/1" className={p.toCapsule}>
+                Подобрать капсулу
+              </Link>
+            ))}
         </div>
       )}
+
+      <p className={p.capsuleNote} role="status">
+        {capsuleNote}
+      </p>
 
       <DeliveryEstimate slug={product.slug} variantId={variant?.id ?? null} sellerCity={product.seller.city} />
 
       {chart && <SizeChart chart={product.sizeChart} initial={chart} onClose={() => setChart(null)} />}
     </div>
+  );
+}
+
+/** «Добавить в капсулу»: вещь встаёт на своё место вместо прежней и закрепляется (в том варианте, который смотрели последним) */
+function ToCapsule({ variantId, onSay }: { variantId: string; onSay: (text: string | null) => void }) {
+  const [state, setState] = useState<{ busy?: boolean; no?: number }>({});
+  // Выбрали другой размер или цвет — прежнее сообщение уже не про него
+  useEffect(() => () => onSay(null), [onSay]);
+  const add = async () => {
+    setState({ busy: true });
+    onSay(null);
+    try {
+      const cap = await api<{ variantNo: number; notice: string | null }>(`/me/capsule/${lastVariant()}/items`, { variantId });
+      rememberVariant(cap.variantNo);
+      setState({ no: cap.variantNo });
+      onSay(cap.notice);
+    } catch (e) {
+      setState({});
+      onSay(isApiError(e) ? e.message : 'Нет связи с сервером — попробуйте ещё раз');
+    }
+  };
+  return state.no ? (
+    <Link href={`/capsule?variant=${state.no}`} className={p.toCapsule}>
+      ✓ Открыть капсулу
+    </Link>
+  ) : (
+    <button type="button" className={p.toCapsule} onClick={add} disabled={state.busy}>
+      {state.busy ? 'Добавляем…' : 'Добавить в капсулу'}
+    </button>
   );
 }

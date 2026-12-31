@@ -180,7 +180,10 @@
   font: 600 14px var(--font-sans);
   cursor: pointer;
 }
-.addPhoto:hover {
+.addPhoto:disabled {
+  cursor: progress;
+}
+.addPhoto:hover:not(:disabled) {
   border-color: var(--c-primary);
   color: var(--c-primary);
 }

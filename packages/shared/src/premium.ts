@@ -1,7 +1,8 @@
 import { z } from './zod.js';
 import { addressSchema, recipientSchema } from './orders.js';
-import { SHOE_SIZES } from './profile.js';
-import { SIZES } from './sizes.js';
+import { isCapsuleSlot, type CapsuleSlotId } from './dictionaries.js';
+import { dressFields, dressStep } from './profile.js';
+import { SHOE_SIZES, SIZES } from './sizes.js';
 
 /** Бюджет премиум-капсулы (кадр .Premium-Quiz-5). Границы в рублях. */
 export const PREMIUM_BUDGETS = [
@@ -31,7 +32,8 @@ export const premiumAnswersSchema = z.object({
   skinTone: opt(z.enum(['warm', 'cold'])),
   hair: opt(z.enum(['light', 'dark'])),
   eyes: opt(z.enum(['light', 'dark'])),
-  specialtyGroupIds: z.array(z.string().uuid()).max(10).optional(),
+  specialtyGroupIds: z.array(z.string().uuid()).max(10, 'Отметьте не больше 10').optional(),
+  ...dressFields,
   budgetRange: opt(z.enum(PREMIUM_BUDGETS.map((b) => b.id) as [PremiumBudgetId, ...PremiumBudgetId[]])),
 });
 export type PremiumAnswers = z.infer<typeof premiumAnswersSchema>;
@@ -47,7 +49,7 @@ export const PREMIUM_QUIZ_STEPS = [
     heightCm: z.coerce.number({ error: 'Укажите рост' }).int().min(140, 'Рост от 140 см').max(210, 'Рост до 210 см'),
     sizeTop: z.enum(SIZES, { error: 'Выберите размер верха' }),
   }),
-  z.object({}),
+  dressStep,
   z.object({ specialtyGroupIds: z.array(z.string(), { error: 'Выберите, где вы работаете' }).min(1, 'Выберите, где вы работаете') }),
   z.object({ budgetRange: z.string({ error: 'Выберите бюджет' }).min(1, 'Выберите бюджет') }),
   z.object({}),
@@ -62,8 +64,14 @@ export const premiumCompleteSchema = z.object({
   budgetRange: z.string().min(1),
 });
 
-/** Замены вещей гостя: слот → выбранный вариант товара. Хранятся в браузере, сервер их проверяет. */
-const overridesSchema = z.partialRecord(z.enum(['top', 'pants', 'gown', 'shoes', 'accessory']), z.string().uuid()).default({});
+/**
+ * Замены вещей гостя: слот → выбранный вариант товара. Хранятся в браузере, сервер их проверяет. Незнакомый слот пропускаем:
+ * из-за старой записи в браузере капсула не открылась бы совсем.
+ */
+const overridesSchema = z.preprocess(
+  (v) => (v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => isCapsuleSlot(k))) : {}),
+  z.record(z.string(), z.string().uuid()),
+) as unknown as z.ZodType<Partial<Record<CapsuleSlotId, string>>>;
 
 export const premiumCapsuleRequestSchema = z.object({
   answers: premiumAnswersSchema,

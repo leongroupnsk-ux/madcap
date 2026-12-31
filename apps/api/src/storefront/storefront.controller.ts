@@ -36,7 +36,7 @@ export class StorefrontController {
     if (!s) return null;
     const ctx = await this.capsules.fitContext(s.user.id);
     if (!ctx) return null;
-    return { gender: ctx.profile.gender, heightRange: ctx.heightRange, specialtyIds: ctx.profile.specialties.map((x) => x.specialtyId), sizeFor: ctx.sizeFor };
+    return { gender: ctx.profile.gender, heightCm: ctx.heightCm, heightRange: ctx.heightRange, specialtyIds: ctx.profile.specialties.map((x) => x.specialtyId), sizeFor: ctx.sizeFor };
   }
 
   @Get('catalog/home')

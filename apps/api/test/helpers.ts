@@ -68,6 +68,8 @@ export async function resetDb(app: INestApplication) {
     await prisma.specialty.create({ data: { name: 'Хирург', slug: 'hirurg', groupId: g.id } });
     void kost;
   }
+  // Разделы, добавленные тестами, остаются в базе. Первым в справочнике всегда идут «Костюмы»: без этого порядок зависел бы от того, какой файл прошёл раньше
+  await prisma.category.updateMany({ where: { slug: { not: 'kostyumy' }, parentId: null, position: 0 }, data: { position: 10 } });
 }
 
 export const agent = (app: INestApplication) => request.agent(app.getHttpServer());

@@ -363,6 +363,25 @@
   background: var(--c-chip);
   color: var(--c-primary);
 }
+.toCapsule:disabled {
+  cursor: progress;
+}
+.capsuleNote {
+  margin: 8px 0 0;
+  font: 400 14px/20px var(--font-sans);
+  color: var(--c-primary);
+}
+.capsuleNote:empty {
+  display: none;
+}
+.shoeHint {
+  margin: 12px 0 0;
+  font: 400 14px/20px var(--font-sans);
+  color: var(--c-text-muted);
+}
+.shoeHint a {
+  color: var(--c-primary);
+}
 .toCapsule:hover {
   background: var(--c-chip-strong);
 }

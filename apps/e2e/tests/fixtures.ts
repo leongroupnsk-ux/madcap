@@ -77,3 +77,31 @@ export async function audit(page: Page) {
     .join('\n');
   expect(bad.length, `нарушения доступности:\n${report}`).toBe(0);
 }
+
+type Quiz = Record<string, unknown>;
+const post = (page: Page, url: string, data: object) => page.request.post(url, { data, headers: { Origin: new URL(page.url()).origin } });
+
+/** Новый покупатель: регистрация через API, вход остаётся в браузере */
+export async function signIn(page: Page) {
+  await page.goto('/');
+  const password = newPassword();
+  const reg = await post(page, '/api/auth/register', { email: uniqueEmail(), password, passwordRepeat: password, acceptTerms: true });
+  expect(reg.ok(), await reg.text()).toBe(true);
+}
+
+/** Покупатель с пройденной анкетой: вход и ответы — через API, экран анкеты проверяют quiz.spec и quiz-draft.spec */
+export async function buyer(page: Page, quiz: Quiz = {}) {
+  await signIn(page);
+  const dict = (await (await page.request.get('/api/dictionaries')).json()) as { colors: { id: string; name: string }[]; specialtyGroups: { specialties: { id: string; name: string }[] }[] };
+  const specialty = dict.specialtyGroups.flatMap((g) => g.specialties).find((s) => s.name === 'Терапевт')!;
+  const { dressColor, ...rest } = quiz as { dressColor?: string };
+  const res = await page.request.put('/api/me/profile', {
+    headers: { Origin: new URL(page.url()).origin },
+    data: {
+      gender: 'female', name: 'Анна', age: 30, heightCm: 172, weightKg: 60, sizeTop: 'M', sizeBottom: 'M', sizeShoes: '38', budgetRange: 'gt25', specialtyIds: [specialty.id], complete: true,
+      ...(dressColor ? { dressCode: 'clinic', dressColorIds: [dict.colors.find((c) => c.name === dressColor)!.id] } : { dressCode: 'free' }),
+      ...rest,
+    },
+  });
+  expect(res.ok(), await res.text()).toBe(true);
+}

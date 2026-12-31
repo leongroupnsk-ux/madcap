@@ -9,6 +9,7 @@ import { ProductPromotions } from './ProductPromotions';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert, Button, Drawer, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
+import { PHOTO_ACCEPT, isHeic, preparePhoto } from '@/lib/photo';
 import type { Dictionaries, Media, Product, Variant } from '@/lib/types';
 import f from './form.module.css';
 
@@ -201,9 +202,10 @@ export function ProductForm({ dict, initial }: Props) {
     run('upload', async () => {
       let list = media;
       let main = mainId;
-      for (const [n, file] of picked.entries()) {
-        const isVideo = file.type === 'video/mp4';
+      for (const [n, original] of picked.entries()) {
+        const isVideo = original.type === 'video/mp4';
         if (product && picked.length > 1) setProgress(`Загружаем ${isVideo ? 'видео' : 'фото'}: ${n + 1} из ${picked.length}`);
+        const file = isVideo ? original : await preparePhoto(original, 3000);
         const max = isVideo ? MAX_VIDEO_MB : MAX_PHOTO_MB;
         if (file.size > max * 1048576) throw { status: 400, message: `«${file.name}» больше ${max} МБ` };
         if (list.filter((m) => m.type === (isVideo ? 'video' : 'photo')).length >= (isVideo ? MAX_VIDEOS : MAX_PHOTOS)) throw { status: 400, message: isVideo ? `Не больше ${MAX_VIDEOS} видео` : `Не больше ${MAX_PHOTOS} фото` };
@@ -216,8 +218,8 @@ export function ProductForm({ dict, initial }: Props) {
         } else {
           const url = URL.createObjectURL(file);
           files.current.set(`local-${url}`, file);
-          // HEIC браузер не покажет, видео — без постера: вместо картинки имя файла
-          const shown = !isVideo && file.type !== 'image/heic' && file.type !== '';
+          // HEIC, который браузер не смог преобразовать, он и не покажет, видео — без постера: вместо картинки имя файла
+          const shown = !isVideo && !isHeic(file) && file.type !== '';
           added = [{ id: `local-${url}`, type: isVideo ? 'video' : 'photo', url, thumbUrl: shown ? url : null, posterUrl: null, isMain: false, approved: false, durationS: null, name: file.name }];
         }
         list = [...list, ...added];
@@ -420,7 +422,7 @@ export function ProductForm({ dict, initial }: Props) {
                 onDragStart={(id) => (dragId.current = id)}
                 onDrop={move}
                 addLabel="+ Фото"
-                accept="image/jpeg,image/png,image/webp,image/heic"
+                accept={PHOTO_ACCEPT}
                 canAdd={photos.length < MAX_PHOTOS}
                 onFiles={upload}
                 busy={busy === 'upload'}

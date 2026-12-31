@@ -7,7 +7,7 @@ import { Alert, Button, Field } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 
 type DraftItem = {
-  slotLabel: string; variantId: string; title: string; brand: string; color: string; size: string;
+  slotLabel: string; variantId: string; title: string; brand: string; color: string; size: string; heightRange?: string | null; notes?: string[];
   snapshotPrice: number; price: number | null; available: boolean; stock: number; supplier: { id: string; name: string; city: string | null } | null;
 };
 type Draft = { recipient: { name: string; phone: string; email: string }; account: { email: string } | null; items: DraftItem[]; payHours: number };
@@ -129,9 +129,14 @@ export function CreateOrder({ leadId, onCreated }: { leadId: string; onCreated: 
                 onChange={(e) => setPicked((p) => (e.target.checked ? [...p, i.variantId] : p.filter((x) => x !== i.variantId)))}
               />
               <span>
-                {i.title}, {i.color}, {i.size} — {i.price != null ? formatRub(i.price) : '—'}
+                {[i.title, i.color, i.size, i.heightRange].filter(Boolean).join(', ')} — {i.price != null ? formatRub(i.price) : '—'}
                 {i.price != null && i.price !== i.snapshotPrice && <span className={s.muted}> (в заявке {formatRub(i.snapshotPrice)})</span>}
                 <span className={s.muted}> · {i.available ? `${i.supplier?.name}, остаток ${i.stock}` : 'нет в наличии'}</span>
+                {i.notes?.map((n) => (
+                  <span key={n} className={s.muted} style={{ display: 'block' }}>
+                    {n}
+                  </span>
+                ))}
               </span>
             </label>
           ))}

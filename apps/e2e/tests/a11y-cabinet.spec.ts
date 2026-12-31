@@ -363,6 +363,26 @@ test.describe('админка', () => {
     await expect(page.getByRole('table', { name: 'GMV, комиссия и число заказов по дням' }).getByRole('row')).toHaveCount(31);
   });
 
+  test('подбор: пробный прогон с цветом клиники и таблица «чего не хватает каталогу»', async ({ page }) => {
+    await open(page, '/admin/capsule');
+    await page.getByLabel('Терапевт', { exact: true }).check();
+    await page.getByLabel('Белый', { exact: true }).check();
+    await page.getByLabel('Обувь (российский)').selectOption('');
+    await page.getByRole('button', { name: 'Собрать капсулу' }).click();
+    const first = page.locator('section').filter({ has: page.getByRole('heading', { name: /^Вариант 1/ }) });
+    await expect(first.getByText('пусто: не указан размер обуви')).toBeVisible();
+    for (const row of await first.getByRole('row').filter({ has: page.getByRole('cell', { name: /^(Топ|Брюки|Костюм|Платье)$/ }) }).all()) {
+      await expect(row).toContainText(/Белый|пусто/);
+    }
+
+    const coverage = page.getByRole('region', { name: 'Чего не хватает каталогу' });
+    await coverage.getByRole('button', { name: 'Показать' }).click();
+    await expect(coverage.getByText(/^Анкет: \d+/)).toBeVisible();
+    await coverage.getByRole('combobox', { name: 'Таблица' }).selectOption({ label: 'Костюм, женский' });
+    await expect(coverage.getByRole('table').last().getByRole('row')).toHaveCount(8);
+    await audit(page);
+  });
+
   test('axe: шаблон письма — предпросмотр и ошибка проверки', async ({ page }) => {
     await open(page, '/admin/system/mail-templates/review.invite');
     await page.getByRole('button', { name: 'Предпросмотр' }).click();

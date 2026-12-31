@@ -4,7 +4,7 @@ import { formatRub, plural } from '@aesculap/shared/format';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '@/lib/api';
-import { onCartChange, readCart, rememberPrices, setQty, writeCart, type CartLine } from '@/lib/cart';
+import { MAX_LINE_QTY, onCartChange, readCart, rememberPrices, setQty, writeCart, type CartLine } from '@/lib/cart';
 import c from '@/components/shop/checkout.module.css';
 import { imgSet, type ImageSet } from '@/lib/image';
 
@@ -39,12 +39,14 @@ export function CartView({ signedIn }: { signedIn: boolean }) {
   useEffect(() => {
     const current = readCart();
     if (!current.length) return;
-    api<{ items: CheckedItem[] }>('/cart/check', { lines: current.map(({ variantId, qty, fromCapsule }) => ({ variantId, qty: Math.min(qty, 99), fromCapsule })) })
+    api<{ items: CheckedItem[] }>('/cart/check', { lines: current.map(({ variantId, qty, fromCapsule }) => ({ variantId, qty, fromCapsule })) })
       .then((r) => {
         const map = new Map(r.items.map((i) => [i.variantId, i]));
         setItems(map);
         // Варианты, которых больше нет в каталоге, убираем из корзины совсем.
-        if (current.some((l) => !map.has(l.variantId))) writeCart(readCart().filter((l) => map.has(l.variantId)));
+        // Это не правка покупателя, а ответ относится к прежнему составу: добавленное тем временем не трогаем
+        const gone = new Set(current.map((l) => l.variantId).filter((id) => !map.has(id)));
+        if (gone.size) writeCart(readCart().filter((l) => !gone.has(l.variantId)), { quiet: true });
         // Цена изменилась с момента добавления — показываем прежнюю, затем запоминаем новую.
         const diff = new Map<string, number>();
         for (const l of current) {
@@ -99,7 +101,7 @@ export function CartView({ signedIn }: { signedIn: boolean }) {
                   −
                 </button>
                 <span aria-label="Количество">{line.qty}</span>
-                <button type="button" aria-label="Больше" onClick={() => setQty(line.variantId, line.qty + 1)} disabled={!it.available || line.qty >= it.stock}>
+                <button type="button" aria-label="Больше" onClick={() => setQty(line.variantId, line.qty + 1)} disabled={!it.available || line.qty >= Math.min(it.stock, MAX_LINE_QTY)}>
                   +
                 </button>
               </div>

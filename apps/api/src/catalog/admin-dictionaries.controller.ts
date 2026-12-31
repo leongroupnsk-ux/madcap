@@ -81,7 +81,10 @@ export class AdminDictionariesController {
   async updateCategory(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(categorySchema)) b: CategoryInput, @CurrentUser() admin: User) {
     await this.checkParent(id, b.parentId);
     if (b.parentId && (await this.prisma.category.count({ where: { parentId: id } }))) throw new BadRequestException({ message: 'У раздела есть подкатегории — его нельзя вложить', errors: { parentId: 'Есть подкатегории' } });
+    const was = await this.prisma.category.findUnique({ where: { id }, select: { slot: true } });
     await unique(this.prisma.category.update({ where: { id }, data: { name: b.name, ...(b.slug ? { slug: b.slug } : {}), parentId: b.parentId, slot: b.slot, position: b.position, ...packOf(b) } }), 'slug');
+    // Вещи раздела встали на другое место: собранные капсулы пересоберутся при открытии, закреплённое в них останется
+    if (was && was.slot !== b.slot) await this.prisma.capsule.updateMany({ data: { engine: 0 } });
     await this.log(admin, 'category.update', 'category', id, b);
     return this.all();
   }
@@ -172,6 +175,13 @@ export class AdminDictionariesController {
   async deleteColor(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() admin: User) {
     const n = await this.prisma.productVariant.count({ where: { colorId: id } });
     if (n) throw inUse(`цвет у ${n} вариантов товаров`);
+    // У цветов дресс-кода нет внешнего ключа: без проверки верх и низ в капсуле покупателя остались бы пустыми навсегда
+    const [profiles, premium] = await Promise.all([
+      this.prisma.buyerProfile.count({ where: { dressColorIds: { has: id } } }),
+      this.prisma.premiumAnswers.count({ where: { answers: { path: ['dressColorIds'], array_contains: [id] } } }),
+    ]);
+    const asked = profiles + premium;
+    if (asked) throw inUse(`цвет указан как дресс-код клиники в ${asked} анкетах`);
     await unique(this.prisma.color.delete({ where: { id } }), 'name');
     await this.log(admin, 'color.delete', 'color', id);
     return this.all();

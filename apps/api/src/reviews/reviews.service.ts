@@ -66,9 +66,8 @@ export class ReviewsService {
   // ─── фото ────────────────────────────────────────────────────────────
 
   /** Фото к отзыву — как обложки контента (common/images.ts) */
-  async uploadPhoto(user: User, file: { buffer: Buffer; mimetype: string }) {
-    if (!/^image\/(jpeg|png|webp|heic|heif|avif)$/.test(file.mimetype)) throw new BadRequestException({ message: 'Нужно изображение JPG, PNG или WebP' });
-    const data = await photoToWebp(file.buffer, 'Файл не похож на изображение');
+  async uploadPhoto(user: User, file: { buffer: Buffer }) {
+    const data = await photoToWebp(file.buffer, 'Нужно изображение JPG, PNG, WebP или HEIC');
     const key = `public/reviews/${randomUUID()}.webp`;
     await this.storage.put(key, data);
     await this.thumbs.ensureCover(key, data);

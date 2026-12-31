@@ -9,7 +9,7 @@ import { excelCsv, oneCFeed, shopFeed, win1251 } from './feeds';
 const none = { weightG: null, lengthMm: null, widthMm: null, heightMm: null };
 const categories: Category[] = CATEGORIES.flatMap((c) => [
   { id: c.name, name: c.name, slug: slugify(c.name), parentId: null, slot: c.slot, ...none },
-  ...(c.children ?? []).map((n) => ({ id: n, name: n, slug: slugify(n), parentId: c.name, slot: c.slot, ...none })),
+  ...(c.children ?? []).map((n) => ({ id: n.name, name: n.name, slug: slugify(n.name), parentId: c.name, slot: n.slot, ...none })),
 ]);
 const colors = COLORS.map(([name]) => ({ id: name, name }));
 const dict = (extra: Partial<Dictionaries> = {}): Dictionaries => ({

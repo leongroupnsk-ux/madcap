@@ -1,3 +1,4 @@
+import { dressFields } from './profile.js';
 import { z } from './zod.js';
 
 const text = (max: number) => z.string().trim().max(max);
@@ -33,7 +34,7 @@ export const DEFAULT_STOREFRONT: StorefrontSettings = {
     eyebrow: 'Персональный подбор',
     title: 'Рабочая капсула под Вашу специальность',
     accent: 'Вашу',
-    text: 'Анкета за 5 минут: специальность, размеры и рост, дресс-код клиники и бюджет. Соберём комплект формы из 5 вещей.',
+    text: 'Анкета за 5 минут: специальность, размеры и рост, дресс-код клиники и бюджет. Соберём комплект: верх, низ, халат и обувь.',
     cta: 'Подобрать капсулу',
   },
   premium: { title: 'Больше, чем униформа', text: 'Продуманный дизайн, исключительный комфорт. Создано для тех, кто меняет мир к лучшему.', cta: 'Премиум коллекция' },
@@ -63,7 +64,9 @@ export const CAPSULE_WEIGHTS = {
   palette: { label: 'Цвет из палитры цветотипа', def: 2 },
   gownLight: { label: 'Светлый халат', def: 1.5 },
   sameColorTopPants: { label: 'Топ и брюки в основном цвете', def: 3 },
-  sameColorAccessory: { label: 'Аксессуар в основном цвете', def: 2 },
+  sameColorAccessory: { label: 'Аксессуар и головной убор в основном цвете', def: 2 },
+  suit: { label: 'Костюм вместо топа и брюк', def: 0 },
+  dress: { label: 'Платье вместо топа и брюк', def: -1 },
 } as const;
 export type CapsuleWeightKey = keyof typeof CAPSULE_WEIGHTS;
 export type CapsuleWeights = Record<CapsuleWeightKey, number>;
@@ -82,6 +85,7 @@ export const capsuleTrySchema = z.object({
   colorType: z.enum(['spring', 'summer', 'autumn', 'winter']).nullable().optional(),
   budgetRange: z.string().nullable().optional(),
   specialtyIds: z.array(z.string().uuid()).min(1, 'Выберите специальность').max(10),
+  ...dressFields,
   /** Веса для прогона; без них — сохранённые */
   weights: capsuleWeightsSchema.optional(),
 });

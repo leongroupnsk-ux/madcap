@@ -193,10 +193,10 @@ export function validateRows(rows: RawRow[], d: Dictionaries) {
       }
     }
     // У шапочки или бейджа размера может и не быть
-    if (!rawSize && cat?.slot === 'accessory') rawSize = ONE_SIZE;
+    if (!rawSize && opts.accessory) rawSize = ONE_SIZE;
     let size = m.size(rawSize, rawHeight, opts);
     // Размеры аксессуаров — обхват головы, длина: в справочник одежды они не входят и подбору не нужны
-    if ('error' in size && size.error === 'size' && cat?.slot === 'accessory') size = { size: rawSize.slice(0, 16), heightRange: null, supplierSize: null };
+    if ('error' in size && size.error === 'size' && opts.accessory) size = { size: rawSize.slice(0, 16), heightRange: null, supplierSize: null };
     if ('error' in size) {
       if (size.error === 'size') {
         err('size', !rawSize ? 'размер не указан' : isSizeList(rawSize) ? `в строке сразу несколько размеров («${rawSize}»): нужна своя строка на каждый` : `размера «${rawSize}» нет в справочнике`);

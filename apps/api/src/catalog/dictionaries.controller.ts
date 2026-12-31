@@ -21,7 +21,7 @@ export class DictionariesController {
   @Get('dictionaries')
   async all() {
     const [categories, colors, groups, brands] = await Promise.all([
-      this.prisma.category.findMany({ orderBy: [{ parentId: { sort: 'asc', nulls: 'first' } }, { position: 'asc' }] }),
+      this.prisma.category.findMany({ orderBy: [{ parentId: { sort: 'asc', nulls: 'first' } }, { position: 'asc' }, { name: 'asc' }] }),
       this.prisma.color.findMany({ orderBy: { name: 'asc' } }),
       this.prisma.specialtyGroup.findMany({ orderBy: { position: 'asc' }, include: { specialties: { orderBy: { position: 'asc' } } } }),
       this.prisma.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, slug: true, sizeChart: true } }),

@@ -7,7 +7,9 @@ import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
 import { SettingsService } from '../common/settings.service';
 import { ZodPipe } from '../common/zod.pipe';
+import { CapsuleCoverageService } from './capsule-coverage.service';
 import { CapsuleService, type Profile } from './capsule.service';
+import { dressAnswer } from './profile.service';
 
 /** Подбор (ТЗ §8): веса скоринга и пробный прогон анкеты без сохранения. */
 @Controller('admin/capsule')
@@ -16,6 +18,7 @@ import { CapsuleService, type Profile } from './capsule.service';
 export class AdminCapsuleController {
   constructor(
     private readonly capsule: CapsuleService,
+    private readonly coverage: CapsuleCoverageService,
     private readonly settings: SettingsService,
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
@@ -33,30 +36,32 @@ export class AdminCapsuleController {
     return r;
   }
 
+  /** Каких вещей не хватает каталогу и скольким покупателям */
+  @Get('coverage')
+  gaps() {
+    return this.coverage.report();
+  }
+
   @Post('try')
   @HttpCode(200)
   async try(@Body(new ZodPipe(capsuleTrySchema)) body: CapsuleTry) {
     const started = Date.now();
-    const { specialtyIds, weights, ...rest } = body;
+    const { specialtyIds, weights, dressCode, dressColorIds, ...rest } = body;
     const p = {
-      userId: '', name: null, age: null, weightKg: null, bodyType: null, skinTone: null, hair: null, eyes: null, dressCode: null,
+      userId: '', name: null, age: null, weightKg: null, bodyType: null, skinTone: null, hair: null, eyes: null,
       completenessPct: 100, quizCompletedAt: new Date(), updatedAt: new Date(),
       sizeBottom: null, sizeShoes: null, colorType: null, budgetRange: null,
       ...rest,
+      ...(await dressAnswer(this.prisma, { dressCode, dressColorIds })),
       specialties: specialtyIds.map((specialtyId) => ({ specialtyId })),
     } as Profile;
-    const variants = await this.capsule.compute(p, null, weights ?? (await this.settings.capsuleWeights()));
-    const ids = [...new Set(variants.flatMap((v) => v.items.map((i) => i.variantId).filter((x): x is string => !!x)))];
-    const rows = await this.prisma.productVariant.findMany({ where: { id: { in: ids } }, include: { color: true, product: { include: { brand: true } } } });
-    const byId = new Map(rows.map((r) => [r.id, r]));
+    const variants = await this.capsule.compute(p, weights ?? (await this.settings.capsuleWeights()));
+    const brands = new Map((await this.prisma.product.findMany({ where: { id: { in: variants.flatMap((v) => v.items.map((i) => i.productId)) } }, select: { id: true, brand: { select: { name: true } } } })).map((x) => [x.id, x.brand.name]));
     return {
       ms: Date.now() - started,
-      variants: variants.map((v) => ({
-        ...v,
-        items: v.items.map((i) => {
-          const r = i.variantId ? byId.get(i.variantId) : undefined;
-          return { ...i, title: r?.product.title ?? null, brand: r?.product.brand.name ?? null, color: r?.color.name ?? null, size: r?.size ?? null };
-        }),
+      variants: variants.map((v, i) => ({
+        variantNo: i + 1, total: v.total, overBudget: v.overBudget, explanations: v.explanations, gaps: v.gaps,
+        items: v.items.map((c) => ({ slot: c.slot, title: c.title, brand: brands.get(c.productId) ?? null, color: c.colorName, size: c.size, heightRange: c.heightRange, near: c.gap !== 0, price: c.price, score: Math.round(c.score * 10) / 10 })),
       })),
     };
   }

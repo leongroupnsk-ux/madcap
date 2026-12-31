@@ -1,6 +1,6 @@
 'use client';
 
-import { PHOTO_ANGLES, dateTimeRu } from '@aesculap/shared';
+import { CAPSULE_SLOTS, PHOTO_ANGLES, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -17,7 +17,7 @@ type View = {
   capsule: { slot: string; title: string | null; slug: string | null; color: string | null; size: string | null }[];
   photos: { id: string; angle: string | null; url: string }[];
 };
-const SLOT: Record<string, string> = { top: 'Топ', pants: 'Брюки', gown: 'Халат', shoes: 'Обувь', accessory: 'Аксессуар' };
+const SLOT: Record<string, string> = CAPSULE_SLOTS;
 const STATUS = { open: 'Ждёт ответа', answered: 'Отвечен', cancelled: 'Отменён покупателем' } as const;
 const v = (x: string | number | null | undefined, unit = '') => (x == null || x === '' ? '—' : `${x}${unit}`);
 

@@ -4,10 +4,13 @@ import { dateRu, formatRub, mskParts, plural } from '@aesculap/shared/format';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
+import { dressText } from '@/components/quiz/labels';
 import { Alert, Button, Field, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
-import { writeCart } from '@/lib/cart';
+import { resetCart } from '@/lib/cart';
 import { clearFavorites } from '@/lib/favorites';
+import { PHOTO_ACCEPT, PHOTO_MAX_MB, PHOTO_TOO_BIG, preparePhoto } from '@/lib/photo';
+import { clearQuizStorage } from '@/lib/useAnswers';
 import { MyReviews } from './MyReviews';
 import { orderLabel } from './orders/[number]/OrderView';
 import p from './profile.module.css';
@@ -17,7 +20,7 @@ import { Stylist } from './Stylist';
 export type ProfileData = {
   gender: string | null; name: string | null; age: number | null; heightCm: number | null; weightKg: number | null;
   sizeTop: string | null; sizeBottom: string | null; sizeShoes: string | null; hair: string | null; skinTone: string | null;
-  colorTypeLabel: string | null; bodyType: string | null; specialtyIds: string[]; budgetLabel: string | null;
+  dressCode: string | null; dressColors: { id: string; name: string; hex: string }[]; colorTypeLabel: string | null; bodyType: string | null; specialtyIds: string[]; budgetLabel: string | null;
   completenessPct: number; quizCompleted: boolean; photos: { id: string; url: string }[];
 };
 
@@ -44,6 +47,7 @@ export function Profile(props: { email: string; emailVerified: boolean; welcome:
   const [profile, setProfile] = useState(props.profile);
   const [consents, setConsents] = useState(props.consents);
   const [error, setError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
   const [resent, setResent] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [password, setPassword] = useState('');
@@ -96,6 +100,10 @@ export function Profile(props: { email: string; emailVerified: boolean; welcome:
               <div>
                 <dt>Тип фигуры</dt>
                 <dd>{pr.bodyType ?? '—'}</dd>
+              </div>
+              <div>
+                <dt>Цвет формы</dt>
+                <dd>{dressText(pr.dressCode, pr.dressColors.map((c) => c.name)) ?? 'Не указан'}</dd>
               </div>
               <div>
                 <dt>Цвет волос · тон кожи · цветотип</dt>
@@ -162,26 +170,32 @@ export function Profile(props: { email: string; emailVerified: boolean; welcome:
                     </div>
                   ))}
                   {pr.photos.length < 4 && (
-                    <button className={p.addPhoto} onClick={() => input.current?.click()}>
-                      + Фото
+                    <button className={p.addPhoto} disabled={uploading} onClick={() => input.current?.click()}>
+                      {uploading ? 'Загружаем…' : '+ Фото'}
                     </button>
                   )}
                 </div>
                 <input
                   ref={input}
                   type="file"
-                  accept="image/jpeg,image/png,image/heic,image/webp"
+                  accept={PHOTO_ACCEPT}
                   hidden
                   onChange={async (e) => {
-                    const file = e.target.files?.[0];
+                    const original = e.target.files?.[0];
                     e.target.value = '';
-                    if (!file) return;
-                    const form = new FormData();
-                    form.append('file', file);
+                    if (!original) return;
+                    setUploading(true);
+                    setError(null);
                     try {
+                      const file = await preparePhoto(original);
+                      if (file.size > PHOTO_MAX_MB * 1048576) return setError(PHOTO_TOO_BIG);
+                      const form = new FormData();
+                      form.append('file', file);
                       setProfile(await api<ProfileData>('/me/photos', form));
                     } catch (err) {
                       setError(isApiError(err) ? err.message : 'Не удалось загрузить фото');
+                    } finally {
+                      setUploading(false);
                     }
                   }}
                 />
@@ -238,9 +252,9 @@ export function Profile(props: { email: string; emailVerified: boolean; welcome:
                 className={p.textBtnPrimary}
                 onClick={async () => {
                   await api('/auth/logout', {});
-                  writeCart([]);
+                  resetCart({ leave: true });
                   clearFavorites();
-                  localStorage.removeItem('cart-owner');
+                  clearQuizStorage();
                   router.replace('/');
                   router.refresh();
                 }}
@@ -309,10 +323,9 @@ export function Profile(props: { email: string; emailVerified: boolean; welcome:
                 setDeleteError(null);
                 try {
                   await api('/me/delete', { password });
-                  writeCart([]);
+                  resetCart({ leave: true });
                   clearFavorites();
-                  localStorage.removeItem('cart-owner');
-                  localStorage.removeItem('quiz-draft-v1');
+                  clearQuizStorage();
                   router.replace('/');
                   router.refresh();
                 } catch (e) {

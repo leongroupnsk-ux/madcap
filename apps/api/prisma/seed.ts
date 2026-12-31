@@ -1,9 +1,11 @@
 /**
  * Справочники из прототипа Figma. Идемпотентно: повторный запуск обновляет, а не дублирует.
- * Списки подспециальностей — стартовые, правятся в админке (E1-10).
+ * Списки подспециальностей — стартовые, правятся в админке (E1-10). Место раздела и состав капсулы пишем только новым
+ * записям: их владелец настраивает сам, и повторный запуск не должен возвращать всё назад.
  */
 import { PrismaClient } from '@prisma/client';
-import { CATEGORIES, COLORS, SPECIALTIES } from './dictionaries';
+import { CAPSULE_PLACES } from '@aesculap/shared';
+import { CATEGORIES, COLORS, SPECIALTIES, WITH_HEADWEAR } from './dictionaries';
 
 const prisma = new PrismaClient();
 
@@ -20,15 +22,15 @@ async function main() {
   for (const c of CATEGORIES) {
     const parent = await prisma.category.upsert({
       where: { slug: slug(c.name) },
-      update: { name: c.name, slot: c.slot, position: pos },
+      update: { name: c.name, position: pos },
       create: { name: c.name, slug: slug(c.name), slot: c.slot, position: pos },
     });
     pos += 1;
     for (const [i, child] of (c.children ?? []).entries()) {
       await prisma.category.upsert({
-        where: { slug: slug(child) },
-        update: { name: child, parentId: parent.id, slot: c.slot, position: i },
-        create: { name: child, slug: slug(child), parentId: parent.id, slot: c.slot, position: i },
+        where: { slug: slug(child.name) },
+        update: { name: child.name, parentId: parent.id, position: i },
+        create: { name: child.name, slug: slug(child.name), parentId: parent.id, slot: child.slot, position: i },
       });
     }
   }
@@ -49,7 +51,7 @@ async function main() {
       await prisma.specialty.upsert({
         where: { slug: slug(name) },
         update: { name, groupId: group.id, position: i },
-        create: { name, slug: slug(name), groupId: group.id, position: i },
+        create: { name, slug: slug(name), groupId: group.id, position: i, ...(WITH_HEADWEAR.includes(name) ? { rules: { slots: [...CAPSULE_PLACES] } } : {}) },
       });
     }
   }

@@ -457,7 +457,7 @@ describe('устойчивость: провайдеры, очередь, Redis,
 
     it('сервер с фото споткнулся: задача повторяется, в отчёт попадает только последняя неудача', async () => {
       const brand = await prisma.brand.create({ data: { name: 'МедТекс', slug: 'medteks' } });
-      const cat = await prisma.category.findFirstOrThrow();
+      const cat = await prisma.category.findFirstOrThrow({ where: { slug: 'kostyumy' } });
       const product = await prisma.product.create({ data: { supplierId, brandId: brand.id, categoryId: cat.id, title: 'Халат', slug: `h-${randomUUID()}`, gender: 'unisex' } });
       const job = await prisma.importJob.create({ data: { supplierId, source: 'file', status: 'applied', fileName: 'x.xlsx' } });
       const imports = app.get(ImportService) as unknown as { fetchPhoto(d: object, last: boolean): Promise<void> };

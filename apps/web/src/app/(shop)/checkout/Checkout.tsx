@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
-import { readCart, writeCart, type CartLine } from '@/lib/cart';
+import { onCartChange, readCart, resetCart, type CartLine } from '@/lib/cart';
 import c from '@/components/shop/checkout.module.css';
 import { imgSet } from '@/lib/image';
 import type { CheckedItem } from '../cart/CartView';
@@ -19,6 +19,7 @@ const typeName = (t: 'pvz' | 'courier') => (t === 'pvz' ? 'Пункт выдач
 /** «со склада в Москве» — для подписи отправления */
 const inCity = (city: string) => (city === 'Москва' ? 'Москве' : city);
 const DEFAULT_CITY = 44; // Москва — для предварительной цены, пока адрес не выбран
+const NOT_LOADED = 'Не удалось загрузить корзину. Обновите страницу.';
 
 /**
  * Оформление (ТЗ §6.2) — кадры .Order-step-1 и .Order-step-2.
@@ -46,13 +47,43 @@ export function Checkout({
   const [busy, setBusy] = useState(false);
   const [step, setStep] = useState<1 | 2>(1);
 
+  // Корзина могла измениться уже при открытом оформлении: пришла с сервера, её заказали с телефона или поправили в другой вкладке
+  const paying = useRef(false);
+  const onPayment = useRef(false);
+  onPayment.current = step === 2;
+  const recheck = useRef<() => void>(undefined);
   useEffect(() => {
-    const current = readCart();
-    setLines(current);
-    if (!current.length) return setItems([]);
-    api<{ items: CheckedItem[] }>('/cart/check', { lines: current.map(({ variantId, qty, fromCapsule }) => ({ variantId, qty, fromCapsule })) })
-      .then((r) => setItems(r.items))
-      .catch(() => setMessage('Не удалось загрузить корзину. Обновите страницу.'));
+    let shown: string | null = null;
+    const update = () => {
+      const current = readCart();
+      const print = current.map((l) => `${l.variantId}:${l.qty}`).sort().join();
+      if (paying.current || print === shown) return;
+      shown = print;
+      // Тарифы и сумма посчитаны для прежней корзины: платить по ним нельзя
+      if (onPayment.current) {
+        setStep(1);
+        setMessage('Корзина изменилась — проверьте состав заказа и доставку.');
+      }
+      pending.current.clear();
+      setQuotes({});
+      setLines(current);
+      if (!current.length) return setItems([]);
+      api<{ items: CheckedItem[] }>('/cart/check', { lines: current.map(({ variantId, qty, fromCapsule }) => ({ variantId, qty, fromCapsule })) })
+        .then((r) => {
+          if (shown !== print) return;
+          setItems(r.items);
+          setMessage((m) => (m === NOT_LOADED ? null : m));
+        })
+        .catch(() => {
+          if (shown !== print) return;
+          // Прежний список показал бы не то, что попадёт в заказ
+          setItems(null);
+          setMessage(NOT_LOADED);
+        });
+    };
+    recheck.current = update;
+    update();
+    return onCartChange(update);
   }, []);
 
   const groups = useMemo<Group[]>(() => {
@@ -81,7 +112,7 @@ export function Checkout({
           .then((r) => Object.fromEntries(r.map((x) => [x.supplierId, x.options])))
           .catch(() => ({}));
         pending.current.set(city, p);
-        void p.then((res) => setQuotes((q) => ({ ...q, [city]: res })));
+        void p.then((res) => pending.current.get(city) === p && setQuotes((q) => ({ ...q, [city]: res })));
       }
       return p;
     },
@@ -132,6 +163,7 @@ export function Checkout({
     if (!r.success) return setStep(1);
     setMessage(null);
     setBusy(true);
+    paying.current = true;
     try {
       const res = await api<{ number: string; confirmationUrl: string | null }>('/orders', {
         lines: lines!.map(({ variantId, qty, fromCapsule }) => ({ variantId, qty, fromCapsule })),
@@ -139,12 +171,14 @@ export function Checkout({
         delivery: Object.fromEntries(groups.map((g) => [g.supplierId, delivery[g.supplierId]])),
         saveAddresses: true,
       });
-      writeCart([]);
+      // Серверную корзину заказ уже опустошил: правка «пусто», оставшись неотправленной, стёрла бы корзину, собранную потом на телефоне
+      resetCart();
       // Цель «заказ оформлен» — до перехода на оплату (ждём отправку не дольше 400 мс)
       await reachGoal(GOALS.orderPlaced);
       window.location.href = res.confirmationUrl ?? `/orders/${res.number}/result`;
     } catch (e) {
       setBusy(false);
+      paying.current = false;
       if (isApiError(e)) {
         if (e.errors) {
           const errs = Object.fromEntries(Object.entries(e.errors).map(([k, v]) => [k.replace(/^recipient\./, ''), v]));
@@ -153,6 +187,8 @@ export function Checkout({
         }
         setMessage(e.message);
       } else setMessage('Нет связи с сервером. Попробуйте ещё раз.');
+      // Правки корзины, пришедшие, пока создавался платёж
+      recheck.current?.();
     }
   }
 

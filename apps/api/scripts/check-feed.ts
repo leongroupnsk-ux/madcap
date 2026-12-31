@@ -22,7 +22,7 @@ async function main() {
   const v = validateRows(rows, {
     categories: CATEGORIES.flatMap((c) => [
       { id: c.name, name: c.name, slug: slugify(c.name), parentId: null, slot: c.slot, ...none },
-      ...(c.children ?? []).map((n) => ({ id: n, name: n, slug: slugify(n), parentId: c.name, slot: c.slot, ...none })),
+      ...(c.children ?? []).map((n) => ({ id: n.name, name: n.name, slug: slugify(n.name), parentId: c.name, slot: n.slot, ...none })),
     ]),
     colors: COLORS.map(([name]) => ({ id: name, name })),
     specialties: Object.values(SPECIALTIES).flat().map((name) => ({ id: name, name })),

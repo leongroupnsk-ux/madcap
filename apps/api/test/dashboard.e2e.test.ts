@@ -59,7 +59,8 @@ describe('дашборд платформы: деньги, воронка, ср�
   it('GMV и комиссия за сегодня / 7 / 30 дней, график по дням, средний чек, доля заказов с капсулой', async () => {
     const now = new Date();
     // Сегодня: два отправления, одно отменено — в GMV только живое; из капсулы
-    await paidOrder('a@example.ru', new Date(now.getTime() - 60_000), [[400000, 40000, 'new', true], [100000, 10000, 'cancelled', false]]);
+    // Оплачен прямо сейчас: «минуту назад» сразу после полуночи по Москве — уже вчера
+    await paidOrder('a@example.ru', now, [[400000, 40000, 'new', true], [100000, 10000, 'cancelled', false]]);
     // 3 дня назад — без капсулы
     await paidOrder('b@example.ru', new Date(now.getTime() - 3 * 24 * HOUR), [[200000, 30000, 'delivered', false]]);
     // 20 дней назад
@@ -97,7 +98,7 @@ describe('дашборд платформы: деньги, воронка, ср�
 
   it('сроки модерации: медиана и p90 от отправки до решения, превышение SLA 24 ч, зависшие в очереди', async () => {
     const brand = await prisma.brand.create({ data: { name: 'Б', slug: 'b' } });
-    const cat = await prisma.category.findFirstOrThrow();
+    const cat = await prisma.category.findFirstOrThrow({ where: { slug: 'kostyumy' } });
     const ago = (h: number) => new Date(Date.now() - h * HOUR);
     const mk = async (title: string, status: 'pending' | 'published', submittedAt: Date) =>
       prisma.product.create({ data: { supplierId, brandId: brand.id, categoryId: cat.id, title, slug: title, moderationStatus: status, submittedAt } });

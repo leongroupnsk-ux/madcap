@@ -235,8 +235,9 @@ async function buyer(vu) {
   await page(vu, 'капсула', '/capsule');
   await think();
   await req(vu, 'api', 'капсула: другой вариант', '/api/me/capsule?variant=2');
-  await req(vu, 'api', 'капсула: замены вещи', '/api/me/capsule/1/top/alternatives');
   const cap = json(await req(vu, 'api', 'капсула: другой вариант', '/api/me/capsule?variant=1', { read: true }));
+  // Верх — это топ, костюм или платье: замены спрашиваем для того, что в капсуле на самом деле
+  if (cap?.items?.length) await req(vu, 'api', 'капсула: замены вещи', `/api/me/capsule/1/${cap.items[0].slot}/alternatives`);
   const lines = (cap?.items ?? []).filter((i) => i.variant && !i.unavailable).map((i) => ({ variantId: i.variant.id, qty: 1, fromCapsule: true }));
   if (lines.length && alive(vu)) {
     await think();

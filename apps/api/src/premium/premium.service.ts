@@ -11,16 +11,20 @@ import { RateLimitService } from '../common/rate-limit.service';
 import { SettingsService } from '../common/settings.service';
 import { StorageService } from '../common/storage.service';
 import { config } from '../config';
-import { CapsuleService, type Profile } from '../me/capsule.service';
+import { CapsuleService, slotLabel, type Gap, type Profile } from '../me/capsule.service';
+import type { Cand } from '../me/capsule-engine';
+import { dressAnswer } from '../me/profile.service';
 import { shown } from '../promotions/price';
-import { visibleWhere } from '../storefront/catalog.service';
 import type { ImageSet } from '../common/image-keys';
 import { PHOTOS, photosFor, thumbKey } from '../storefront/media-pick';
 import { PremiumMessagesService } from './premium-messages.service';
 
-const SLOT_LABEL: Record<string, string> = { top: 'Топ', pants: 'Брюки', gown: 'Халат', shoes: 'Обувь', accessory: 'Аксессуар' };
-/** Подпись варианта капсулы под заголовком (кадр .Premium-capsule) */
-const VARIANT_NOTE = ['Классическое сочетание для уверенных в себе.', 'Спокойная палитра на каждый день.', 'Смелый акцент для яркой смены.'];
+/** Подпись варианта капсулы под заголовком (кадр .Premium-capsule): что в нём, а не общие слова */
+const KIND_NOTE = { pair: 'Топ и брюки одной капсулой.', suit: 'Костюм: верх и низ — одно целое.', dress: 'Платье вместо топа и брюк.', part: '' };
+/** Чего не хватило: вещь можно подобрать с менеджером */
+const GAP_TEXT: Record<Gap, string> = {
+  budget: 'Не вошло в бюджет', color: 'В цвете вашей клиники сейчас нет', height: 'Есть ваш размер, но не ваш рост', shoe_size: 'Укажите размер обуви в анкете — подберём', none: 'В вашем размере сейчас нет',
+};
 const MAX_ALTERNATIVES = 5;
 
 /** «Тёмно-синий» → «Тёмно-синяя капсула», «Графит» → «Капсула «Графит»». */
@@ -33,7 +37,7 @@ export function capsuleTitle(color: string | null): string {
 
 type ItemView = {
   slot: string; slotLabel: string; productId: string; variantId: string; slug: string; title: string; brand: string;
-  color: string; colorHex: string; size: string; price: number; oldPrice: number | null; image: string | null; imageSet: ImageSet | null;
+  color: string; colorHex: string; size: string; heightRange: string | null; notes: string[]; price: number; oldPrice: number | null; image: string | null; imageSet: ImageSet | null;
 };
 
 /**
@@ -64,13 +68,14 @@ export class PremiumService {
 
   async answers(user: User) {
     const row = await this.prisma.premiumAnswers.findUnique({ where: { userId: user.id } });
-    return { answers: (row?.answers ?? {}) as PremiumAnswers, completed: Boolean(row?.completedAt) };
+    return { userId: user.id, answers: (row?.answers ?? {}) as PremiumAnswers, completed: Boolean(row?.completedAt) };
   }
 
   /** Частичное сохранение — каждый шаг анкеты сразу, как в обычной анкете. */
   async saveAnswers(user: User, patch: PremiumAnswers, complete = false) {
     const cur = await this.answers(user);
     const answers = { ...cur.answers, ...patch };
+    if ('dressCode' in patch || 'dressColorIds' in patch) Object.assign(answers, await dressAnswer(this.prisma, answers));
     if (complete) this.requireComplete(answers);
     await this.prisma.premiumAnswers.upsert({
       where: { userId: user.id },
@@ -95,67 +100,44 @@ export class PremiumService {
       userId: 'premium', gender: a.gender ?? null, name: a.name ?? null, age: a.age ?? null, heightCm: a.heightCm ?? null, weightKg: a.weightKg ?? null,
       sizeTop: a.sizeTop ?? null, sizeBottom: a.sizeBottom ?? null, sizeShoes: a.sizeShoes ?? null, bodyType: null,
       skinTone: a.skinTone ?? null, hair: a.hair ?? null, eyes: a.eyes ?? null, colorType: colorTypeOf(a.skinTone, a.hair),
-      dressCode: null, budgetRange: null, completenessPct: 100, quizStartedAt: now, quizCompletedAt: now, updatedAt: now,
+      ...(await dressAnswer(this.prisma, a)), budgetRange: null, completenessPct: 100, quizStartedAt: now, quizCompletedAt: now, updatedAt: now,
       specialties: specs.map((s) => ({ specialtyId: s.id })),
     };
   }
 
   /**
-   * Капсула по ответам: вариант 1–3 (разные основные цвета) и замены гостя (слот → вариант товара).
-   * Замена принимается, только если вещь премиальная, в наличии и подходит по размеру и ростовке.
+   * Капсула по ответам: вариант 1–3 и замены гостя (слот → вариант товара).
+   * Замена принимается, только если вещь премиальная, в наличии и подходит по размеру, ростовке и дресс-коду.
    */
   async capsule(req: PremiumCapsuleRequest) {
     const a = req.answers;
     this.requireComplete(a);
     const p = await this.profileOf(a);
     const budgetMax = PREMIUM_BUDGETS.find((b) => b.id === a.budgetRange)?.max ?? null;
-    const results = await this.capsules.compute(p, null, await this.settings.capsuleWeights(), { premium: true, budgetMax });
-    const variants = results.filter((r) => r.items.some((i) => i.variantId));
-    const empty = { variantNo: 1, variants: 0, title: 'Ваша капсула', note: '', size: a.sizeTop ?? null, items: [] as (ItemView & { alternatives: ItemView[] })[], count: 0, total: 0, budget: budgetMax ? budgetMax * 100 : null, overBudget: false, explanations: [] as string[] };
-    if (!variants.length) return empty;
-    const variantNo = Math.min(req.variantNo, variants.length);
-    const v = variants[variantNo - 1];
-
-    // Замены: проверяем по тем же жёстким фильтрам, что и подбор
-    const slots = v.items.map((i) => i.slot);
-    const bySlot = await this.capsules.candidates(p, slots, true);
-    const eligible = (slot: string, variantId: string) => (bySlot.get(slot) ?? []).find((c) => c.variants.some((x) => x.id === variantId));
-    const chosen = v.items.map((i) => {
-      const override = req.overrides[i.slot as keyof typeof req.overrides];
-      const ok = override && eligible(i.slot, override);
-      const pick = ok ? { productId: ok.productId, variantId: override } : i.variantId ? { productId: i.productId!, variantId: i.variantId } : null;
-      // Альтернативы: подобранная вещь и ранжированные варианты слота, кроме текущей
-      const alts = [...(i.variantId ? [{ productId: i.productId!, variantId: i.variantId }] : []), ...i.alternatives].filter((x) => x.productId !== pick?.productId);
-      return { slot: i.slot, pick, alternatives: alts.slice(0, MAX_ALTERNATIVES) };
-    });
-
-    const ids = [...new Set(chosen.flatMap((c) => [c.pick?.variantId, ...c.alternatives.map((x) => x.variantId)]).filter((x): x is string => !!x))];
-    const rows = await this.prisma.productVariant.findMany({
-      where: { id: { in: ids }, available: { gt: 0 }, product: { AND: [visibleWhere(), { premium: true }] } },
-      include: { color: true, product: { include: { brand: true, media: PHOTOS } } },
-    });
-    const byId = new Map(rows.map((r) => [r.id, r]));
-    const view = (slot: string, id: string): ItemView | null => {
-      const r = byId.get(id);
-      if (!r) return null;
-      return {
-        slot, slotLabel: SLOT_LABEL[slot] ?? slot, productId: r.productId, variantId: r.id, slug: r.product.slug, title: r.product.title, brand: r.product.brand.name,
-        color: r.color.name, colorHex: r.color.hex, size: r.size, ...shown(r), image: this.storage.publicUrl(thumbKey(photosFor(r.product.media, r.colorId)[0])),
-        imageSet: this.storage.cardSet(photosFor(r.product.media, r.colorId)[0]?.storageKey),
-      };
-    };
-    const items = chosen
-      .map((c) => {
-        const item = c.pick && view(c.slot, c.pick.variantId);
-        return item ? { ...item, alternatives: c.alternatives.map((x) => view(c.slot, x.variantId)).filter((x): x is ItemView => !!x) } : null;
-      })
-      .filter((x): x is ItemView & { alternatives: ItemView[] } => !!x);
-    const total = items.reduce((s, i) => s + i.price, 0);
     const budget = budgetMax ? budgetMax * 100 : null;
-    const mainColor = v.mainColorId ? await this.prisma.color.findUnique({ where: { id: v.mainColorId } }) : null;
+    const chosen = Object.values(req.overrides);
+    const r = await this.capsules.computeWith(p, await this.settings.capsuleWeights(), { premium: true, budgetMax }, req.variantNo, chosen);
+    const empty = { variantNo: 1, variants: 0, title: 'Ваша капсула', note: '', size: a.sizeTop ?? null, items: [] as (ItemView & { alternatives: ItemView[] })[], gaps: [] as { slot: string; slotLabel: string; reason: Gap; text: string }[], count: 0, total: 0, budget, overBudget: false, explanations: [] as string[] };
+    if (!r) return empty;
+
+    const { result, alternatives } = r;
+    const ids = [...new Set([...result.items, ...[...alternatives.values()].flat()].map((c) => c.variantId))];
+    const rows = await this.prisma.productVariant.findMany({ where: { id: { in: ids } }, include: { color: true, product: { include: { brand: true, media: PHOTOS, category: { select: { slug: true } } } } } });
+    const byId = new Map(rows.map((x) => [x.id, x]));
+    const view = (c: Cand): ItemView[] => {
+      const v = byId.get(c.variantId);
+      if (!v) return [];
+      const photo = photosFor(v.product.media, v.colorId)[0];
+      return [{
+        slot: c.slot, slotLabel: slotLabel(c.slot, v.product.category.slug), productId: v.productId, variantId: v.id, slug: v.product.slug, title: v.product.title, brand: v.product.brand.name,
+        color: v.color.name, colorHex: v.color.hex, size: v.size, heightRange: v.heightRange, notes: r.notes(c), ...shown(v), image: this.storage.publicUrl(thumbKey(photo)), imageSet: this.storage.cardSet(photo?.storageKey),
+      }];
+    };
+    const items = result.items.flatMap((c) => view(c).map((v) => ({ ...v, alternatives: (alternatives.get(c.slot) ?? []).slice(0, MAX_ALTERNATIVES).flatMap(view) })));
     return {
-      variantNo, variants: variants.length, title: capsuleTitle(mainColor?.name ?? null), note: VARIANT_NOTE[variantNo - 1] ?? '', size: a.sizeTop ?? null,
-      items, count: items.length, total, budget, overBudget: budget !== null && total > budget, explanations: v.explanations,
+      variantNo: r.variantNo, variants: r.variants, title: capsuleTitle(result.mainColor?.name ?? null), note: result.kind === 'pair' && result.items.some((c) => c.skirt) ? 'Топ и юбка одной капсулой.' : result.kind ? KIND_NOTE[result.kind] : '', size: a.sizeTop ?? null,
+      items, gaps: result.gaps.map((g) => ({ slot: g.slot, slotLabel: slotLabel(g.slot), reason: g.reason, text: GAP_TEXT[g.reason] })),
+      count: items.length, total: result.total, budget, overBudget: result.overBudget, explanations: result.explanations,
     };
   }
 
@@ -186,7 +168,7 @@ export class PremiumService {
       await this.mail.later('premium.lead_telegram', user.email, { name: input.name, 'lead.no': premiumLeadNo(lead.no), telegramUrl: tg.url, days: String(PREMIUM_TELEGRAM_LINK_DAYS) });
     }
     if (config.alertEmail) {
-      const lines = snapshot.items.map((i) => `• ${i.slotLabel}: ${i.title} (${i.brand}), ${i.color}, ${i.size} — ${formatRub(i.price)}`);
+      const lines = snapshot.items.map((i) => `• ${i.slotLabel}: ${i.title} (${i.brand}), ${i.color}, ${[i.size, i.heightRange].filter(Boolean).join(' / ')} — ${formatRub(i.price)}${i.notes.length ? ` (${i.notes.join('; ')})` : ''}`);
       await this.mail.later('premium.lead_manager', config.alertEmail, {
           'lead.name': `${input.name} (заявка ${premiumLeadNo(lead.no)})`,
           'lead.phone': input.phone,
@@ -227,11 +209,12 @@ export class PremiumService {
     const l = await this.prisma.premiumLead.findUnique({ where: { id }, include: { user: { select: { email: true } }, order: { select: { number: true, status: true, total: true, paymentStatus: true } } } });
     if (!l) throw new NotFoundException();
     const a = l.answers as PremiumAnswers;
+    const dress = a.dressColorIds?.length ? await this.prisma.color.findMany({ where: { id: { in: a.dressColorIds } }, select: { name: true }, orderBy: { name: 'asc' } }) : [];
     const groups = a.specialtyGroupIds?.length ? await this.prisma.specialtyGroup.findMany({ where: { id: { in: a.specialtyGroupIds } } }) : [];
     return {
       id: l.id, no: l.no, name: l.name, phone: l.phone, contact: l.contact, status: l.status, managerComment: l.managerComment, createdAt: l.createdAt, updatedAt: l.updatedAt,
       telegram: this.messages.telegramInfo(l), whatsappUrl: premiumWhatsappUrl(l.phone, l.name, l.no, config.brandName), messages: await this.messages.thread(l.id),
-      userEmail: l.user?.email ?? null, capsule: l.capsule, answers: a, workplaces: groups.map((g) => g.name),
+      userEmail: l.user?.email ?? null, capsule: l.capsule, answers: a, dressColors: dress.map((c) => c.name), workplaces: groups.map((g) => g.name),
       order: l.order ? { number: l.order.number, status: l.order.status, total: l.order.total } : null,
       budgetLabel: PREMIUM_BUDGETS.find((b) => b.id === a.budgetRange)?.label ?? null,
     };

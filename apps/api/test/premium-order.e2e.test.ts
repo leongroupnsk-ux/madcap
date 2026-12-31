@@ -25,7 +25,7 @@ describe('премиум-заявка → заказ одной кнопкой',
 
   async function variant(supplierId: string, title: string, price: number) {
     const brand = await prisma.brand.upsert({ where: { name: 'МедТекс' }, update: {}, create: { name: 'МедТекс', slug: 'medteks' } });
-    const cat = await prisma.category.findFirstOrThrow();
+    const cat = await prisma.category.findFirstOrThrow({ where: { slug: 'kostyumy' } });
     const color = await prisma.color.findFirstOrThrow();
     const p = await prisma.product.create({
       data: {

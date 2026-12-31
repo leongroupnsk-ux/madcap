@@ -1,6 +1,6 @@
 import { audit, expect, newPassword, register, test, uniqueEmail } from './fixtures';
 
-test('анкета 1–6 → проверка → капсула из 5 вещей → замена → «Добавить капсулу» в корзину', async ({ page }) => {
+test('анкета 1–6 → проверка → капсула → замена → «Добавить капсулу» в корзину', async ({ page }) => {
   const next = () => page.getByRole('button', { name: 'Далее →' }).click();
 
   // Шаг 1 — пол, имя, возраст; без ответов дальше не пускает
@@ -15,7 +15,7 @@ test('анкета 1–6 → проверка → капсула из 5 веще
 
   // Шаг 2 — параметры и размеры
   await expect(page).toHaveURL(/\/quiz\/2$/);
-  await expect(page.getByText('2 из 6')).toBeVisible();
+  await expect(page.getByText('2 из 6', { exact: true })).toBeVisible();
   await page.getByLabel('Рост, см').fill('168');
   await page.getByLabel('Вес, кг').fill('60');
   await page.getByLabel('Размер верха').selectOption('M');
@@ -23,8 +23,9 @@ test('анкета 1–6 → проверка → капсула из 5 веще
   await page.getByLabel('Размер обуви').selectOption('38');
   await next();
 
-  // Шаг 3 — цветотип
+  // Шаг 3 — цвет формы и цветотип
   await expect(page).toHaveURL(/\/quiz\/3$/);
+  await page.getByRole('radio', { name: 'Выбираю свободно' }).check();
   await page.getByRole('group', { name: 'Тон кожи' }).getByRole('button', { name: 'Тёплый' }).click();
   await page.getByRole('group', { name: 'Цвет волос' }).getByRole('button', { name: 'Тёмные' }).click();
   await page.getByRole('group', { name: 'Цвет глаз' }).getByRole('button', { name: 'Тёмные' }).click();
@@ -51,6 +52,7 @@ test('анкета 1–6 → проверка → капсула из 5 веще
   await expect(page.getByRole('heading', { name: 'Всё выглядит верно?' })).toBeVisible();
   await expect(page.getByText('Анна · Женский · 30 лет')).toBeVisible();
   await expect(page.getByText('Верх: M · Низ: M · Обувь: 38')).toBeVisible();
+  await expect(page.getByText('Выбираю свободно')).toBeVisible();
   await audit(page);
   await page.getByRole('button', { name: 'Создать аккаунт и профиль →' }).click();
   await expect(page).toHaveURL(/\/register\?next=/);
@@ -62,33 +64,32 @@ test('анкета 1–6 → проверка → капсула из 5 веще
   await expect(page.getByRole('heading', { name: 'Ваш персональный профиль готов' })).toBeVisible();
   await page.getByRole('link', { name: /Посмотреть капсулу/ }).click();
 
-  // Капсула: 5 слотов, в каждом вещь
+  // Капсула: на каждом месте вещь; шапочки в демо-каталоге нет — и место честно пустое
   await expect(page).toHaveURL(/\/capsule$/);
   await expect(page.getByRole('heading', { level: 1, name: 'Ваши вещи работают вместе.' })).toBeVisible();
   const cards = page.locator('main article');
-  await expect(cards).toHaveCount(5);
-  for (const card of await cards.all()) await expect(card.getByRole('link', { name: /^Открыть / })).toBeVisible();
-  await expect(page.getByText(/^5 вещей$/)).toBeVisible();
+  const filled = cards.filter({ has: page.getByRole('link', { name: /^Открыть / }) });
+  const count = await filled.count();
+  expect(count).toBeGreaterThanOrEqual(4);
+  for (const card of await cards.filter({ hasNot: page.getByRole('link', { name: /^Открыть / }) }).all()) await expect(card).toHaveAttribute('data-slot', 'headwear');
+  await expect(page.getByText(new RegExp(`^${count} вещ`))).toBeVisible();
   await audit(page);
 
-  // Замена вещи в первом слоте, где есть альтернативы
-  const slot = cards.filter({ has: page.getByRole('button', { name: '↻ Заменить' }) }).first();
-  await slot.getByRole('button', { name: '↻ Заменить' }).click();
-  const dialog = page.getByRole('dialog', { name: /^Заменить / });
+  // Замена: выбранная вещь встаёт в капсулу
+  await filled.first().getByRole('button', { name: /^Заменить/ }).click();
+  const dialog = page.getByRole('dialog', { name: /^Заменить: / });
   await expect(dialog).toBeVisible();
-  await audit(page);
-  // Выбранная альтернатива встаёт в капсулу
-  const alt = dialog.locator('article').first();
-  const altName = (await alt.locator('span').nth(1).textContent())!.trim();
-  await alt.getByRole('button', { name: 'Выбрать' }).click();
+  const choose = dialog.getByRole('button', { name: /^Выбрать: / }).first();
+  const altName = (await choose.getAttribute('aria-label'))!.replace('Выбрать: ', '').replace(/, [^,]+$/, '');
+  await choose.click();
   await expect(dialog).toBeHidden();
-  await expect(cards).toHaveCount(5);
-  await expect(page.locator('main article').filter({ hasText: altName })).toHaveCount(1);
+  await expect(cards.filter({ hasText: altName })).toHaveCount(1);
+  const now = await filled.count();
 
   // Вся капсула — в корзину отдельной группой
-  await page.getByRole('button', { name: 'Добавить капсулу' }).click();
-  await page.getByRole('link', { name: /В корзине · перейти/ }).click();
+  await page.getByRole('button', { name: 'Добавить капсулу в корзину' }).click();
+  await page.getByRole('link', { name: '✓ Капсула в корзине · перейти' }).click();
   await expect(page).toHaveURL(/\/cart$/);
   await expect(page.getByText('Персональная капсула')).toBeVisible();
-  await expect(page.getByText(/^Товары · 5$/)).toBeVisible();
+  await expect(page.getByText(new RegExp(`^Товары · ${now}$`))).toBeVisible();
 });

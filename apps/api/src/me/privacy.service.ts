@@ -63,6 +63,7 @@ export class PrivacyService implements OnApplicationBootstrap {
       orderBy: { createdAt: 'asc' },
     });
     const p = u.buyerProfile;
+    const dress = p?.dressColorIds.length ? await this.prisma.color.findMany({ where: { id: { in: p.dressColorIds } }, select: { name: true } }) : [];
     return {
       exportedAt: new Date(),
       operator: config.brandName,
@@ -71,6 +72,7 @@ export class PrivacyService implements OnApplicationBootstrap {
       profile: p && {
         gender: p.gender, name: p.name, age: p.age, heightCm: p.heightCm, weightKg: p.weightKg, sizeTop: p.sizeTop, sizeBottom: p.sizeBottom, sizeShoes: p.sizeShoes,
         skinTone: p.skinTone, hair: p.hair, eyes: p.eyes, colorType: p.colorType, bodyType: p.bodyType, budgetRange: p.budgetRange,
+        dressCode: p.dressCode, dressColors: dress.map((c) => c.name),
         specialties: p.specialties.map((s) => s.specialty.name),
         photos: p.photos.map((ph) => ({ angle: ph.angle, uploadedAt: ph.createdAt, note: 'файл выдаётся по запросу в поддержку' })),
       },
@@ -116,9 +118,11 @@ export class PrivacyService implements OnApplicationBootstrap {
     const active = await this.prisma.shipment.count({ where: { order: { userId: user.id }, status: { in: [...IN_PROGRESS] } } });
     if (active) throw new BadRequestException({ message: 'Есть заказы в пути. Удалить аккаунт можно после их получения или отмены.' });
 
-    const photos = await this.prisma.profilePhoto.findMany({ where: { profileId: user.id } });
     const now = new Date();
-    await this.prisma.$transaction([
+    // Список фото — после блокировки профиля: загрузка, которая успела раньше, попадёт в него, а не оставит файл без записи
+    const [, photos] = await this.prisma.$transaction([
+      this.prisma.$queryRaw`SELECT 1 FROM buyer_profiles WHERE "userId" = ${user.id}::uuid FOR UPDATE`,
+      this.prisma.profilePhoto.findMany({ where: { profileId: user.id } }),
       this.prisma.buyerProfile.deleteMany({ where: { userId: user.id } }),
       this.prisma.capsule.deleteMany({ where: { userId: user.id } }),
       this.prisma.stylistRequest.deleteMany({ where: { userId: user.id } }),

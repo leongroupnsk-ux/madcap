@@ -1,13 +1,18 @@
 /** Стартовые справочники площадки: их заливает seed.ts, на них же проверяется сопоставление фидов (test/feeds.test.ts) */
-export const CATEGORIES: { name: string; slot: string | null; children?: string[] }[] = [
-  { name: 'Костюмы', slot: null },
+type Section = { name: string; slot: string | null };
+export const CATEGORIES: (Section & { children?: Section[] })[] = [
+  { name: 'Костюмы', slot: 'suit' },
   { name: 'Халаты', slot: 'gown' },
-  { name: 'Топы', slot: 'top', children: ['Футболки', 'Толстовки', 'Жилеты'] },
-  { name: 'Брюки', slot: 'pants', children: ['Юбки', 'Платья / Сарафаны'] },
-  { name: 'Обувь', slot: 'shoes', children: ['Кроксы'] },
-  { name: 'Головные уборы', slot: 'accessory' },
+  // Толстовку и жилет надевают поверх топа: вместо него в капсулу они не годятся
+  { name: 'Топы', slot: 'top', children: [{ name: 'Футболки', slot: 'top' }, { name: 'Толстовки', slot: null }, { name: 'Жилеты', slot: null }] },
+  { name: 'Брюки', slot: 'pants', children: [{ name: 'Юбки', slot: 'pants' }, { name: 'Платья / Сарафаны', slot: 'dress' }] },
+  { name: 'Обувь', slot: 'shoes', children: [{ name: 'Кроксы', slot: 'shoes' }] },
+  { name: 'Головные уборы', slot: 'headwear' },
   { name: 'Аксессуары', slot: 'accessory' },
 ];
+
+/** Кому нужна шапочка: у остальных специальностей её в капсуле нет. Состав меняется в админке, «Справочники» */
+export const WITH_HEADWEAR = ['Хирург', 'Анестезиолог', 'Операционная медсестра', 'Санитар', 'Лаборант', 'Стоматолог-терапевт', 'Стоматолог-хирург', 'Ассистент'];
 
 export const COLORS: [string, string, string][] = [
   ['Графит', '#4A4F52', 'neutral-dark'],

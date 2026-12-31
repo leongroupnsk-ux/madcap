@@ -1,8 +1,8 @@
-import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, NotFoundException, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query, Req, Res, StreamableFile, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, Logger, NotFoundException, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query, Req, Res, StreamableFile, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { ConsentType, User } from '@prisma/client';
 import type { Request, Response } from 'express';
-import { profileUpdateSchema, type ProfileUpdate } from '@aesculap/shared';
+import { SHOE_SIZES, profileUpdateSchema, type ProfileUpdate } from '@aesculap/shared';
 import { z } from 'zod';
 import { AuthGuard, CurrentUser } from '../auth/auth.guard';
 import { ZodPipe } from '../common/zod.pipe';
@@ -18,13 +18,17 @@ import { ProfileService } from './profile.service';
 
 const consentSchema = z.object({ type: z.enum(['pdn', 'offer', 'photos', 'marketing']), granted: z.boolean() });
 const replaceSchema = z.object({ variantId: z.string().uuid() });
+const shoeSchema = z.object({ size: z.enum(SHOE_SIZES, { error: 'Выберите размер обуви' }) });
 const deleteSchema = z.object({ password: z.string().min(1, 'Введите пароль') });
+const variantOf = (v?: string) => Math.min(3, Math.max(1, Math.trunc(Number(v)) || 1));
 const blockSchema = z.object({ reason: z.string().trim().min(3, 'Укажите причину').max(500) });
 
 /** Личные данные покупателя: анкета, согласия, фото, капсула (ТЗ §5, §6.5). */
 @Controller('me')
 @UseGuards(AuthGuard)
 export class MeController {
+  private readonly logger = new Logger('Capsule');
+
   constructor(
     private readonly profiles: ProfileService,
     private readonly capsules: CapsuleService,
@@ -40,7 +44,8 @@ export class MeController {
   @Put('profile')
   async update(@CurrentUser() user: User, @Body(new ZodPipe(profileUpdateSchema)) body: ProfileUpdate) {
     const res = await this.profiles.update(user, body);
-    if (body.complete) await this.capsules.build(user.id);
+    // Ответы уже сохранены: сбой сборки не должен выглядеть как несохранённая анкета. Капсулу соберёт и её первое открытие
+    if (body.complete) await this.capsules.build(user.id).catch((e) => this.logger.error(`Капсула после анкеты не собралась: ${e}`));
     return res;
   }
 
@@ -77,14 +82,15 @@ export class MeController {
 
   @Get('capsule')
   capsule(@CurrentUser() user: User, @Query('variant') variant?: string) {
-    return this.capsules.get(user, Math.min(3, Math.max(1, Number(variant) || 1)));
+    return this.capsules.get(user, variantOf(variant));
   }
 
   @Post('capsule/rebuild')
   @HttpCode(200)
-  async rebuild(@CurrentUser() user: User) {
-    await this.capsules.build(user.id);
-    return this.capsules.get(user, 1);
+  async rebuild(@CurrentUser() user: User, @Query('variant') variant?: string) {
+    await this.limits.hit('capsule-rebuild', user.id, 60, 3600);
+    const { notice } = await this.capsules.build(user.id, { again: true });
+    return this.capsules.get(user, variantOf(variant), notice);
   }
 
   @Get('capsule/:variantNo/:slot/alternatives')
@@ -94,7 +100,33 @@ export class MeController {
 
   @Put('capsule/:variantNo/:slot')
   replace(@CurrentUser() user: User, @Param('variantNo', ParseIntPipe) variantNo: number, @Param('slot') slot: string, @Body(new ZodPipe(replaceSchema)) body: { variantId: string }) {
-    return this.capsules.replace(user, variantNo, slot, body.variantId);
+    return this.capsules.place(user, variantNo, body.variantId, slot);
+  }
+
+  /** «Добавить в капсулу» на странице товара: место вещи определяет её раздел */
+  @Post('capsule/:variantNo/items')
+  @HttpCode(200)
+  place(@CurrentUser() user: User, @Param('variantNo', ParseIntPipe) variantNo: number, @Body(new ZodPipe(replaceSchema)) body: { variantId: string }) {
+    return this.capsules.place(user, variantNo, body.variantId);
+  }
+
+  /** Размер обуви со страницы капсулы: сохраняется в анкету, пара встаёт на пустое место */
+  @Post('capsule/:variantNo/shoe-size')
+  @HttpCode(200)
+  shoes(@CurrentUser() user: User, @Param('variantNo', ParseIntPipe) variantNo: number, @Body(new ZodPipe(shoeSchema)) body: { size: (typeof SHOE_SIZES)[number] }) {
+    return this.capsules.shoes(user, variantNo, () => this.profiles.update(user, { sizeShoes: body.size }));
+  }
+
+  @Post('capsule/:variantNo/:slot/fill')
+  @HttpCode(200)
+  fill(@CurrentUser() user: User, @Param('variantNo', ParseIntPipe) variantNo: number, @Param('slot') slot: string) {
+    return this.capsules.fill(user, variantNo, slot);
+  }
+
+  @Post('capsule/:variantNo/:slot/unpin')
+  @HttpCode(200)
+  unpin(@CurrentUser() user: User, @Param('variantNo', ParseIntPipe) variantNo: number, @Param('slot') slot: string) {
+    return this.capsules.unpin(user, variantNo, slot);
   }
 
   /** Выгрузка своих данных (ст. 14 152-ФЗ) */

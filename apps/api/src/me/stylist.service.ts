@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { BUDGETS, COLOR_TYPES, heightRangeOf, type ColorType, type StylistRequestInput } from '@aesculap/shared';
 import type { StylistRequest, User } from '@prisma/client';
 import { AuditService } from '../common/audit.service';
@@ -6,6 +6,7 @@ import { MailTemplatesService } from '../common/mail-templates.service';
 import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
 import { config } from '../config';
+import { CapsuleService } from './capsule.service';
 
 const mine = (r: StylistRequest) => ({ id: r.id, question: r.question, sharePhotos: r.sharePhotos, status: r.status, answer: r.answer, createdAt: r.createdAt, answeredAt: r.answeredAt });
 
@@ -16,11 +17,14 @@ const mine = (r: StylistRequest) => ({ id: r.id, question: r.question, sharePhot
  */
 @Injectable()
 export class StylistService {
+  private readonly logger = new Logger('Stylist');
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly audit: AuditService,
     private readonly mail: MailTemplatesService,
+    private readonly capsules: CapsuleService,
   ) {}
 
   // ─── Покупатель ───
@@ -73,8 +77,12 @@ export class StylistService {
     const base = { ...mine(r), stylist: r.stylistId ? (await this.prisma.user.findUnique({ where: { id: r.stylistId }, select: { email: true } }))?.email ?? null : null };
     if (r.status !== 'open') return { ...base, profile: null, capsule: [], photos: [] };
     const p = await this.prisma.buyerProfile.findUnique({ where: { userId: r.userId }, include: { specialties: { include: { specialty: true } }, photos: { orderBy: { createdAt: 'asc' } } } });
+    // Капсулу собирает и её владелец, но стилисту нужна свежая: покупатель мог поправить анкету и сразу спросить
+    if (p?.quizCompletedAt) await this.capsules.get({ id: r.userId }).catch((e) => this.logger.warn(`Капсула для стилиста не пересобралась: ${e}`));
+    const dress = p?.dressColorIds.length ? await this.prisma.color.findMany({ where: { id: { in: p.dressColorIds } }, orderBy: { name: 'asc' } }) : [];
     const capsule = await this.prisma.capsuleItem.findMany({
       where: { capsule: { userId: r.userId, variantNo: 1 } },
+      orderBy: { position: 'asc' },
       include: { product: { select: { title: true, slug: true } }, variant: { include: { color: true } } },
     });
     const showPhotos = r.sharePhotos && (await this.prisma.consent.count({ where: { userId: r.userId, type: 'photos', revokedAt: null } })) > 0;
@@ -86,7 +94,7 @@ export class StylistService {
         sizeTop: p.sizeTop, sizeBottom: p.sizeBottom, sizeShoes: p.sizeShoes, bodyType: p.bodyType,
         colorType: p.colorType ? COLOR_TYPES[p.colorType as ColorType]?.label ?? p.colorType : null,
         budget: BUDGETS.find((b) => b.id === p.budgetRange)?.label ?? null,
-        specialties: p.specialties.map((s) => s.specialty.name), dressCode: p.dressCode,
+        specialties: p.specialties.map((s) => s.specialty.name), dressCode: p.dressCode === 'clinic' ? `Задаёт клиника: ${dress.map((c) => c.name.toLocaleLowerCase('ru')).join(', ')}` : p.dressCode === 'free' ? 'Выбирает сам покупатель' : null,
       },
       capsule: capsule.map((i) => ({ slot: i.slot, title: i.product?.title ?? null, slug: i.product?.slug ?? null, color: i.variant?.color.name ?? null, size: i.variant?.size ?? null })),
       photos: showPhotos ? (p?.photos ?? []).map((ph) => ({ id: ph.id, angle: ph.angle, url: `/api/admin/stylist/${r.id}/photos/${ph.id}` })) : [],

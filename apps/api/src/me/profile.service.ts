@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { BUDGETS, COLOR_TYPES, MAX_PROFILE_PHOTOS, bodyTypeOf, colorTypeOf, heightRangeOf, type ProfileUpdate } from '@aesculap/shared';
+import { BUDGETS, COLOR_TYPES, MAX_PROFILE_PHOTOS, bodyTypeOf, colorTypeOf, heightRangeOf, type DressCode, type ProfileUpdate } from '@aesculap/shared';
 import type { BuyerProfile, ConsentType, PhotoAngle, User } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { AuditService } from '../common/audit.service';
@@ -9,6 +9,16 @@ import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
 
 const COMPLETENESS_FIELDS = ['gender', 'name', 'age', 'heightCm', 'weightKg', 'sizeTop', 'sizeBottom', 'sizeShoes', 'colorType', 'budgetRange'] as const;
+
+/**
+ * Дресс-код в том виде, в каком его понимает подбор: цвета есть только у ответа «задаёт клиника», а «клиника» без цветов —
+ * то же, что «не спрашивали». Иначе верх и низ искались бы в пустом наборе цветов, и капсула осталась бы без одежды.
+ */
+export async function dressAnswer(prisma: Pick<PrismaService, 'color'>, a: { dressCode?: string | null; dressColorIds?: string[] }) {
+  if (a.dressCode !== 'clinic') return { dressCode: a.dressCode ?? null, dressColorIds: [] };
+  const known = await prisma.color.findMany({ where: { id: { in: a.dressColorIds ?? [] } }, select: { id: true } });
+  return known.length ? { dressCode: 'clinic', dressColorIds: known.map((c) => c.id) } : { dressCode: null, dressColorIds: [] };
+}
 
 @Injectable()
 export class ProfileService {
@@ -31,17 +41,18 @@ export class ProfileService {
 
   async get(user: User) {
     const p = await this.ensure(user.id);
-    return this.view(p, p.specialties.map((s) => s.specialtyId), p.photos);
+    const colors = p.dressColorIds.length ? await this.prisma.color.findMany({ where: { id: { in: p.dressColorIds } }, select: { id: true, name: true, hex: true }, orderBy: { name: 'asc' } }) : [];
+    return this.view(p, p.specialties.map((s) => s.specialtyId), p.photos, colors);
   }
 
-  view(p: BuyerProfile, specialtyIds: string[], photos: { id: string; angle: PhotoAngle | null }[]) {
+  private view(p: BuyerProfile, specialtyIds: string[], photos: { id: string; angle: PhotoAngle | null }[], dressColors: { id: string; name: string; hex: string }[]) {
     const ct = p.colorType as keyof typeof COLOR_TYPES | null;
     return {
-      gender: p.gender, name: p.name, age: p.age, heightCm: p.heightCm, weightKg: p.weightKg,
+      id: p.userId, gender: p.gender, name: p.name, age: p.age, heightCm: p.heightCm, weightKg: p.weightKg,
       sizeTop: p.sizeTop, sizeBottom: p.sizeBottom, sizeShoes: p.sizeShoes, heightRange: heightRangeOf(p.heightCm),
       skinTone: p.skinTone, hair: p.hair, eyes: p.eyes, colorType: ct, colorTypeLabel: ct ? COLOR_TYPES[ct].label : null,
       bodyType: p.bodyType, specialtyIds, budgetRange: p.budgetRange, budgetLabel: BUDGETS.find((b) => b.id === p.budgetRange)?.label ?? null,
-      dressCode: p.dressCode, completenessPct: p.completenessPct, quizCompleted: Boolean(p.quizCompletedAt),
+      dressCode: p.dressCode as DressCode | null, dressColorIds: p.dressColorIds, dressColors, completenessPct: p.completenessPct, quizCompleted: Boolean(p.quizCompletedAt),
       photos: photos.map((ph) => ({ id: ph.id, angle: ph.angle, url: `/api/me/photos/${ph.id}` })),
     };
   }
@@ -49,12 +60,12 @@ export class ProfileService {
   /** Частичное обновление: каждый шаг анкеты сохраняется сразу (ТЗ §5.1). */
   async update(user: User, input: ProfileUpdate) {
     const current = await this.ensure(user.id);
-    const { specialtyIds, complete, ...fields } = input;
+    const { specialtyIds: asked, complete, ...fields } = input;
+    if ('dressCode' in fields || 'dressColorIds' in fields) Object.assign(fields, await dressAnswer(this.prisma, { ...current, ...fields }));
     const merged = { ...current, ...fields } as BuyerProfile;
-    if (specialtyIds) {
-      const found = await this.prisma.specialty.count({ where: { id: { in: specialtyIds } } });
-      if (found !== new Set(specialtyIds).size) throw new BadRequestException({ message: 'Неизвестная специальность', errors: { specialtyIds: 'Неизвестная специальность' } });
-    }
+    // Специальность могли убрать из справочника, пока ответ ждал в браузере: её не видно на экране, и снять её нельзя
+    const specialtyIds = asked && (await this.prisma.specialty.findMany({ where: { id: { in: asked } }, select: { id: true } })).map((s) => s.id);
+    if (asked?.length && !specialtyIds?.length) throw new BadRequestException({ message: 'Неизвестная специальность', errors: { specialtyIds: 'Неизвестная специальность' } });
     const specCount = specialtyIds ? specialtyIds.length : current.specialties.length;
     const colorType = colorTypeOf(merged.skinTone, merged.hair);
     const bodyType = bodyTypeOf(merged.sizeTop, merged.sizeBottom);
@@ -114,19 +125,32 @@ export class ProfileService {
 
   // ─── фото (приватные) ────────────────────────────────────────────────
 
-  async addPhoto(user: User, file: { buffer: Buffer; mimetype: string }, angle?: string) {
-    const consent = await this.prisma.consent.findFirst({ where: { userId: user.id, type: 'photos', revokedAt: null } });
-    if (!consent) throw new ForbiddenException({ message: 'Сначала дайте согласие на обработку и хранение фото' });
-    const profile = await this.ensure(user.id);
-    if (profile.photos.length >= MAX_PROFILE_PHOTOS) throw new BadRequestException({ message: `Не больше ${MAX_PROFILE_PHOTOS} фото` });
-    if (!/^image\/(jpeg|png|webp|heic|heif)$/.test(file.mimetype)) throw new BadRequestException({ message: 'Нужно фото JPG, PNG или HEIC' });
+  async addPhoto(user: User, file: { buffer: Buffer }, angle?: string) {
+    // Блокировки держат до записи тех, кто мог бы её обогнать: отзыв согласия ждёт и удалит фото уже вместе с этим, соседняя загрузка увидит его в счёте
+    const check = async (db: Pick<PrismaService, '$queryRaw' | 'profilePhoto'>) => {
+      await db.$queryRaw`SELECT 1 FROM buyer_profiles WHERE "userId" = ${user.id}::uuid FOR NO KEY UPDATE`;
+      const consents = await db.$queryRaw<unknown[]>`SELECT 1 FROM consents WHERE "userId" = ${user.id}::uuid AND type = 'photos' AND "revokedAt" IS NULL FOR SHARE`;
+      if (!consents.length) throw new ForbiddenException({ message: 'Сначала дайте согласие на обработку и хранение фото' });
+      if ((await db.profilePhoto.count({ where: { profileId: user.id } })) >= MAX_PROFILE_PHOTOS) throw new BadRequestException({ message: `Не больше ${MAX_PROFILE_PHOTOS} фото` });
+    };
+    await this.ensure(user.id);
+    await check(this.prisma);
     if (file.buffer.length > 10 * 1048576) throw new BadRequestException({ message: 'Фото больше 10 МБ' });
     const data = await photoToWebp(file.buffer, 'Файл не похож на фото');
     const id = randomUUID();
     const key = `private/profiles/${user.id}/${id}.webp`;
     await this.storage.put(key, data);
     const validAngle = ['front', 'side', 'back', 'three_quarter'].includes(angle ?? '') ? (angle as PhotoAngle) : null;
-    await this.prisma.profilePhoto.create({ data: { id, profileId: user.id, storageKey: key, angle: validAngle } });
+    try {
+      // HEIC ждёт очереди декодера, и за это время могли отозвать согласие, удалить аккаунт или занять последнее место
+      await this.prisma.$transaction(async (tx) => {
+        await check(tx);
+        await tx.profilePhoto.create({ data: { id, profileId: user.id, storageKey: key, angle: validAngle } });
+      });
+    } catch (e) {
+      await this.storage.remove(key);
+      throw e;
+    }
     return this.update(user, {});
   }
 

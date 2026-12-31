@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { DEFAULT_SIZE_CHART, fitsHeight, fitsSize, heightLabels, heightsOf, sizeLabels, sizeRank, sizeSpan, sizesOf } from '@aesculap/shared';
+import { DEFAULT_SIZE_CHART, fitsSize, heightGap, heightLabels, heightsOf, sizeLabels, sizeRank, sizeSpan, sizesOf } from '@aesculap/shared';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
@@ -19,9 +19,11 @@ const MAX_FIXED_WORDS = 6;
 /** Контекст покупателя для «Подходит вам» (ТЗ §4.3): пол, размеры по слотам, ростовка, специальности. */
 export type FitContext = {
   gender: string | null;
+  heightCm: number | null;
   heightRange: string | null;
   specialtyIds: string[];
-  sizeFor: (slot: string | null) => string | null;
+  /** unknown — размер нужен, но в анкете его нет: про обувь без размера нельзя сказать, что она подходит */
+  sizeFor: (slot: string | null) => { size: string | null; unknown?: boolean };
 };
 
 function fitsProduct(
@@ -29,8 +31,9 @@ function fitsProduct(
   fit: FitContext,
 ) {
   if (fit.gender && p.gender !== 'unisex' && p.gender !== fit.gender) return false;
-  const size = fit.sizeFor(p.category.slot);
-  const sizeOk = p.variants.some((v) => v.available > 0 && fitsSize(v.size, size) && fitsHeight(v.heightRange, fit.heightRange));
+  const { size, unknown } = fit.sizeFor(p.category.slot);
+  if (unknown) return false;
+  const sizeOk = p.variants.some((v) => v.available > 0 && fitsSize(v.size, size) && heightGap(v.heightRange, fit.heightCm) === 0);
   const specOk = !p.specialties.length || p.specialties.some((s) => fit.specialtyIds.includes(s.specialtyId));
   return sizeOk && specOk;
 }
@@ -87,7 +90,7 @@ export class CatalogService {
   private readonly inflight = new Map<string, Promise<unknown>>();
 
   async categories() {
-    const all = await this.prisma.category.findMany({ orderBy: { position: 'asc' } });
+    const all = await this.prisma.category.findMany({ orderBy: [{ position: 'asc' }, { name: 'asc' }] });
     return all
       .filter((c) => !c.parentId)
       .map((c) => ({ id: c.id, name: c.name, slug: c.slug, children: all.filter((x) => x.parentId === c.id).map((x) => ({ id: x.id, name: x.name, slug: x.slug })) }));
@@ -508,7 +511,7 @@ export class CatalogService {
     if (!p) throw new NotFoundException({ message: 'Товар не найден или снят с продажи' });
     const variants = [...p.variants].sort((a, b) => sizeRank(a.size) - sizeRank(b.size));
     const promo = variants.find((v) => v.salePromotion)?.salePromotion;
-    const recommended = fit ? { size: fit.sizeFor(p.category.slot), heightRange: fit.heightRange } : null;
+    const recommended = fit ? { size: fit.sizeFor(p.category.slot).size, heightRange: fit.heightRange, heightCm: fit.heightCm } : null;
     const reviews = await this.reviewSummary(p.id);
     return {
       reviews,

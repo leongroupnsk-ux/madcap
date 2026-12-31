@@ -57,10 +57,17 @@ describe('админка: справочники', () => {
     d = (await post('colors', { name: 'Хаки тест', hex: '#6b8e23', colorFamily: 'green' }).expect(201)).body;
     expect(d.colors.find((c: any) => c.name === 'Хаки тест').hex).toBe('#6B8E23');
 
+    // Цвет, заданный клиникой в премиум-анкете, не удалить: капсула молча стала бы разноцветной
+    const khaki = d.colors.find((c: any) => c.name === 'Хаки тест').id;
+    const guest = await makeUser(app, 'premium@example.ru');
+    await guest.put('/api/premium/answers').set('Origin', ORIGIN).send({ dressCode: 'clinic', dressColorIds: [khaki] }).expect(200);
+    expect((await del(`colors/${khaki}`)).status).toBe(409);
+    await prisma.premiumAnswers.deleteMany();
+
     // Объединение дублей бренда: товары переезжают, дубль удаляется
     const { supplierId } = await makeSupplier(app, admin, 'owner@sup.ru', '7707083893');
     const [a, b] = await Promise.all([prisma.brand.create({ data: { name: 'Медтекс', slug: 'medteks-1' } }), prisma.brand.create({ data: { name: 'МедТекс', slug: 'medteks-2' } })]);
-    const cat = await prisma.category.findFirstOrThrow();
+    const cat = await prisma.category.findFirstOrThrow({ where: { slug: 'kostyumy' } });
     await prisma.product.create({ data: { supplierId, brandId: a.id, categoryId: cat.id, title: 'Т', slug: 't-1', gender: 'unisex' } });
     expect((await del(`brands/${a.id}`)).status).toBe(409);
     await admin.post(`/api/admin/dictionaries/brands/${a.id}/merge`).set('Origin', ORIGIN).send({ intoId: b.id }).expect(200);

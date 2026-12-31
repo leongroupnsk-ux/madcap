@@ -53,7 +53,7 @@ describe('рассылка покупателям по акции (ТЗ §7.7, �
     const brand = await prisma.brand.create({ data: { name: 'МедТекс', slug: 'medteks' } });
     const product = await prisma.product.create({
       data: {
-        supplierId: sup.supplierId, brandId: brand.id, categoryId: (await prisma.category.findFirstOrThrow()).id, title: 'Костюм «Хирург»', slug: 'kostyum-hirurg',
+        supplierId: sup.supplierId, brandId: brand.id, categoryId: (await prisma.category.findFirstOrThrow({ where: { slug: 'kostyumy' } })).id, title: 'Костюм «Хирург»', slug: 'kostyum-hirurg',
         gender: 'unisex', moderationStatus: 'published', publishedAt: new Date(),
         variants: { create: [{ sku: 'K-M', size: 'M', colorId: (await prisma.color.findFirstOrThrow()).id, price: 500000, stock: 5 }] },
       },

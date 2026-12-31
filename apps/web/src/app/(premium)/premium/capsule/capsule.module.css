@@ -1,0 +1,16 @@
+/* Пометки у вещи и список того, чего в капсуле нет */
+.note {
+  font: 500 11px/14px var(--font-sans);
+  color: #4a5a54;
+}
+.gaps {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  font: 400 13px/18px var(--font-sans);
+}
+.gaps a {
+  color: inherit;
+}

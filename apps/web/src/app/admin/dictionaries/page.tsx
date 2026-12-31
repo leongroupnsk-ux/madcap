@@ -1,6 +1,6 @@
 'use client';
 
-import { CAPSULE_SLOTS, COLOR_FAMILIES, DEFAULT_SIZE_CHART, PACK_FIELDS } from '@aesculap/shared';
+import { CAPSULE_PLACES, CAPSULE_SLOTS, COLOR_FAMILIES, DEFAULT_SIZE_CHART, PACK_FIELDS } from '@aesculap/shared';
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip, Field, Modal } from '@/components/ui';
@@ -331,9 +331,9 @@ export default function AdminDictionariesPage() {
                     Состав капсулы (пусто — стандартный)
                   </div>
                   <div className={s.chips}>
-                    {Object.entries(CAPSULE_SLOTS).map(([id, label]) => (
+                    {CAPSULE_PLACES.map((id) => (
                       <Chip key={id} active={edit.slots.includes(id)} onClick={() => set({ slots: edit.slots.includes(id) ? edit.slots.filter((x) => x !== id) : [...edit.slots, id] })}>
-                        {label}
+                        {CAPSULE_SLOTS[id]}
                       </Chip>
                     ))}
                   </div>

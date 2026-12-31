@@ -1,16 +1,18 @@
 'use client';
 
-import { BUDGETS, CAPSULE_WEIGHTS, COLOR_TYPES, DEFAULT_CAPSULE_WEIGHTS, SHOE_SIZES, SIZES, capsuleWeightsSchema, type CapsuleWeightKey, type CapsuleWeights } from '@aesculap/shared';
+import { BUDGETS, CAPSULE_SLOTS, CAPSULE_WEIGHTS, COLOR_TYPES, DEFAULT_CAPSULE_WEIGHTS, SHOE_SIZES, SIZES, capsuleWeightsSchema, type CapsuleWeightKey, type CapsuleWeights } from '@aesculap/shared';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
+import { Coverage } from './Coverage';
 
 type Group = { id: string; name: string; specialties: { id: string; name: string }[] };
-type Item = { slot: string; title: string | null; brand: string | null; color: string | null; size: string | null; price: number | null; score: number | null };
-type Result = { ms: number; variants: { variantNo: number; total: number; overBudget: boolean; explanations: string[]; items: Item[] }[] };
+type Item = { slot: string; title: string | null; brand: string | null; color: string | null; size: string | null; heightRange: string | null; near: boolean; price: number | null; score: number | null };
+type Result = { ms: number; variants: { variantNo: number; total: number; overBudget: boolean; explanations: string[]; items: Item[]; gaps: { slot: string; reason: string }[] }[] };
 
-const SLOT: Record<string, string> = { top: 'Топ', pants: 'Брюки', gown: 'Халат', shoes: 'Обувь', accessory: 'Аксессуар' };
+const SLOT: Record<string, string> = CAPSULE_SLOTS;
+const REASON: Record<string, string> = { budget: 'не вошло в бюджет', color: 'нет в цвете клиники', height: 'нет ростовки', shoe_size: 'не указан размер обуви', none: 'нет в размере' };
 const rub = (k: number) => `${(k / 100).toLocaleString('ru-RU')} ₽`;
 const asText = (w: CapsuleWeights) => Object.fromEntries(Object.entries(w).map(([k, v]) => [k, String(v)])) as Record<CapsuleWeightKey, string>;
 
@@ -18,14 +20,20 @@ const asText = (w: CapsuleWeights) => Object.fromEntries(Object.entries(w).map((
 export default function AdminCapsulePage() {
   const [weights, setWeights] = useState<Record<CapsuleWeightKey, string> | null>(null);
   const [groups, setGroups] = useState<Group[]>([]);
-  const [quiz, setQuiz] = useState({ gender: 'female', heightCm: '170', sizeTop: 'M', sizeBottom: 'M', sizeShoes: '38', colorType: 'summer', budgetRange: '10_15', specialtyIds: [] as string[] });
+  const [colors, setColors] = useState<{ id: string; name: string }[]>([]);
+  const [quiz, setQuiz] = useState({ gender: 'female', heightCm: '170', sizeTop: 'M', sizeBottom: 'M', sizeShoes: '38', colorType: 'summer', budgetRange: '10_15', specialtyIds: [] as string[], dressColorIds: [] as string[] });
   const [result, setResult] = useState<Result | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
 
   useEffect(() => {
     api<CapsuleWeights>('/admin/capsule/weights').then((w) => setWeights(asText(w))).catch((e) => setMsg({ tone: 'error', text: isApiError(e) ? e.message : 'Ошибка' }));
-    api<{ specialtyGroups: Group[] }>('/dictionaries').then((d) => setGroups(d.specialtyGroups));
+    api<{ specialtyGroups: Group[]; colors: { id: string; name: string }[] }>('/dictionaries')
+      .then((d) => {
+        setGroups(d.specialtyGroups);
+        setColors(d.colors);
+      })
+      .catch(() => setMsg({ tone: 'error', text: 'Справочники не загрузились — обновите страницу' }));
   }, []);
   if (!weights) return msg ? <Alert tone="error">{msg.text}</Alert> : null;
 
@@ -60,7 +68,7 @@ export default function AdminCapsulePage() {
     const w = parsed();
     if (!w) return;
     if (!quiz.specialtyIds.length) return setMsg({ tone: 'error', text: 'Выберите специальность' });
-    const r = await call(() => api<Result>('/admin/capsule/try', { ...quiz, weights: w }));
+    const r = await call(() => api<Result>('/admin/capsule/try', { ...quiz, sizeShoes: quiz.sizeShoes || null, dressCode: quiz.dressColorIds.length ? 'clinic' : 'free', weights: w }));
     if (r) setResult(r);
   };
   const sel = (key: keyof typeof quiz, label: string, options: readonly (readonly [string, string])[]) => (
@@ -103,7 +111,7 @@ export default function AdminCapsulePage() {
               <Field label="Рост, см" type="number" value={quiz.heightCm} onChange={(e) => setQuiz({ ...quiz, heightCm: e.target.value })} />
               {sel('sizeTop', 'Размер верха', SIZES.map((x) => [x, x] as const))}
               {sel('sizeBottom', 'Размер низа', SIZES.map((x) => [x, x] as const))}
-              {sel('sizeShoes', 'Обувь', SHOE_SIZES.map((x) => [x, x] as const))}
+              {sel('sizeShoes', 'Обувь (российский)', [['', 'Не указан'], ...SHOE_SIZES.map((x) => [x, x] as const)])}
               {sel('colorType', 'Цветотип', Object.entries(COLOR_TYPES).map(([k, v]) => [k, v.label] as const))}
               {sel('budgetRange', 'Бюджет', BUDGETS.map((b) => [b.id, b.label] as const))}
             </div>
@@ -116,6 +124,20 @@ export default function AdminCapsulePage() {
                     <label key={sp.id} style={{ display: 'flex', gap: 4, alignItems: 'center', fontSize: 14 }}>
                       <input type="checkbox" checked={on} onChange={() => setQuiz({ ...quiz, specialtyIds: on ? quiz.specialtyIds.filter((x) => x !== sp.id) : [...quiz.specialtyIds, sp.id] })} />
                       {sp.name}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+            <div style={{ marginTop: 12 }}>
+              <span className={s.muted}>Цвет задаёт клиника (ничего не отмечено — выбор свободный)</span>
+              <div className={s.chips} style={{ marginTop: 6 }}>
+                {colors.map((c) => {
+                  const on = quiz.dressColorIds.includes(c.id);
+                  return (
+                    <label key={c.id} style={{ display: 'flex', gap: 4, alignItems: 'center', fontSize: 14 }}>
+                      <input type="checkbox" checked={on} onChange={() => setQuiz({ ...quiz, dressColorIds: on ? quiz.dressColorIds.filter((x) => x !== c.id) : [...quiz.dressColorIds, c.id] })} />
+                      {c.name}
                     </label>
                   );
                 })}
@@ -149,9 +171,20 @@ export default function AdminCapsulePage() {
                         <tr key={i.slot}>
                           <td>{SLOT[i.slot] ?? i.slot}</td>
                           <td>{i.title ? <>{i.title} <span className={s.muted}>· {i.brand}</span></> : <span className={s.muted}>не подобрано</span>}</td>
-                          <td className={s.muted}>{i.color ? `${i.color}, ${i.size}` : ''}</td>
+                          <td className={s.muted}>
+                            {[i.color, i.size, i.heightRange].filter(Boolean).join(', ')}
+                            {i.near && ' — соседняя ростовка'}
+                          </td>
                           <td>{i.price != null ? rub(i.price) : ''}</td>
                           <td>{i.score ?? ''}</td>
+                        </tr>
+                      ))}
+                      {v.gaps.map((g) => (
+                        <tr key={g.slot}>
+                          <td>{SLOT[g.slot] ?? g.slot}</td>
+                          <td colSpan={4} className={s.muted}>
+                            пусто: {REASON[g.reason] ?? g.reason}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -176,6 +209,7 @@ export default function AdminCapsulePage() {
           </section>
         </div>
       </div>
+      <Coverage />
     </>
   );
 }

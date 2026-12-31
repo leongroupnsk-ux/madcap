@@ -47,7 +47,7 @@ const PAGES: { name: string; path: string; ready: (page: Page) => Promise<void>;
     // Остаток («в наличии: N шт.») и срок акции меняются
     extra: (p) => [p.locator('[class*="product_stock"]'), p.locator('[class*="product_promo"]')],
   },
-  { name: 'quiz-step-1', path: '/quiz/1', ready: (p) => expect(p.getByRole('heading', { name: 'Для кого подбираем?' })).toBeVisible() },
+  { name: 'quiz-step-1', path: '/quiz/1', ready: (p) => expect(p.getByRole('button', { name: 'Далее →' })).toBeVisible() },
   { name: 'premium', path: '/premium', ready: (p) => expect(p.getByRole('heading', { level: 1 })).toBeVisible() },
   { name: 'how', path: '/how', ready: (p) => expect(p.getByRole('heading', { level: 1 })).toBeVisible() },
 ];

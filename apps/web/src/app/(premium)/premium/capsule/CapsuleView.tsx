@@ -1,25 +1,29 @@
 'use client';
 
 import { formatRub, plural } from '@aesculap/shared/format';
+import { ONE_SIZE } from '@aesculap/shared/sizes';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { PremiumLogo } from '@/components/premium/PremiumLogo';
 import s from '@/components/premium/premium.module.css';
+import { QuizConflict } from '@/components/quiz/parts';
 import { readChoice, usePremiumQuiz, writeChoice, type CapsuleChoice } from '@/components/premium/usePremiumQuiz';
 import { useEscape } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
+import x from './capsule.module.css';
 import { LeadModal } from './LeadModal';
 import { imgSet, type ImageSet } from '@/lib/image';
 
 export type Item = {
   slot: string; slotLabel: string; productId: string; variantId: string; slug: string; title: string; brand: string;
-  color: string; colorHex: string; size: string; price: number; oldPrice: number | null; image: string | null; imageSet?: ImageSet | null;
+  color: string; colorHex: string; size: string; heightRange: string | null; notes: string[]; price: number; oldPrice: number | null; image: string | null; imageSet?: ImageSet | null;
 };
 export type PremiumCapsule = {
   variantNo: number; variants: number; title: string; note: string; size: string | null;
-  items: (Item & { alternatives: Item[] })[]; count: number; total: number; budget: number | null; overBudget: boolean; explanations: string[];
+  items: (Item & { alternatives: Item[] })[]; gaps: { slot: string; slotLabel: string; reason: string; text: string }[]; count: number; total: number; budget: number | null; overBudget: boolean; explanations: string[];
 };
 
+const BODY = ['top', 'pants', 'suit', 'dress'];
 const STEP = 189; // ширина карточки 177 + зазор 12
 
 /** Премиум-капсула (кадр .Premium-capsule): варианты 01–03, замена вещи, итог и «Оставить заявку». */
@@ -36,34 +40,43 @@ export function CapsuleView() {
 
   useEffect(() => setChoice(readChoice()), []);
 
+  const update = (c: CapsuleChoice) => {
+    setChoice(c);
+    writeChoice(c);
+  };
+  /** Ответ на прежний выбор может прийти позже нового */
+  const last = useRef(0);
   const load = useCallback(
     async (c: CapsuleChoice) => {
+      const n = ++last.current;
       setLoading(true);
       setError(null);
       try {
         const res = await api<PremiumCapsule>('/premium/capsule', { answers: q.answers, variantNo: c.variantNo, overrides: c.overrides[c.variantNo] ?? {} });
+        if (n !== last.current) return;
         setCap(res);
+        // Вариантов стало меньше, и сервер показал другой: замены покупателя переходят к нему, иначе их не увидит менеджер
+        if (res.variantNo !== c.variantNo) update({ variantNo: res.variantNo, overrides: { ...c.overrides, [res.variantNo]: c.overrides[c.variantNo] ?? c.overrides[res.variantNo] ?? {} } });
       } catch (e) {
-        setError(isApiError(e) ? e.message : 'Нет связи с сервером');
+        if (n === last.current) setError(isApiError(e) ? e.message : 'Нет связи с сервером');
       } finally {
-        setLoading(false);
+        if (n === last.current) setLoading(false);
       }
     },
     [q.answers],
   );
 
   useEffect(() => {
+    if (q.conflict) return;
     if (q.ready && q.completed) void load(choice);
     else if (q.ready) setLoading(false);
-  }, [q.ready, q.completed, choice, load]);
+  }, [q.ready, q.completed, q.conflict, choice, load]);
 
-  const update = (c: CapsuleChoice) => {
-    setChoice(c);
-    writeChoice(c);
-  };
   const pickVariant = (n: number) => update({ ...choice, variantNo: n });
-  const choose = (slot: string, variantId: string) => {
-    const cur = choice.overrides[choice.variantNo] ?? {};
+  const choose = ({ slot, variantId }: Item) => {
+    // Костюм и платье закрывают и верх, и низ: прежний выбор на этих местах с ними не уживается, и наоборот
+    const drop = !BODY.includes(slot) ? [] : slot === 'top' || slot === 'pants' ? ['suit', 'dress'] : BODY;
+    const cur = Object.fromEntries(Object.entries(choice.overrides[choice.variantNo] ?? {}).filter(([k]) => !drop.includes(k)));
     update({ ...choice, overrides: { ...choice.overrides, [choice.variantNo]: { ...cur, [slot]: variantId } } });
     setReplace(null);
   };
@@ -90,24 +103,58 @@ export function CapsuleView() {
     </footer>
   );
 
+  // Чьи ответы брать — тех, что в аккаунте, или только что данные на этом устройстве: от этого зависит капсула и заявка
+  if (q.conflict)
+    return (
+      <div className={s.quizBg} style={{ minHeight: '100svh' }}>
+        {header}
+        <div className={s.container}>
+          <QuizConflict s={s} q={q} />
+        </div>
+        {footer}
+      </div>
+    );
   if (!q.ready || (loading && !cap)) return <div className={s.quizBg} style={{ minHeight: '100svh' }}>{header}</div>;
 
   if (!q.completed || error || !cap || !cap.items.length) {
+    // Сбой — не «пройдите анкету заново»: о ней мы сейчас просто не знаем
+    const lost = q.completed ? Boolean(error) : q.who === 'unknown' || Boolean(q.problem?.offline);
+    const expired = !q.completed && q.who === 'expired';
     return (
       <div className={s.quizBg} style={{ minHeight: '100svh' }}>
         {header}
         <div className={s.container}>
           <div className={s.emptyState}>
             <span className={s.eyebrow}>ПЕРСОНАЛЬНАЯ КАПСУЛА</span>
-            <h1 className={s.title}>{!q.completed ? 'Сначала пройдите анкету' : 'Пока не из чего собрать'}</h1>
+            <h1 className={s.title}>{lost ? 'Не получилось загрузить' : expired ? 'Сессия закончилась' : !q.completed ? 'Сначала пройдите анкету' : 'Пока не из чего собрать'}</h1>
             <p className={s.lead}>
-              {!q.completed
+              {lost
+                ? `${error ?? 'Нет связи с сервером'}. Ваши ответы на месте — попробуйте ещё раз.`
+                : expired
+                ? 'Войдите, чтобы увидеть капсулу: ваши ответы хранятся в аккаунте.'
+                : !q.completed
                 ? 'Семь коротких шагов — и мы соберём капсулу из премиальной коллекции под ваш размер, цвет и бюджет.'
-                : (error ?? 'В премиальной коллекции сейчас нет вещей в вашем размере. Измените параметры или загляните позже.')}
+                : 'В премиальной коллекции сейчас нет вещей в вашем размере. Измените параметры или загляните позже.'}
             </p>
-            <Link href={q.completed ? '/premium/quiz/7' : '/premium/quiz/1'} className={s.btn}>
-              {q.completed ? 'изменить анкету' : 'пройти анкету'} <span className={s.arrow}>→</span>
-            </Link>
+            {lost ? (
+              <button type="button" className={s.btn} onClick={() => (error ? load(choice) : q.retry())}>
+                повторить
+              </button>
+            ) : expired ? (
+              <Link href="/login?next=/premium/capsule" className={s.btn}>
+                войти <span className={s.arrow}>→</span>
+              </Link>
+            ) : (
+              <Link href={q.completed ? '/premium/quiz/7' : '/premium/quiz/1'} className={s.btn}>
+                {q.completed ? 'изменить анкету' : 'пройти анкету'} <span className={s.arrow}>→</span>
+              </Link>
+            )}
+            {/* За общим компьютером может быть уже другой человек */}
+            {expired && (
+              <Link href="/premium/quiz/1" className={s.monoLink}>
+                пройти анкету заново
+              </Link>
+            )}
           </div>
         </div>
         {footer}
@@ -151,8 +198,8 @@ export function CapsuleView() {
                 </div>
                 {cap.variants > 1 && (
                   <button type="button" className={s.rebuild} onClick={() => pickVariant((cap.variantNo % cap.variants) + 1)}>
-                    Пересобрать
-                    <br />с другой цветовой группой
+                    Показать
+                    <br />другой вариант
                   </button>
                 )}
               </div>
@@ -184,6 +231,21 @@ export function CapsuleView() {
               <img src="/design/premium/arrow-left.svg" width={20} height={20} alt="" />
             </button>
           </div>
+          {cap.gaps.length > 0 && (
+            <ul className={x.gaps} aria-label="Чего нет в капсуле">
+              {cap.gaps.map((g) => (
+                <li key={g.slot}>
+                  <b>{g.slotLabel}</b> — {g.text.charAt(0).toLocaleLowerCase('ru') + g.text.slice(1)}
+                  {g.reason === 'shoe_size' && (
+                    <>
+                      {' · '}
+                      <Link href="/premium/quiz/2">указать размер</Link>
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
           <div className={s.capFoot}>
             <div className={s.total}>
               <div className={s.totalText}>
@@ -217,7 +279,7 @@ export function CapsuleView() {
         </div>
       </div>
       {footer}
-      {replace && <ReplaceDialog item={replace} onClose={() => setReplace(null)} onChoose={(v) => choose(replace.slot, v)} />}
+      {replace && <ReplaceDialog item={replace} onClose={() => setReplace(null)} onChoose={choose} />}
       {lead && <LeadModal cap={cap} answers={q.answers} overrides={choice.overrides[cap.variantNo] ?? {}} onClose={() => setLead(false)} />}
     </div>
   );
@@ -238,7 +300,12 @@ export function ProductCard({ item, onReplace, asButton }: { item: Item; onRepla
       <span className={s.pcardBody}>
         <span className={s.pcardSlot}>{item.slotLabel}</span>
         <span className={s.pcardTitle}>{item.title}</span>
-        <span className={s.pcardMeta}>{item.slot === 'accessory' ? item.color : `${item.color} · ${item.size}`}</span>
+        <span className={s.pcardMeta}>{[item.color, item.size === ONE_SIZE ? null : item.size, item.heightRange].filter(Boolean).join(' · ')}</span>
+        {item.notes.map((n) => (
+          <span key={n} className={x.note}>
+            {n}
+          </span>
+        ))}
         <span className={s.pcardPrice}>
           {formatRub(item.price)}
           {item.oldPrice && item.oldPrice > item.price && <s>{formatRub(item.oldPrice)}</s>}
@@ -253,7 +320,7 @@ export function ProductCard({ item, onReplace, asButton }: { item: Item; onRepla
   );
 }
 
-function ReplaceDialog({ item, onClose, onChoose }: { item: Item & { alternatives: Item[] }; onClose: () => void; onChoose: (variantId: string) => void }) {
+function ReplaceDialog({ item, onClose, onChoose }: { item: Item & { alternatives: Item[] }; onClose: () => void; onChoose: (item: Item) => void }) {
   useEscape(onClose);
   return (
     <div className={s.overlay} onClick={onClose}>
@@ -269,7 +336,7 @@ function ReplaceDialog({ item, onClose, onChoose }: { item: Item & { alternative
         </div>
         <div className={s.altGrid}>
           {item.alternatives.map((a) => (
-            <button key={a.variantId} type="button" className={s.altCard} onClick={() => onChoose(a.variantId)} aria-label={`Выбрать ${a.title}, ${a.color}`}>
+            <button key={a.variantId} type="button" className={s.altCard} onClick={() => onChoose(a)} aria-label={`Выбрать ${a.title}, ${a.color}`}>
               <ProductCard item={a} asButton />
             </button>
           ))}

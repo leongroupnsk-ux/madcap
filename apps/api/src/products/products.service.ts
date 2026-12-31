@@ -4,7 +4,8 @@ import { Prisma, type Product, type ProductMedia, type ProductRevision, type Pro
 import { AuditService } from '../common/audit.service';
 import { retryDeadlock } from '../common/deadlock';
 import { repriceSales } from '../promotions/price';
-import { readFile } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
+import { formatOf } from '../common/images';
 import { PrismaService } from '../common/prisma.service';
 import { StockService } from '../common/stock.service';
 import { shortId, slugify } from '../common/slug';
@@ -445,11 +446,14 @@ export class ProductsService {
     return this.get(supplier.id, id);
   }
 
-  /** file.path — временный файл загрузки: видео не читается в память целиком */
-  async addMedia(supplier: Supplier, id: string, file: { path: string; size: number; mimetype: string }) {
+  /** file.path — временный файл загрузки: по его началу видно, фото это или видео, и видео не читается в память целиком */
+  async addMedia(supplier: Supplier, id: string, file: { path: string; size: number }) {
     await this.load(supplier.id, id);
-    if (file.mimetype === 'video/mp4') await this.media.addVideo(id, file.path);
-    else if (/^image\/(jpeg|png|webp|heic|heif|avif)$/.test(file.mimetype)) {
+    const fd = await open(file.path);
+    const head = await fd.read(Buffer.alloc(64), 0, 64, 0).finally(() => fd.close());
+    const format = formatOf(head.buffer.subarray(0, head.bytesRead));
+    if (format === 'mp4') await this.media.addVideo(id, file.path);
+    else if (format) {
       if (file.size > MAX_PHOTO_MB * 1048576) throw new BadRequestException({ message: `Фото больше ${MAX_PHOTO_MB} МБ` });
       await this.media.addPhoto(id, await readFile(file.path));
     }

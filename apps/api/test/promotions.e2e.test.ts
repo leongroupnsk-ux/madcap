@@ -36,7 +36,7 @@ describe('акции, уведомления, дашборд', () => {
     const brand = await prisma.brand.create({ data: { name: 'МедТекс', slug: 'medteks' } });
     const p = await prisma.product.create({
       data: {
-        supplierId: sup.supplierId, brandId: brand.id, categoryId: (await prisma.category.findFirstOrThrow()).id, title: 'Костюм «Хирург»', slug: `k-${Date.now()}`,
+        supplierId: sup.supplierId, brandId: brand.id, categoryId: (await prisma.category.findFirstOrThrow({ where: { slug: 'kostyumy' } })).id, title: 'Костюм «Хирург»', slug: `k-${Date.now()}`,
         gender: 'unisex', moderationStatus: 'published', publishedAt: new Date(),
         variants: { create: [{ sku: 'K-M', size: 'M', colorId: (await prisma.color.findFirstOrThrow()).id, price: 500000, stock: 5 }] },
       },

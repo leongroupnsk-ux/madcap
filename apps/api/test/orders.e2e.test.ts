@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mskInput } from '@aesculap/shared';
 import type { INestApplication } from '@nestjs/common';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrismaService } from '../src/common/prisma.service';
 import { OrdersService } from '../src/orders/orders.service';
 import { FakePaymentsProvider } from '../src/payments/fake.provider';
@@ -30,7 +30,7 @@ describe('заказ, оплата, доставка, возвраты и вып
 
   async function product(supplierId: string, title: string, price: number, stock: number) {
     const brand = await prisma.brand.upsert({ where: { name: 'МедТекс' }, update: {}, create: { name: 'МедТекс', slug: 'medteks' } });
-    const cat = await prisma.category.findFirstOrThrow();
+    const cat = await prisma.category.findFirstOrThrow({ where: { slug: 'kostyumy' } });
     const color = await prisma.color.findFirstOrThrow();
     const p = await prisma.product.create({
       data: {
@@ -78,6 +78,9 @@ describe('заказ, оплата, доставка, возвраты и вып
   it('корзина: хранится у вошедшего, проверка показывает цену, остаток и недоступность', async () => {
     await buyer.put('/api/cart').set('Origin', ORIGIN).send({ lines: lines() }).expect(200);
     expect((await buyer.get('/api/cart')).body.lines).toHaveLength(2);
+    // Две вкладки отправляют корзину одновременно — ни одна не получает отказ
+    const both = await Promise.all([1, 2, 3, 4].map(() => buyer.put('/api/cart').set('Origin', ORIGIN).send({ lines: lines() })));
+    expect(both.map((r) => r.status)).toEqual([200, 200, 200, 200]);
     await prisma.productVariant.update({ where: { id: vb }, data: { stock: 0 } });
     const res = await agent(app).post('/api/cart/check').set('Origin', ORIGIN).send({ lines: lines() }).expect(200);
     expect(res.body.items.find((i: any) => i.variantId === va)).toMatchObject({ available: true, price: 400000, stock: 3 });
@@ -213,6 +216,28 @@ describe('заказ, оплата, доставка, возвраты и вып
     expect(back).toHaveLength(2);
     expect(back.reduce((sum, r) => sum + r.amount, 0)).toBe(o.total);
     for (const r of back) expect(r).toMatchObject({ status: 'succeeded', reason: 'Повторный или поздний платёж' });
+  });
+
+  it('платёжный сервис не ответил: заказ отменён, вещи снова в наличии, корзина у покупателя осталась', async () => {
+    await buyer.put('/api/cart').set('Origin', ORIGIN).send({ lines: lines() }).expect(200);
+    const broken = vi.spyOn(app.get(OrdersService).payments, 'createPayment').mockRejectedValueOnce(new Error('таймаут'));
+    const res = await buyer.post('/api/orders').set('Origin', ORIGIN).send(checkout());
+    broken.mockRestore();
+    expect(res.status).toBeGreaterThanOrEqual(500);
+    expect((await prisma.order.findFirstOrThrow()).status).toBe('cancelled');
+    expect([await stock(va), await stock(vb)]).toEqual([3, 2]);
+    expect((await buyer.get('/api/cart')).body.lines).toHaveLength(2);
+    // Пока создаётся платёж, с телефона положили ещё одну вещь: она остаётся, убираем только заказанное
+    const extra = await product(supA.supplierId, 'Бейдж', 300, 5);
+    const { payments } = app.get(OrdersService);
+    const create = payments.createPayment.bind(payments);
+    const slow = vi.spyOn(payments, 'createPayment').mockImplementationOnce(async (input) => {
+      await buyer.put('/api/cart').set('Origin', ORIGIN).send({ lines: [...lines(), { variantId: extra, qty: 1 }] }).expect(200);
+      return create(input);
+    });
+    await order();
+    slow.mockRestore();
+    expect((await buyer.get('/api/cart')).body.lines).toMatchObject([{ variantId: extra, qty: 1 }]);
   });
 
   it('неуспешная оплата → повторная попытка новым платежом', async () => {

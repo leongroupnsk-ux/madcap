@@ -10,11 +10,11 @@ import { api, isApiError } from '@/lib/api';
 import { CreateOrder } from './CreateOrder';
 import { Thread, type TelegramInfo, type ThreadMessage } from './Thread';
 
-type CapItem = { slot: string; slotLabel: string; slug: string; title: string; brand: string; color: string; size: string; price: number; oldPrice: number | null };
+type CapItem = { slot: string; slotLabel: string; slug: string; title: string; brand: string; color: string; size: string; heightRange?: string | null; notes?: string[]; price: number; oldPrice: number | null };
 type View = {
   id: string; no: number; name: string; phone: string; contact: keyof typeof PREMIUM_CONTACTS; status: PremiumLeadStatus; managerComment: string | null; createdAt: string; updatedAt: string;
   userEmail: string | null; capsule: { variantNo: number; title: string; size: string | null; total: number; budget: number | null; items: CapItem[] };
-  answers: PremiumAnswers; workplaces: string[]; budgetLabel: string | null;
+  answers: PremiumAnswers; dressColors?: string[]; workplaces: string[]; budgetLabel: string | null;
   order: { number: string; status: string; total: number } | null;
   telegram: TelegramInfo; whatsappUrl: string; messages: ThreadMessage[];
 };
@@ -49,6 +49,7 @@ export default function AdminPremiumLeadPage() {
     ['Рост / вес', `${v(a.heightCm, ' см')} / ${v(a.weightKg, ' кг')}`],
     ['Размеры', `верх ${v(a.sizeTop)} · низ ${v(a.sizeBottom)} · обувь ${v(a.sizeShoes)}`],
     ['Тип фигуры', v(bodyTypeOf(a.sizeTop, a.sizeBottom))],
+    ['Цвет формы', a.dressCode === 'clinic' ? `задаёт клиника: ${d.dressColors?.join(', ') || '—'}` : a.dressCode === 'free' ? 'выбирает свободно' : '—'],
     ['Цветотип', ct ? COLOR_TYPES[ct].label : '—'],
     ['Где работает', d.workplaces.join(', ') || '—'],
     ['Бюджет', v(d.budgetLabel)],
@@ -97,7 +98,12 @@ export default function AdminPremiumLeadPage() {
                         <div className={s.muted}>{it.brand}</div>
                       </td>
                       <td>
-                        {it.color} · {it.size}
+                        {[it.color, it.size, it.heightRange].filter(Boolean).join(' · ')}
+                        {it.notes?.map((n) => (
+                          <div key={n} className={s.muted}>
+                            {n}
+                          </div>
+                        ))}
                       </td>
                       <td>{formatRub(it.price)}</td>
                     </tr>

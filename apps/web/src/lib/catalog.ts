@@ -68,7 +68,7 @@ export type ReviewsPage = { summary: ReviewSummary; page: number; pages: number;
 export type ProductDetails = {
   fits?: boolean;
   reviews?: ReviewSummary;
-  recommended?: { size: string | null; heightRange: string | null } | null;
+  recommended?: { size: string | null; heightRange: string | null; heightCm: number | null } | null;
   id: string; slug: string; title: string; brand: { name: string; slug: string };
   sizeChart: { clothes: { columns: string[]; rows: string[][] }; shoes: { columns: string[]; rows: string[][] } };
   category: { name: string; slug: string; slot: string | null; parent: { name: string; slug: string } | null };

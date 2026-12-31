@@ -118,7 +118,8 @@ export class DashboardService {
       SELECT
         (SELECT COUNT(*) FROM buyer_profiles WHERE "quizStartedAt" >= now() - interval '30 days')::int AS started,
         (SELECT COUNT(*) FROM buyer_profiles WHERE "quizCompletedAt" >= now() - interval '30 days')::int AS completed,
-        (SELECT COUNT(DISTINCT "userId") FROM capsules WHERE "builtAt" >= now() - interval '30 days')::int AS capsules`);
+        -- Капсула пересобирается и позже, поэтому считаем её только у прошедших анкету за эти же 30 дней
+        (SELECT COUNT(DISTINCT c."userId") FROM capsules c JOIN buyer_profiles p ON p."userId" = c."userId" WHERE p."quizCompletedAt" >= now() - interval '30 days')::int AS capsules`);
     return { started: num(r.started), completed: num(r.completed), capsules: num(r.capsules) };
   }
 

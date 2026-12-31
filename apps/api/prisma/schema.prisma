@@ -158,8 +158,10 @@ model BuyerProfile {
   hair            String?
   eyes            String?
   colorType       String?
-  /// Предусмотрено на случай решения по дресс-коду клиники (ТЗ §14)
+  /// Кто выбирает цвет формы: free — покупатель, clinic — клиника (dressColorIds), NULL — не спрашивали
   dressCode       String?
+  /// Цвета, заданные клиникой: верх и низ капсулы — только в них. Не пусто тогда и только тогда, когда dressCode = clinic
+  dressColorIds   String[]  @default([]) @db.Uuid
   budgetRange     String?
   completenessPct Int       @default(0)
   /// Анкета пройдена до шага «Создать мой профиль»
@@ -740,9 +742,14 @@ model Capsule {
   userId       String   @db.Uuid
   variantNo    Int
   total        Int
-  /// Причины рекомендации для блока «Почему мы рекомендуем»
+  /// Причины рекомендации писала прежняя версия подбора; теперь они считаются при показе — по вещам, которые в капсуле сейчас
   explanations Json     @default("[]")
+  /// Когда прочитана анкета, по которой собрано: правка анкеты позже этого момента — повод пересобрать
   builtAt      DateTime @default(now())
+  /// Версия правил подбора: капсулы прежней версии пересобираются при открытии
+  engine       Int      @default(1)
+  /// Какие закреплённые вещи пропали при сборке. Живёт до следующей правки капсулы покупателем
+  notice       String?
   updatedAt    DateTime @updatedAt
 
   user  User          @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -759,16 +766,22 @@ model CapsuleItem {
   position     Int     @default(0)
   productId    String? @db.Uuid
   variantId    String? @db.Uuid
-  /// Топ-4 замены: [{ productId, variantId }]
+  /// Замены хранила прежняя версия подбора; теперь они считаются в момент открытия окна
   alternatives Json    @default("[]")
   /// Выбрано покупателем вручную — пересборка не трогает
   pinned       Boolean @default(false)
+  /// Ответы анкеты, при которых вещь закрепили (пол, размер, рост, дресс-код — что важно для её места): пока они те же, выбор не оспариваем
+  pinnedFor    String?
+  /// Почему место пусто: budget, color, height, shoe_size, none
+  gap          String?
 
   capsule Capsule         @relation(fields: [capsuleId], references: [id], onDelete: Cascade)
   product Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
   variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
 
   @@unique([capsuleId, slot])
+  @@index([variantId])
+  @@index([productId])
   @@map("capsule_items")
 }
 

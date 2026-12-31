@@ -9,7 +9,7 @@ const PAGES: { name: string; path: string; ready: (page: Page) => Promise<void> 
   { name: 'каталог', path: '/catalog', ready: (p) => expect(p.locator('main a[href^="/product/"]').first()).toBeVisible() },
   { name: 'товар', path: PRODUCT, ready: (p) => expect(p.getByRole('button', { name: 'Добавить в корзину' })).toBeVisible() },
   { name: 'корзина (пустая)', path: '/cart', ready: (p) => expect(p.getByText('В корзине пока пусто.')).toBeVisible() },
-  { name: 'анкета, шаг 1', path: '/quiz/1', ready: (p) => expect(p.getByRole('heading', { name: 'Для кого подбираем?' })).toBeVisible() },
+  { name: 'анкета, шаг 1', path: '/quiz/1', ready: (p) => expect(p.getByRole('button', { name: 'Далее →' })).toBeVisible() },
   { name: 'премиум', path: '/premium', ready: (p) => expect(p.getByRole('heading', { level: 1 })).toBeVisible() },
   { name: 'вход', path: '/login', ready: (p) => expect(p.getByRole('button', { name: 'Войти' })).toBeVisible() },
   { name: 'регистрация', path: '/register', ready: (p) => expect(p.getByRole('button', { name: 'Создать аккаунт' })).toBeVisible() },

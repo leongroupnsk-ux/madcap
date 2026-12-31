@@ -21,9 +21,12 @@ test('премиум: лендинг → анкета 7 шагов → капс�
   await page.getByLabel('Размер низа').selectOption('M');
   await next();
 
-  // 3 — цветотип можно пропустить
+  // 3 — цвет формы; цветотип по желанию
   await expect(page).toHaveURL(/\/premium\/quiz\/3$/);
-  await page.getByRole('button', { name: 'Пропустить' }).click();
+  await next();
+  await expect(page.getByText('Выберите вариант')).toBeVisible();
+  await page.getByRole('radio', { name: 'Выбираю свободно' }).check();
+  await next();
 
   // 4 — где работаете: первая группа
   await expect(page).toHaveURL(/\/premium\/quiz\/4$/);
@@ -46,6 +49,7 @@ test('премиум: лендинг → анкета 7 шагов → капс�
   await expect(page).toHaveURL(/\/premium\/quiz\/7$/);
   await expect(page.getByRole('heading', { name: 'Всё выглядит верно?' })).toBeVisible();
   await expect(page.getByText('Мария · Женский · 35 лет')).toBeVisible();
+  await expect(page.getByText('Выбираю свободно')).toBeVisible();
   await audit(page);
   await page.getByRole('button', { name: 'Создать мой профиль →' }).click();
   await expect(page.getByRole('heading', { name: 'Ваш персональный профиль готов' })).toBeVisible();

@@ -15,7 +15,7 @@ import { OrdersService } from '../orders/orders.service';
 /** Ссылка на оплату уходит письмом — покупателю нужно больше 30 минут; резерв держится сутки */
 export const PREMIUM_PAY_HOURS = 24;
 
-type SnapshotItem = { slot: string; slotLabel: string; variantId: string; title: string; brand: string; color: string; size: string; price: number };
+type SnapshotItem = { slot: string; slotLabel: string; variantId: string; title: string; brand: string; color: string; size: string; heightRange?: string | null; notes?: string[]; price: number };
 
 const msk = (d: Date) => d.toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', dateStyle: 'short', timeStyle: 'short' });
 
@@ -61,7 +61,7 @@ export class PremiumOrderService {
     const items = snapshot.map((i) => {
       const c = checked.find((x) => x.variantId === i.variantId);
       return {
-        slotLabel: i.slotLabel, variantId: i.variantId, title: i.title, brand: i.brand, color: i.color, size: i.size,
+        slotLabel: i.slotLabel, variantId: i.variantId, title: i.title, brand: i.brand, color: i.color, size: i.size, heightRange: i.heightRange ?? null, notes: i.notes ?? [],
         snapshotPrice: i.price, price: c?.price ?? null, available: Boolean(c?.available), stock: c?.stock ?? 0,
         supplier: c ? { id: c.supplier.id, name: c.supplier.name, city: c.supplier.city } : null,
       };

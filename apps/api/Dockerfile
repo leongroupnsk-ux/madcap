@@ -22,7 +22,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg openssl 
  && useradd --system --uid 10001 --home /app app && mkdir -p /data/storage && chown app /data/storage
 WORKDIR /app
 COPY --from=build --chown=app /out ./
+COPY --from=build /repo/apps/api/test/fixtures/heic/p3.heic /tmp/check.heic
 USER app
+# Без рабочего декодера HEIC владельцы iPhone не загрузят ни одного фото, а сайт выглядел бы исправным: такой образ не собираем
+RUN node -e "require('./dist/common/images').photoToWebp(require('fs').readFileSync('/tmp/check.heic'), 'не фото').then((b) => console.log('HEIC декодируется, WebP', b.length, 'байт'))"
 ENV NODE_ENV=production API_PORT=4100 STORAGE_LOCAL_DIR=/data/storage
 EXPOSE 4100
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD node -e "fetch('http://127.0.0.1:4100/api/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

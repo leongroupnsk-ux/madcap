@@ -449,8 +449,9 @@ describe('импорт: фид поставщика', () => {
     const { specialtyGroups } = await dictionaries(buyer);
     const saved = await buyer.put('/api/me/profile').set('Origin', ORIGIN).send({ gender: 'female', name: 'Анна', age: 30, heightCm: 172, sizeTop: 'L', specialtyIds: [specialtyGroups[0].specialties[0].id], budgetRange: 'gt25', complete: true });
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
-    const capsule = await prisma.capsuleItem.findMany({ where: { slot: 'gown' }, include: { variant: true } });
-    const offered = new Set(capsule.flatMap((i) => [i.variantId, ...(i.alternatives as { variantId: string }[]).map((a) => a.variantId)]));
+    const capsule = await prisma.capsuleItem.findMany({ where: { slot: 'gown' } });
+    const alternatives = (await buyer.get('/api/me/capsule/1/gown/alternatives')).body as { variantId: string }[];
+    const offered = new Set([...capsule.map((i) => i.variantId), ...alternatives.map((a) => a.variantId)]);
     const skus = (await prisma.productVariant.findMany({ where: { id: { in: [...offered].filter((x): x is string => !!x) } } })).map((v) => v.sku).sort();
     expect(skus).toEqual(['A', 'D']);
 

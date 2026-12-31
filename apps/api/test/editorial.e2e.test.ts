@@ -24,7 +24,7 @@ describe('журнал редакции площадки', () => {
     const { agent: sup, supplierId } = await makeSupplier(app, admin, 'owner@sup.ru', '7707083893');
     await prisma.supplier.update({ where: { id: supplierId }, data: { payoutStatus: 'active' } });
     const brand = await prisma.brand.create({ data: { name: 'Б', slug: 'b' } });
-    const cat = await prisma.category.findFirstOrThrow();
+    const cat = await prisma.category.findFirstOrThrow({ where: { slug: 'kostyumy' } });
     const color = await prisma.color.findFirstOrThrow();
     const product = await prisma.product.create({
       data: { supplierId, brandId: brand.id, categoryId: cat.id, title: 'Костюм', slug: 'k-ed', gender: 'unisex', moderationStatus: 'published', publishedAt: new Date(), variants: { create: { sku: 'K', size: 'M', colorId: color.id, price: 100000, stock: 3 } } },

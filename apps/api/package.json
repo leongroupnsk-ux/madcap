@@ -53,6 +53,7 @@
     "fast-xml-parser": "^5.12.1",
     "ioredis": "^6.0.0",
     "jszip": "^3.10.2",
+    "libheif-js": "1.23.7",
     "nodemailer": "^10.6.11",
     "prisma": "^6.19.3",
     "reflect-metadata": "^0.2.2",

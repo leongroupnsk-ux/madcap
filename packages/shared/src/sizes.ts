@@ -1,6 +1,8 @@
 // Без zod, как format.ts: размеры нужны странице товара, а схемы и zod ей в браузере не нужны (docs/PERF.md)
 
 export const SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL'] as const;
+/** Российские размеры обуви: европейский обычно на 1 больше */
+export const SHOE_SIZES = ['35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '46'] as const;
 export const HEIGHT_RANGES = ['158–164', '164–170', '170–176', '176–182', '182–188'] as const;
 
 /**
@@ -271,6 +273,28 @@ export const fitsSize = (size: string, wanted: string | null | undefined) => !wa
 /** Без ростовки вещь подходит любому росту */
 export const fitsHeight = (height: string | null | undefined, wanted: string | null | undefined) => !height || !wanted || heightSet(wanted).has(height);
 
+/**
+ * На сколько сантиметров вещь не по росту: 0 — подходит (границы ростовки входят в неё, рост 170 — это и 164–170, и 170–176),
+ * больше нуля — длиннее, меньше — короче. Без ростовки вещь подходит любому росту.
+ */
+export function heightGap(range: string | null | undefined, cm: number | null | undefined): number {
+  if (!range || !cm) return 0;
+  const [lo, hi = lo] = parts(range).map(Number);
+  if (!(lo > 0) || !(hi > 0)) return 0;
+  return cm < lo ? lo - cm : cm > hi ? hi - cm : 0;
+}
+
+/** Крайний рост анкеты: ниже и выше ростовок почти не шьют, поэтому соседнюю ищем дальше. Подшить можно, удлинить нельзя */
+const LOW = HEIGHTS[0][0];
+const HIGH = HEIGHTS.at(-1)![1];
+/** Соседняя ростовка: её предлагаем, если точной нет */
+export const isNearHeight = (gap: number, cm: number) => (gap >= 0 ? gap <= (cm < LOW ? 18 : 6) : -gap <= (cm > HIGH ? 12 : 6));
+/** Рост вне обычной сетки: у вещи без ростовки длину стоит уточнить */
+export const isRareHeight = (cm: number | null | undefined) => Boolean(cm) && (cm! < LOW || cm! > HIGH);
+/** Как может быть записана точная или соседняя ростовка: для отбора в базе */
+export const heightLabelsNear = (cm: number): string[] =>
+  GRID.flatMap(([a], i) => GRID.slice(i).map(([, b]) => `${a}–${b}`)).filter((r) => isNearHeight(heightGap(r, cm), cm));
+
 /** Порядок на витрине: буквенные по шкале, двойной — сразу после своего меньшего, затем обувь по числу */
 export function sizeRank(size: string): number {
   const [a, b] = parts(size.toUpperCase());
@@ -310,8 +334,9 @@ const forKids = (name: string) => KIDS.test(name.replace(OF_KIDS, ' ').replace(K
 /** Что означают числа в размере — зависит от категории, а у одежды ещё и от того, детская ли она. sizes — размеры, которые у карточки уже есть */
 export const sizeKind = (slot: string | null | undefined, name = '', sizes: string[] = []): Pick<SizeOptions, 'shoes' | 'accessory' | 'kids'> => ({
   shoes: slot === 'shoes',
-  accessory: slot === 'accessory',
-  kids: (slot !== 'shoes' && forKids(name)) || (slot !== 'shoes' && slot !== 'accessory' && byChildHeight(sizes)),
+  // Шапочке, как и бейджу, размер одежды не нужен: у неё обхват головы или его нет вовсе
+  accessory: slot === 'accessory' || slot === 'headwear',
+  kids: (slot !== 'shoes' && forKids(name)) || (slot !== 'shoes' && slot !== 'accessory' && slot !== 'headwear' && byChildHeight(sizes)),
 });
 
 /** Подсказка к полю, где поставщик пишет размер */

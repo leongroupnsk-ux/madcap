@@ -169,10 +169,12 @@ export class OrdersService {
     if (input.saveAddresses) await this.saveAddresses(user.id, Object.values(input.delivery));
     await this.notifyZeroStock(checked.map((l) => l.variantId)).catch((e: Error) => this.logger.warn(`остаток 0: ${e.message}`));
     if (!user.phone) await this.prisma.user.update({ where: { id: user.id }, data: { phone: input.recipient.phone } });
-    if (!opts.keepCart) await this.prisma.cartItem.deleteMany({ where: { userId: user.id } });
 
     try {
       const confirmationUrl = await this.startPayment(order, order.id);
+      // Только теперь: не создался платёж — заказ отменён, и корзина остаётся у покупателя. Убираем заказанное, а не всё:
+      // пока создавался платёж, с телефона могли положить ещё одну вещь
+      if (!opts.keepCart) await this.prisma.cartItem.deleteMany({ where: { userId: user.id, variantId: { in: checked.map((l) => l.variantId) } } }).catch((e: Error) => this.logger.warn(`корзина после заказа ${order.number}: ${e.message}`));
       return { number: order.number, confirmationUrl, id: order.id, expiresAt: order.expiresAt };
     } catch (e) {
       await this.cancelUnpaid(order.id, 'Платёж не создан');

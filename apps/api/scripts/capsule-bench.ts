@@ -2,7 +2,7 @@
  * Приёмка подбора (ТЗ §13, этап 3): 20 тестовых анкет дают капсулы в бюджете и размере, сборка ≤ 2 с.
  * На нагрузочной базе (50 000 вариантов): DATABASE_URL=…/aesculap_load pnpm --filter @aesculap/api capsule:bench
  */
-import { BUDGETS, type ProfileUpdate } from '@aesculap/shared';
+import { BUDGETS, DEFAULT_CAPSULE_WEIGHTS, ONE_SIZE, fitsSize, sizeForSlot, type ProfileUpdate } from '@aesculap/shared';
 import { PrismaClient } from '@prisma/client';
 import { CapsuleService } from '../src/me/capsule.service';
 
@@ -11,7 +11,7 @@ if (!(process.env.DATABASE_URL ?? '').includes('_load')) {
   console.error('Только на базе *_load');
   process.exit(1);
 }
-const svc = new CapsuleService(prisma as never, { publicUrl: (k: string | null) => k } as never);
+const svc = new CapsuleService(prisma as never, { publicUrl: (k: string | null) => k, cardSet: () => null } as never, { capsuleWeights: async () => DEFAULT_CAPSULE_WEIGHTS } as never);
 
 const TOPS = ['XS', 'S', 'M', 'L', 'XL'];
 const SHOES = ['36', '37', '38', '39', '40', '41', '42', '43'];
@@ -35,10 +35,10 @@ async function main() {
     const t = Date.now();
     await svc.build(user.id);
     const ms = Date.now() - t;
-    const cap = await svc.get(user, 1);
+    const cap = (await svc.get(user, 1))!;
     const items = cap.items.filter((x) => x.variant);
     const budgetMax = budget.max ? budget.max * 100 : Infinity;
-    const sizeOk = items.every((x) => (x.slot === 'shoes' ? x.variant!.size === p.sizeShoes : x.slot === 'pants' ? x.variant!.size === p.sizeBottom : x.slot === 'accessory' || x.variant!.size === p.sizeTop));
+    const sizeOk = items.every((x) => x.variant!.size === ONE_SIZE || fitsSize(x.variant!.size, sizeForSlot(p, x.slot).size));
     const ok = ms <= 2000 && cap.total <= budgetMax && sizeOk && items.length >= 2;
     if (!ok) fails++;
     rows.push(`${ok ? '✓' : '✗'} анкета ${String(i + 1).padStart(2)} · ${budget.label.padEnd(16)} · ${items.length} вещей · ${(cap.total / 100).toLocaleString('ru-RU')} ₽ · размеры ${sizeOk ? 'ок' : 'НЕ ТЕ'} · ${ms} мс`);

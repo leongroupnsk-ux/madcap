@@ -1,6 +1,7 @@
 import { ArgumentsHost, Catch, HttpException } from '@nestjs/common';
 import { BaseExceptionFilter, HttpAdapterHost } from '@nestjs/core';
 import type { Request } from 'express';
+import { explainTooBig } from '../common/upload';
 import { ErrorAlertsService, routeOf } from './error-alerts.service';
 
 /** Ошибки разбора тела (http-errors: 400, 413, 415) — не HttpException; Nest отвечает их кодом statusCode, так же считаем и мы */
@@ -33,6 +34,6 @@ export class ErrorAlertsFilter extends BaseExceptionFilter {
       const message = exception instanceof Error ? `${exception.name}: ${exception.message}` : String(exception);
       void this.alerts.report({ source: 'api', where: `${req.method} ${route}`, message });
     }
-    super.catch(exception, host);
+    super.catch(explainTooBig(exception, req), host);
   }
 }

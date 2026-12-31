@@ -1,5 +1,5 @@
 import { NotificationsService } from '../notifications/notifications.service';
-import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { MAX_PHOTOS, MIN_PHOTOS, PACK_FIELDS, normalizeHeight, normalizeSize, plural, sizeExample, toKopecks, type ImportMappingInput } from '@aesculap/shared';
 import { Prisma, type ImportJob, type ImportStatus, type ProductVariant, type Supplier, type User } from '@prisma/client';
 import { createHash } from 'node:crypto';
@@ -657,11 +657,15 @@ export class ImportService implements OnModuleInit {
     try {
       await this.media.addPhotoFromUrl(d.productId, d.url, d.index);
     } catch (e) {
-      // Чужой сервер не ответил — попробуем позже; в отчёт пишем, когда попытки кончились
-      if (e instanceof RemoteFetchError && e.transient && !last) throw e;
-      const message = e instanceof RemoteFetchError || e instanceof BadRequestException ? (e instanceof BadRequestException ? String((e.getResponse() as { message?: string }).message) : e.message) : 'не удалось обработать';
+      // Чужой сервер не ответил или декодер HEIC занят — попробуем позже; в отчёт пишем, когда попытки кончились
+      const transient = e instanceof RemoteFetchError ? e.transient : e instanceof HttpException && e.getStatus() === HttpStatus.TOO_MANY_REQUESTS;
+      // Сломалось у нас (декодер, хранилище, база): тоже пробуем ещё, а в конце — тревога. P2003 — товар тем временем удалили
+      const ours = !(e instanceof RemoteFetchError) && !(e instanceof HttpException) && (e as { code?: string }).code !== 'P2003';
+      if ((transient || ours) && !last) throw e;
+      const message = e instanceof RemoteFetchError ? e.message : e instanceof HttpException ? String((e.getResponse() as { message?: string }).message) : 'не удалось обработать';
       const entry = JSON.stringify([{ row: 0, field: 'photos', message: `${d.url} — ${message}`, level: 'warning' }]);
       await this.prisma.$executeRaw`UPDATE import_jobs SET "photoErrors" = "photoErrors" || ${entry}::jsonb WHERE id = ${d.jobId}::uuid AND jsonb_array_length("photoErrors") < ${MAX_PHOTO_ERRORS}`;
+      if (ours) throw e;
     }
   }
 
