@@ -12,6 +12,13 @@ type Point = { code: string; address: string };
 const ROOM = { flat: 'Кв./офис', entrance: 'Подъезд', floor: 'Этаж', intercom: 'Домофон' } as const;
 const EMPTY: Place = { street: '', flat: '', entrance: '', floor: '', intercom: '', comment: '' };
 
+/** Что нового сказал СДЭК */
+const news = (was: Shipment, now: Shipment) => {
+  if (!now.cdekUuid) return 'Накладной в СДЭК больше нет. Поставщик уже знает, что её нужно оформить заново';
+  if (now.status !== was.status) return `Статус СДЭК обновлён: ${SHIPMENT_STATUS_LABEL[now.status]}`;
+  return now.trackNo !== was.trackNo ? `Появился трек-номер ${now.trackNo}, посылка ещё не сдана` : 'Статус СДЭК не изменился';
+};
+
 /** Адрес, пока посылка у поставщика, и статус из СДЭК, не дожидаясь ежечасного опроса */
 export function ParcelActions({ o, sh, onChange }: { o: Order; sh: Shipment; onChange: (o: Order) => void }) {
   const [open, setOpen] = useState(false);
@@ -37,12 +44,7 @@ export function ParcelActions({ o, sh, onChange }: { o: Order; sh: Shipment; onC
           <Button
             variant="outline"
             disabled={busy}
-            onClick={() =>
-              void act(`${path}/refresh`, {}, (fresh) => {
-                const status = fresh.shipments.find((x) => x.no === sh.no)!.status;
-                return status === sh.status ? 'Статус СДЭК не изменился' : `Статус СДЭК обновлён: ${SHIPMENT_STATUS_LABEL[status]}`;
-              })
-            }
+            onClick={() => void act(`${path}/refresh`, {}, (fresh) => news(sh, fresh.shipments.find((x) => x.no === sh.no)!))}
           >
             Обновить статус СДЭК
           </Button>
@@ -57,7 +59,7 @@ export function ParcelActions({ o, sh, onChange }: { o: Order; sh: Shipment; onC
           errors={errors}
           onClose={() => (reset(), setOpen(false))}
           onSave={async (body) => {
-            if (await act(`${path}/address`, body, 'Адрес изменён, покупателю отправлено письмо', 'PUT')) setOpen(false);
+            if (await act(`${path}/address`, body, 'Адрес изменён, покупателю уйдёт письмо об этом', 'PUT')) setOpen(false);
           }}
         />
       )}

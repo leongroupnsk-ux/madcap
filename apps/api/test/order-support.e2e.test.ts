@@ -354,6 +354,9 @@ describe('работа поддержки в заказе', () => {
       // «Заказ оплачен» ещё раз — поставщикам о заказе второй раз не говорим
       const paid = await told(() => resend(o, 'paid').expect(200));
       expect([paid.mails.length, paid.notices.length]).toEqual([1, 0]);
+      // Обещанная дата прошла: повторять обещание нельзя
+      await shop.prisma.shipment.update({ where: { id: o.id }, data: { eta: new Date(Date.now() - DAY) } });
+      expect((await letters(o)).map((l) => l.id)).toEqual([list[1]!.id]);
     });
 
     it('неактуальное, несказанное и чужое письмо не отправить; всё вручено — «оплачен» уже не предлагаем', async () => {

@@ -238,8 +238,9 @@ export class OrderSupportService {
   }
 
   private async letters(o: Pick<Full, 'id' | 'number' | 'status' | 'total' | 'paidNotifiedAt'> & { shipments: Shipment[] }) {
-    // «Заказ оплачен» обещает даты доставки: когда всё вручено, обещать нечего
-    const paid = o.status === 'paid' && o.paidNotifiedAt && o.shipments.some((s) => inHand(s) || ['handed_over', 'in_transit', 'ready_for_pickup'].includes(s.status)) ? paidLetter(o) : null;
+    // «Заказ оплачен» обещает дату доставки: всё вручено или дата прошла — обещать нечего
+    const ahead = o.shipments.some((s) => s.eta && s.eta > new Date() && (inHand(s) || ['handed_over', 'in_transit', 'ready_for_pickup'].includes(s.status)));
+    const paid = o.status === 'paid' && o.paidNotifiedAt && ahead ? paidLetter(o) : null;
     return [...(paid ? [{ id: PAID, no: null, title: MAIL_TEMPLATES[paid.key].title, at: o.paidNotifiedAt!, ...paid }] : []), ...(await this.news.letters(o.id))];
   }
 

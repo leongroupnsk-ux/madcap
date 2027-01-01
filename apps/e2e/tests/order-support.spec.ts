@@ -61,7 +61,7 @@ test('поддержка в заказе на телефоне: получате
   await audit(page);
   await recipient.getByRole('button', { name: 'Сохранить' }).press('Enter');
   await expect(recipient).toBeHidden();
-  await expect(page.getByText('Данные изменены, покупателю отправлено письмо')).toBeVisible();
+  await expect(page.getByText('Данные изменены, покупателю уйдёт письмо об этом')).toBeVisible();
   await expect(page.getByRole('link', { name: '+79120001122' })).toBeVisible();
 
   // Адрес: другой пункт в том же городе
@@ -72,7 +72,7 @@ test('поддержка в заказе на телефоне: получате
   await audit(page);
   await address.getByRole('button', { name: 'Сохранить адрес' }).click();
   await expect(address).toBeHidden();
-  await expect(page.getByText('Адрес изменён, покупателю отправлено письмо')).toBeVisible();
+  await expect(page.getByText('Адрес изменён, покупателю уйдёт письмо об этом')).toBeVisible();
 
   await page.getByLabel('Новая заметка').fill('Просил не звонить до обеда');
   await page.getByRole('button', { name: 'Добавить' }).click();
@@ -84,7 +84,7 @@ test('поддержка в заказе на телефоне: получате
 
   // Тестовый СДЭК с каждым опросом продвигает посылку на шаг
   await page.getByRole('button', { name: 'Обновить статус СДЭК' }).click();
-  await expect(page.getByText(/^Статус СДЭК (обновлён|не изменился)/)).toBeVisible();
+  await expect(page.getByText(/^(Статус СДЭК (обновлён|не изменился)|Появился трек-номер)/)).toBeVisible();
   const order = async () => (await (await support.request.get(`/api/admin/orders/${number}`)).json()).shipments[0] as { status: string; cdekUuid: string; items: { id: string }[]; returns: { id: string }[] };
   const { cdekUuid: uuid, items: bought } = await order();
   for (let i = 0; i < 8 && (await order()).status !== 'delivered'; i++) await post(buyer.request, baseURL!, '/delivery/cdek-webhook', { type: 'ORDER_STATUS', uuid, attributes: { code: 'TEST' } });

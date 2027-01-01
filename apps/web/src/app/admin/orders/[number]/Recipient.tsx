@@ -76,7 +76,7 @@ export function Recipient({ o, onChange }: { o: Order; onChange: (o: Order) => v
             style={{ display: 'grid', gap: 12 }}
             onSubmit={async (e) => {
               e.preventDefault();
-              if (await act('/recipient', changed, 'Данные изменены, покупателю отправлено письмо', 'PUT')) setForm(null);
+              if (await act('/recipient', changed, 'Данные изменены, покупателю уйдёт письмо об этом', 'PUT')) setForm(null);
             }}
           >
             <p className={s.muted} style={{ margin: 0 }}>
