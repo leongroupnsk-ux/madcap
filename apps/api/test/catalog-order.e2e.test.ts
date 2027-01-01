@@ -1,6 +1,8 @@
 import type { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrismaService } from '../src/common/prisma.service';
+import { catalogChanged } from '../src/storefront/catalog-cache';
+import { RedisService } from '../src/common/redis.service';
 import { arrange, recommendedScore, type Place } from '../src/storefront/ranking';
 import { ORIGIN, agent, bootApp, makeSupplier, makeUser, resetDb, type Agent } from './helpers';
 
@@ -193,6 +195,51 @@ describe('порядок товаров в каталоге', () => {
     // «Рекомендуемые»: старый товар с продажами поднимается над более новыми без них
     const all = await titles();
     expect(all.indexOf('Продаётся')).toBeLessThan(all.indexOf('Отменили'));
+  });
+
+  it('между страницами товары не теряются и не повторяются: просмотры и правки каталога не сдвигают порядок в течение дня', async () => {
+    const list = [];
+    for (let i = 0; i < 45; i++) list.push(await product(`Т${String(i).padStart(2, '0')}`, 40 + i, { supplierId: [a, b, c][i % 3]!.supplierId }));
+    process.env.CATALOG_CACHE = 'on';
+    try {
+      for (const sort of [undefined, 'popular']) {
+        const first = await titles({ sort, perPage: 15 });
+        // Товар со второй страницы посмотрели, а каталог тем временем изменился: очередь страниц посчитается заново
+        const seen = list[sort ? 20 : 17]!;
+        await agent(app).get(`/api/catalog/products/${seen.slug}`).set('User-Agent', 'Mozilla/5.0 Chrome/130.0 Safari/537.36').expect(200);
+        await vi.waitFor(async () => expect(await prisma.productDailyStat.count({ where: { productId: seen.id } })).toBe(1), { timeout: 3000 });
+        await catalogChanged(app.get(RedisService));
+        const all = [...first, ...(await titles({ sort, perPage: 15, page: 2 })), ...(await titles({ sort, perPage: 15, page: 3 }))];
+        expect(all, sort).toHaveLength(45);
+        expect([...new Set(all)].sort(), sort).toEqual(list.map((p) => p.title));
+      }
+    } finally {
+      process.env.CATALOG_CACHE = 'off';
+    }
+  });
+
+  it('добавление в корзину — одно на покупателя и товар в сутки: повторы и количество товар не поднимают', async () => {
+    const pushed = await product('Добавляют по кругу', 30);
+    const liked = await product('Добавили двое', 31, { supplierId: b.supplierId });
+    const buyer = await makeUser(app, 'buyer@example.ru');
+    const put = (who: Agent, ...lines: [P, number][]) => who.put('/api/cart').set('Origin', ORIGIN).send({ lines: lines.map(([p, qty]) => ({ variantId: p.variants[0].id, qty })) }).expect(200);
+    for (let i = 1; i <= 5; i++) {
+      await put(buyer, [pushed, i]);
+      await put(buyer);
+    }
+    await put(buyer, [liked, 1]);
+    await put(await makeUser(app, 'other@example.ru'), [liked, 1]);
+    const adds = async () => Object.fromEntries((await prisma.productDailyStat.findMany({ include: { product: true } })).map((s) => [s.product.title, s.cartAdds]));
+    expect(await adds()).toEqual({ 'Добавляют по кругу': 1, 'Добавили двое': 2 });
+    expect(await titles({ sort: 'popular' })).toEqual(['Добавили двое', 'Добавляют по кругу']);
+    // Без Redis проверить повтор нечем — добавление считается
+    const soft = vi.spyOn(app.get(RedisService), 'soft').mockResolvedValue(null);
+    try {
+      await put(buyer, [pushed, 1]);
+    } finally {
+      soft.mockRestore();
+    }
+    expect(await adds()).toMatchObject({ 'Добавляют по кругу': 2 });
   });
 
   it('сотрудники поставщика не поднимают свой товар: покупки, избранное, просмотры, корзина', async () => {

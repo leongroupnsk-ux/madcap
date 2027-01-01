@@ -34,6 +34,8 @@ export function CatalogView({ data, basePath, params, title, crumbs, chips }: Pr
   };
   // В разделе нет товаров совсем: фильтры и сортировка ничего не дали бы
   const bare = data.category?.empty;
+  // «Распродажа» открывается из меню как раздел: фильтров покупатель не ставил, и убирать ему нечего
+  const noSale = params.sale === '1' && active === 1 && !params.q;
   return (
     <div className={`container ${c.page}`}>
       {crumbs.length > 1 && (
@@ -93,10 +95,10 @@ export function CatalogView({ data, basePath, params, title, crumbs, chips }: Pr
               ?
             </p>
           ) : (
-            <p>Ничего не нашли. Попробуйте убрать часть фильтров.</p>
+            <p>{noSale ? 'Сейчас нет товаров со скидкой.' : 'Ничего не нашли. Попробуйте убрать часть фильтров.'}</p>
           )}
           <Link href={basePath} className={c.chip}>
-            Сбросить фильтры
+            {!noSale ? 'Сбросить фильтры' : data.category ? 'Посмотреть весь раздел' : 'Посмотреть весь каталог'}
           </Link>
         </div>
       ) : (

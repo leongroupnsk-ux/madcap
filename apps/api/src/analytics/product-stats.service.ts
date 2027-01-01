@@ -8,6 +8,8 @@ const BOT_UA = /bot\b|bot\/|crawl|spider|slurp|yandex(?!browser|searchbrowser)[a
 export const isBotUserAgent = (ua: string | undefined) => !ua?.trim() || BOT_UA.test(ua);
 /** Повторный просмотр того же товара той же сессией в пределах часа не считается */
 const VIEW_DEDUP_S = 3600;
+/** Товар, который покупатель уже добавлял в корзину, в пределах суток не считается: ни количество, ни «убрал и вернул» */
+const CART_DEDUP_S = 86_400;
 
 /**
  * Лёгкие счётчики для аналитики поставщика: агрегат «товар × день (по Москве)» — просмотры карточки и добавления
@@ -49,12 +51,21 @@ export class ProductStatsService {
     await this.bump([productId], 'views');
   }
 
-  /** Добавления в корзину вошедшего покупателя (корзина гостя живёт в браузере и попадает сюда при входе); свои товары поставщика не считаются */
+  /**
+   * Добавления в корзину вошедшего покупателя (корзина гостя живёт в браузере и попадает сюда при входе): одно на товар в сутки.
+   * Свои товары поставщика не считаются. Без Redis повтор не проверить — добавление засчитывается.
+   */
   async cartAdds(productIds: string[], userId: string) {
     if (!productIds.length) return;
     try {
       const own = await this.prisma.product.findMany({ where: { id: { in: productIds }, supplier: { members: { some: { userId } } } }, select: { id: true } });
-      await this.bump(productIds.filter((id) => !own.some((p) => p.id === id)), 'cartAdds');
+      const subject = sha256(`cart:${userId}`).slice(0, 32);
+      const fresh: string[] = [];
+      for (const id of new Set(productIds)) {
+        if (own.some((p) => p.id === id)) continue;
+        if ((await this.redis.soft(async (c) => (await c.set(`ca:${id}:${subject}`, '1', 'EX', CART_DEDUP_S, 'NX')) === 'OK')) !== false) fresh.push(id);
+      }
+      await this.bump(fresh, 'cartAdds');
     } catch (e) {
       this.logger.warn(`cartAdds: ${(e as Error).message}`);
     }

@@ -72,6 +72,8 @@ export type ProductDetails = {
   fits?: boolean;
   /** Раскуплен: ни одного варианта в наличии, можно только подписаться на поступление */
   soldOut: boolean;
+  /** Раздел с похожими товарами в наличии — для раскупленного; null — такого нет */
+  similar: { name: string; slug: string } | null;
   reviews?: ReviewSummary;
   recommended?: { size: string | null; heightRange: string | null; heightCm: number | null } | null;
   id: string; slug: string; title: string; brand: { name: string; slug: string };
