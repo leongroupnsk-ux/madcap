@@ -69,6 +69,8 @@ export type ReviewsPage = { summary: ReviewSummary; page: number; pages: number;
 
 export type ProductDetails = {
   fits?: boolean;
+  /** Раскуплен: ни одного варианта в наличии, можно только подписаться на поступление */
+  soldOut: boolean;
   reviews?: ReviewSummary;
   recommended?: { size: string | null; heightRange: string | null; heightCm: number | null } | null;
   id: string; slug: string; title: string; brand: { name: string; slug: string };

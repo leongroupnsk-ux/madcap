@@ -16,3 +16,9 @@ export const thumbKey = (m: { storageKey: string } | undefined) => (m ? m.storag
 
 /** Выборка фото для витрины: только одобренные фотографии */
 export const PHOTOS = { where: { approved: true, type: 'photo' as const }, orderBy: [{ isMain: 'desc' as const }, { position: 'asc' as const }] };
+
+/**
+ * Ролик показываем, только когда его откроет любой телефон (products/video.ts). null — загружен до появления этой проверки и ещё ждёт
+ * её: остаётся на странице, как раньше. У фото состояния нет
+ */
+export const PLAYABLE = { OR: [{ videoState: null }, { videoState: 'ready' as const }] };

@@ -2,7 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
 import { effective, shown } from '../promotions/price';
-import { visibleWhere } from '../storefront/catalog.service';
+import { listedWhere } from '../storefront/catalog.service';
 import { PHOTOS, photosFor, thumbKey } from '../storefront/media-pick';
 
 /** Сколько товаров держим в избранном */
@@ -57,14 +57,14 @@ export class FavoritesService {
   async cards(ids: string[]) {
     const list = [...new Set(ids)].slice(0, FAVORITES_LIMIT);
     if (!list.length) return [];
-    const [rows, visible] = await Promise.all([
+    const [rows, listed] = await Promise.all([
       this.prisma.product.findMany({
         where: { id: { in: list }, ...WAS_ON_SALE },
         include: { brand: { select: { name: true } }, media: PHOTOS, variants: { include: { color: true } } },
       }),
-      this.prisma.product.findMany({ where: { AND: [{ id: { in: list } }, visibleWhere()] }, select: { id: true } }),
+      this.prisma.product.findMany({ where: { AND: [{ id: { in: list } }, listedWhere()] }, select: { id: true } }),
     ]);
-    const ok = new Set(visible.map((v) => v.id));
+    const ok = new Set(listed.map((v) => v.id));
     const byId = new Map(rows.map((r) => [r.id, r]));
     return list
       .map((id) => byId.get(id))
@@ -84,6 +84,8 @@ export class FavoritesService {
           ...shown(best),
           color: best.color.name,
           available: ok.has(p.id) && inStock.length > 0,
+          /** Есть ли у товара страница: у раскупленного есть, у снятого с продажи — нет */
+          listed: ok.has(p.id),
         };
       });
   }

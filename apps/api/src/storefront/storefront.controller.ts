@@ -67,7 +67,8 @@ export class StorefrontController {
     // Счётчик просмотров для аналитики поставщика. Страницу запрашивает сервер Next.js — настоящий User-Agent
     // браузера он передаёт в X-Client-UA (lib/server-api.ts); запрос из браузера напрямую — свой User-Agent.
     const ua = (req.headers['x-client-ua'] as string | undefined) ?? req.headers['user-agent'];
-    void this.stats.viewOnce(p.id, { sid: req.cookies?.sid, ip: req.ip, ua: ua?.slice(0, 400) });
+    // Раскупленный не считаем: купить его нельзя, и такие просмотры занижали бы конверсию, хотя дело не в карточке
+    if (!p.soldOut) void this.stats.viewOnce(p.id, { sid: req.cookies?.sid, ip: req.ip, ua: ua?.slice(0, 400) });
     return p;
   }
 

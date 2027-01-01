@@ -11,7 +11,7 @@ import { CARD_SIZES, imgSet, type ImageSet } from '@/lib/image';
 import p from '../profile.module.css';
 import { EmptyArt } from '@/components/EmptyArt';
 
-type Item = { id: string; slug: string; title: string; brand: string; image: string | null; imageSet: ImageSet | null; price: number; oldPrice: number | null; color: string; available: boolean };
+type Item = { id: string; slug: string; title: string; brand: string; image: string | null; imageSet: ImageSet | null; price: number; oldPrice: number | null; color: string; available: boolean; /** У товара есть страница: раскупленный — да, снятый с продажи — нет */ listed: boolean };
 type Sub = { id: string; variantId: string; product: { title: string; slug: string }; onSite: boolean; variant: string; createdAt: string };
 
 /** Страница «Избранное» (макета нет — в стиле профиля): карточки с удалением и пометкой «нет в наличии» */
@@ -81,7 +81,7 @@ export function Favorites({ signedIn }: { signedIn: boolean }) {
               {i.image ? <img {...imgSet(i.imageSet, CARD_SIZES, i.image)} alt="" loading="lazy" decoding="async" /> : <span className={r.favNoImg} />}
               <div className={r.favBody}>
                 <span className={r.favMeta}>{i.brand}</span>
-                {i.available ? (
+                {i.listed ? (
                   <Link href={`/product/${i.slug}`} className={r.favTitle}>
                     {i.title}
                   </Link>
@@ -98,9 +98,9 @@ export function Favorites({ signedIn }: { signedIn: boolean }) {
                   <span className={r.outBadge}>Нет в наличии</span>
                 )}
                 <div className={r.favActions}>
-                  {i.available && (
+                  {i.listed && (
                     <Link href={`/product/${i.slug}`} className={r.textBtn}>
-                      Выбрать размер
+                      {i.available ? 'Выбрать размер' : 'Сообщить о поступлении'}
                     </Link>
                   )}
                   <button type="button" className={r.textBtnMuted} onClick={() => void toggleFavorite(i.id)} aria-label={`Убрать «${i.title}» из избранного`}>

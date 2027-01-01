@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ProductDetails } from '@/lib/catalog';
 import { STAGE_SIZES, imgSet } from '@/lib/image';
 import p from './product.module.css';
@@ -48,7 +48,8 @@ export function Gallery({ media: all, title, initialColorId }: { media: ProductD
       </div>
       <div
         className={p.stage}
-        onTouchStart={(e) => setTouchX(e.touches[0].clientX)}
+        // На видео не листаем: палец водит по полосе перемотки. К фото ведут превью
+        onTouchStart={(e) => setTouchX(cur.type === 'video' ? null : e.touches[0].clientX)}
         onTouchEnd={(e) => {
           if (touchX === null) return;
           const dx = e.changedTouches[0].clientX - touchX;
@@ -57,7 +58,8 @@ export function Gallery({ media: all, title, initialColorId }: { media: ProductD
         }}
       >
         {cur.type === 'video' ? (
-          <video src={cur.url} poster={cur.posterUrl ?? undefined} controls playsInline muted />
+          // key: второй ролик открывается в новом проигрывателе — при смене src в прежнем Safari на iPhone не всегда загружает файл
+          <Video key={cur.id} media={cur} title={title} />
         ) : (
           // Главное фото — LCP страницы товара: высокий приоритет загрузки, размер под ширину экрана (копии 320/640/1200)
           <img
@@ -75,4 +77,22 @@ export function Gallery({ media: all, title, initialColorId }: { media: ProductD
       )}
     </div>
   );
+}
+
+/** Ролик играет по нажатию и прямо на странице: без playsInline iPhone открывает его на весь экран */
+function Video({ media, title }: { media: ProductDetails['media'][number]; title: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    // Перешли к фото — ролик не должен доигрывать за кадром
+    return () => el?.pause();
+  }, []);
+  if (failed)
+    return (
+      <p className={p.videoError} role="alert">
+        Видео не открылось. Обновите страницу или посмотрите фото.
+      </p>
+    );
+  return <video ref={ref} src={media.url} poster={media.posterUrl ?? undefined} controls playsInline muted preload="metadata" aria-label={`Видео: ${title}`} onError={() => setFailed(true)} />;
 }

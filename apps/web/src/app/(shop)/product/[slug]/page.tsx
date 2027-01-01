@@ -16,15 +16,19 @@ type P = Promise<{ slug: string }>;
 const GENDER: Record<string, string> = { female: 'Женский', male: 'Мужской', unisex: 'Унисекс' };
 
 const load = (slug: string) => serverApi<ProductDetails>(`/catalog/products/${encodeURIComponent(slug)}`);
+/** Варианты, о цене которых говорим: что в наличии, а у раскупленного товара — все */
+const priced = (product: ProductDetails) => product.variants.filter((v) => product.soldOut || v.stock > 0);
 
 export async function generateMetadata({ params }: { params: P }): Promise<Metadata> {
   const product = (await load((await params).slug)).data;
   if (!product) return { title: 'Товар не найден' };
-  const min = Math.min(...product.variants.filter((v) => v.stock > 0).map((v) => v.price)) / 100;
+  const min = Math.min(...priced(product).map((v) => v.price)) / 100;
   const image = product.media.find((m) => m.type === 'photo')?.url;
   return {
     title: `${product.title} — ${product.brand.name}`,
-    description: `${product.title} от ${product.brand.name}: от ${min.toLocaleString('ru-RU')} ₽, ${product.fabric ?? 'медицинская ткань'}. Доставка СДЭК.`,
+    description: product.soldOut
+      ? `${product.title} от ${product.brand.name}: раскуплено. Оставьте почту — напишем, когда товар снова появится.`
+      : `${product.title} от ${product.brand.name}: от ${min.toLocaleString('ru-RU')} ₽, ${product.fabric ?? 'медицинская ткань'}. Доставка СДЭК.`,
     alternates: { canonical: `${SITE_URL}/product/${product.slug}` },
     openGraph: { title: product.title, images: image ? [`${SITE_URL}${image}`] : undefined, type: 'website' },
   };
@@ -36,7 +40,7 @@ export default async function ProductPage({ params }: { params: P }) {
   const [reviews, user] = await Promise.all([serverApi<ReviewsPage>(`/catalog/products/${encodeURIComponent(product.slug)}/reviews`).then((r) => r.data), getSessionUser()]);
   const summary = product.reviews;
   const cat = product.category;
-  const inStock = product.variants.filter((v) => v.stock > 0);
+  const offers = priced(product);
   const jsonLd = {
     '@context': 'https://schema.org',
     '@graph': [
@@ -50,10 +54,10 @@ export default async function ProductPage({ params }: { params: P }) {
         offers: {
           '@type': 'AggregateOffer',
           priceCurrency: 'RUB',
-          lowPrice: Math.min(...inStock.map((v) => v.price)) / 100,
-          highPrice: Math.max(...inStock.map((v) => v.price)) / 100,
-          offerCount: inStock.length,
-          availability: 'https://schema.org/InStock',
+          lowPrice: Math.min(...offers.map((v) => v.price)) / 100,
+          highPrice: Math.max(...offers.map((v) => v.price)) / 100,
+          offerCount: offers.length,
+          availability: `https://schema.org/${product.soldOut ? 'OutOfStock' : 'InStock'}`,
           seller: { '@type': 'Organization', name: product.seller.name },
         },
         // Оценка и последние отзывы — только одобренные модератором
@@ -110,7 +114,7 @@ export default async function ProductPage({ params }: { params: P }) {
       </nav>
 
       <div className={p.layout}>
-        <Gallery media={product.media} title={product.title} initialColorId={product.variants.find((v) => v.stock > 0)?.color.id ?? null} />
+        <Gallery media={product.media} title={product.title} initialColorId={offers[0]?.color.id ?? null} />
         <ProductBuy product={product} viewer={user && user.role === 'buyer' ? { email: user.email, hasCapsule: Boolean(user.hasCapsule) } : null} />
       </div>
 

@@ -482,12 +482,12 @@ export class ProductsService {
     const fd = await open(file.path);
     const head = await fd.read(Buffer.alloc(64), 0, 64, 0).finally(() => fd.close());
     const format = formatOf(head.buffer.subarray(0, head.bytesRead));
-    if (format === 'mp4') await this.media.addVideo(id, file.path);
+    if (format === 'mp4' || format === 'mov') await this.media.addVideo(id, file.path);
     else if (format) {
       if (file.size > MAX_PHOTO_MB * 1048576) throw new BadRequestException({ message: `Фото больше ${MAX_PHOTO_MB} МБ` });
       await this.media.addPhoto(id, await readFile(file.path));
     }
-    else throw new BadRequestException({ message: 'Поддерживаются фото JPG, PNG, WebP, HEIC и видео mp4' });
+    else throw new BadRequestException({ message: 'Поддерживаются фото JPG, PNG, WebP, HEIC и видео mp4, mov' });
     return this.get(supplier.id, id);
   }
 

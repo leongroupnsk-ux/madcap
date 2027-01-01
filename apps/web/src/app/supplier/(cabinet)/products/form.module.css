@@ -227,6 +227,9 @@ select.input:invalid,
   font: 400 14px/20px var(--font-sans);
   color: var(--c-text-muted);
 }
+.boxHint:empty {
+  display: none;
+}
 .linkBtn {
   padding: 2px 0;
   border: 0;

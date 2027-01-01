@@ -22,11 +22,11 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
   const vs = product.variants;
   const colors = useMemo(() => [...new Map(vs.map((v) => [v.color.id, v.color])).values()], [vs]);
   const rec = product.recommended;
-  // Стартовый выбор — размер и ростовка из профиля, если они есть в наличии (ТЗ §4.5).
+  // Стартовый выбор — размер и ростовка из профиля, если они есть в наличии (ТЗ §4.5). У раскупленного — просто свои: их и ждут
   const cm = rec?.heightCm ?? null;
   const exact = (h: string | null) => heightGap(h, cm) === 0;
   const near = (h: string | null) => cm !== null && isNearHeight(heightGap(h, cm), cm);
-  const mySize = (v: (typeof vs)[number]) => v.stock > 0 && Boolean(rec?.size) && fitsSize(v.size, rec!.size);
+  const mySize = (v: (typeof vs)[number]) => (v.stock > 0 || product.soldOut) && Boolean(rec?.size) && fitsSize(v.size, rec!.size);
   const firstInStock =
     vs.find((v) => mySize(v) && exact(v.heightRange)) ??
     vs.find((v) => mySize(v) && near(v.heightRange)) ??
@@ -51,14 +51,17 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
 
   const pickColor = (id: string) => {
     setColorId(id);
-    const v = vs.find((x) => x.color.id === id && x.size === size && x.stock > 0) ?? vs.find((x) => x.color.id === id && x.stock > 0) ?? vs.find((x) => x.color.id === id)!;
+    const own = vs.filter((x) => x.color.id === id);
+    // Ничего этого цвета нет — оставляем выбранный размер: на него и подпишутся
+    const v = own.find((x) => x.size === size && x.stock > 0) ?? own.find((x) => x.stock > 0) ?? own.find((x) => x.size === size && x.heightRange === height) ?? own.find((x) => x.size === size) ?? own[0];
     setSize(v.size);
     setHeight(v.heightRange);
     setAdded(false);
   };
   const pickSize = (s: string) => {
     setSize(s);
-    const v = ofColor.find((x) => x.size === s && x.heightRange === height && x.stock > 0) ?? ofColor.find((x) => x.size === s && x.stock > 0) ?? ofColor.find((x) => x.size === s)!;
+    const own = ofColor.filter((x) => x.size === s);
+    const v = own.find((x) => x.heightRange === height && x.stock > 0) ?? own.find((x) => x.stock > 0) ?? own.find((x) => x.heightRange === height) ?? own[0];
     setHeight(v.heightRange);
     setAdded(false);
   };
@@ -98,11 +101,18 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
         <FavButton productId={product.id} title={product.title} variant="page" />
       </div>
       <div className={p.priceRow}>
-        <span className={p.price}>{formatRub(price)}</span>
-        {oldPrice && <span className={p.old}>{formatRub(oldPrice)}</span>}
+        <span className={`${p.price} ${product.soldOut ? p.priceOff : ''}`}>{formatRub(price)}</span>
+        {product.soldOut && <span className={p.soldOut}>Раскуплено</span>}
+        {oldPrice && !product.soldOut && <span className={p.old}>{formatRub(oldPrice)}</span>}
         {product.category.slug === 'kostyumy' && <span className={p.priceNote}>топ + брюки в комплекте</span>}
       </div>
-      {product.promo && (
+      {product.soldOut && (
+        <div className={p.soldOutNote}>
+          <p>Сейчас нет ни одного размера и цвета. Выберите свои — напишем на почту, когда они появятся. К новому поступлению цена может измениться.</p>
+          <Link href={`/catalog/${product.category.slug}`}>Посмотреть похожие →</Link>
+        </div>
+      )}
+      {product.promo && !product.soldOut && (
         <div className={p.promo}>
           Акция «{product.promo.badge}» — цена действует до {dateRu(product.promo.endsAt)}
         </div>
@@ -185,7 +195,7 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
       {variant && variant.stock === 0 ? (
         // Вместо «В корзину» — подписка на поступление выбранного варианта (цвет + размер + ростовка)
         <RestockNotify key={variant.id} variantId={variant.id} productId={product.id} viewer={viewer} rowClass={p.buy} buttonClass={p.toCart} />
-      ) : (
+      ) : product.soldOut ? null : (
         <div className={p.buy}>
           <div className={p.qty}>
             <button type="button" onClick={() => setQty((q) => Math.max(1, q - 1))} aria-label="Меньше">
@@ -230,7 +240,8 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
         {capsuleNote}
       </p>
 
-      <DeliveryEstimate slug={product.slug} variantId={variant?.id ?? null} sellerCity={product.seller.city} />
+      {/* Заказать раскупленное нельзя — и сроки доставки обещать не с чего */}
+      {!product.soldOut && <DeliveryEstimate slug={product.slug} variantId={variant?.id ?? null} sellerCity={product.seller.city} />}
 
       {chart && <SizeChart chart={product.sizeChart} initial={chart} onClose={() => setChart(null)} />}
     </div>

@@ -11,7 +11,7 @@ const SLOTS = 2;
 // SVG — программа рисования: крошечный файл может считаться часами; его загрузчик выключен совсем
 sharp.block({ operation: ['VipsForeignLoadSvg'] });
 
-export type FileFormat = 'jpeg' | 'png' | 'webp' | 'gif' | 'tiff' | 'avif' | 'heic' | 'mp4';
+export type FileFormat = 'jpeg' | 'png' | 'webp' | 'gif' | 'tiff' | 'avif' | 'heic' | 'mp4' | 'mov';
 const HEIF_BRANDS = /^(hei[cxms]|hev[cxms]|mif[12]|msf1|miaf|avi[fs])$/;
 
 /**
@@ -29,8 +29,8 @@ export function formatOf(data: Buffer): FileFormat | null {
   if (text(4, 8) !== 'ftyp') return null;
   const brands = [text(8, 12)];
   for (let i = 16; i + 4 <= Math.min(data.readUInt32BE(0), data.length, 256); i += 4) brands.push(text(i, i + 4));
-  // «qt» — MOV: такое видео откроет не каждый браузер
-  if (!brands.some((b) => HEIF_BRANDS.test(b))) return brands[0] === 'qt  ' ? null : 'mp4';
+  // «qt» — MOV: так снимает iPhone
+  if (!brands.some((b) => HEIF_BRANDS.test(b))) return brands[0] === 'qt  ' ? 'mov' : 'mp4';
   const meta = metaBox(data);
   return meta?.includes('hvcC') && !meta.includes('av1C') ? 'heic' : 'avif';
 }
@@ -72,7 +72,7 @@ export async function withImage<T>(input: Buffer, notImage: string, work: (img: 
   const format = formatOf(input);
   const heic = format === 'heic';
   const refuse = () => new BadRequestException({ message: heic ? HEIC_UNREADABLE : notImage });
-  if (!format || format === 'mp4') throw refuse();
+  if (!format || format === 'mp4' || format === 'mov') throw refuse();
   // metadata() читает только заголовок; предел здесь снят, чтобы назвать причину отказа, а не «не картинка»
   const meta = await sharp(input, { limitInputPixels: false }).metadata().catch(() => {
     throw refuse();

@@ -4,6 +4,10 @@
  */
 export const PHOTO_ACCEPT = 'image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif';
 
+/** Ролики товара: iPhone снимает в MOV. Расширения — для систем, которые отдают такой файл без типа */
+export const VIDEO_ACCEPT = 'video/mp4,video/quicktime,.mp4,.mov';
+export const isVideo = (file: File) => /^video\//i.test(file.type) || /\.(mp4|mov)$/i.test(file.name);
+
 /** Предел API для фото анкеты, отзыва и обложки; у фото товара свой — MAX_PHOTO_MB */
 export const PHOTO_MAX_MB = 10;
 export const PHOTO_TOO_BIG = `Фото больше ${PHOTO_MAX_MB} МБ. Сделайте снимок в обычном режиме или отправьте скриншот.`;
