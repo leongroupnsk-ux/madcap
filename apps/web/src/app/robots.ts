@@ -7,9 +7,10 @@ const CLOSED = [
   '/orders', '/pay', '/unsubscribe', '/restock', '/review-invites',
 ];
 
-/** Демо-стенд (SITE_NOINDEX=1) закрыт целиком. */
+// SITE_NOINDEX читается при запросе: образ сайта у демо-стенда и боевого сервера один
 export const dynamic = 'force-dynamic';
 
+/** Демо-стенд (SITE_NOINDEX=1) закрыт целиком */
 export default function robots(): MetadataRoute.Robots {
   if (process.env.SITE_NOINDEX === '1') return { rules: [{ userAgent: '*', disallow: '/' }] };
   return {
