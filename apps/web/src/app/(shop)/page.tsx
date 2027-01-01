@@ -107,7 +107,7 @@ export default async function HomePage() {
               loading="lazy"
             />
             <span className={h.mark}>
-              <Logo size={26} suffix="premium" />
+              <Logo size="inherit" suffix="premium" />
             </span>
             <h2>
               {comma > 0 ? (

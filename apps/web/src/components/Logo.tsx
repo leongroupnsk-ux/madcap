@@ -11,13 +11,14 @@ export function LogoMark({ className }: { className?: string }) {
   );
 }
 
-/** Логотип: знак и название. Цвет — от родителя, размер — в px по тексту; suffix — «premium» у премиум-раздела */
-export function Logo({ size = 21, suffix }: { size?: number; suffix?: string }) {
+/** Логотип: знак и название. Цвет — от родителя, размер — в px по тексту, inherit — тоже от родителя; suffix — «premium» у премиум-раздела */
+export function Logo({ size = 21, suffix }: { size?: number | 'inherit'; suffix?: string }) {
   return (
     <span className={l.logo} style={{ fontSize: size }}>
       <LogoMark />
       {BRAND.name}
-      {suffix && <small>{suffix}</small>}
+      {/* Пробел не виден, но без него скринридер читает название и приставку слитно */}
+      {suffix && <small> {suffix}</small>}
     </span>
   );
 }

@@ -1,6 +1,6 @@
 import 'server-only';
 import { cookies, headers } from 'next/headers';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { within } from './within';
 
 const API = process.env.API_INTERNAL_URL ?? 'http://localhost:4100';
@@ -57,9 +57,21 @@ export function pageMissing(status: number): never {
   throw new ApiUnavailableError(status);
 }
 
-/** Данные, без которых страницу не показать. Нет их — 404 или экран ошибки с повтором, а не «здесь пока пусто» */
+/** Вход с возвратом туда, где человек был. Адрес страницы известен только в админке (middleware.ts) */
+export async function loginPath(): Promise<string> {
+  const h = await headers();
+  const at = h.get('x-pathname');
+  return at ? `/login?next=${encodeURIComponent(`${at}${h.get('x-search') ?? ''}`)}` : '/login';
+}
+
+/**
+ * Данные, без которых страницу не показать. Нет их — 404 или экран ошибки с повтором, а не «здесь пока пусто».
+ * Сессия кончилась — на вход: макет раздела отправляет туда же, но страница собирается одновременно с ним, и её ошибка
+ * ушла бы дежурному как сбой.
+ */
 export async function pageData<T>(path: string): Promise<T> {
   const { data, status } = await serverApi<T>(path);
+  if (status === 401) redirect(path.startsWith('/supplier/') ? '/supplier/login' : await loginPath());
   if (data === null) pageMissing(status);
   return data;
 }

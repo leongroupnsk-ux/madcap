@@ -6,6 +6,7 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import sh from '@/components/admin/shell.module.css';
 import { ConfirmMailbox } from '@/components/support/ConfirmMailbox';
+import { loginPath } from '@/lib/server-api';
 import { getSessionUserOrFail } from '@/lib/session';
 import { AdminNav, AdminSection } from './AdminNav';
 
@@ -14,7 +15,7 @@ export const metadata: Metadata = { title: { default: 'Админка', template
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const user = await getSessionUserOrFail();
   const h = await headers();
-  if (!user) redirect(`/login?next=${encodeURIComponent(`${h.get('x-pathname') ?? '/admin'}${h.get('x-search') ?? ''}`)}`);
+  if (!user) redirect(await loginPath());
   if (user.role !== 'admin') redirect('/');
   if (!user.accessOpen) return <ConfirmMailbox email={user.email} />;
   // Обязательная 2FA не включена — вся админка, кроме страницы её настройки, закрыта (сервер отвечает twofa_setup_required)

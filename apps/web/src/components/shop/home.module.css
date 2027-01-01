@@ -99,7 +99,14 @@
   position: relative;
 }
 .mark {
+  font-size: 26px;
   color: #fff;
+}
+/* Мельче, чтобы «premium» не ложилось на лицо на фото */
+@media (max-width: 600px) {
+  .mark {
+    font-size: 19px;
+  }
 }
 .premium h2 {
   margin-top: 46px;
