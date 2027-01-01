@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 
-/** Минута 4K с iPhone на одном ядре небольшого сервера преобразуется несколько минут; дольше этого — ролик нам не по силам */
+/** Минута 4K с iPhone на одном ядре небольшого сервера преобразуется несколько минут; дольше этого — сервер занят, и ждать нет смысла */
 const CONVERT_TIMEOUT_MS = 20 * 60_000;
 /** 4K. Кадр крупнее занимает столько памяти, что преобразование не уместится рядом с остальным API */
 export const MAX_VIDEO_PIXELS = 4096 * 2304;
@@ -28,22 +28,22 @@ export type VideoInfo = {
   headFirst: boolean;
 };
 
-/** Дело в самом файле: повторять бесполезно. retry — преобразование остановила система, и в другой раз оно может дойти до конца */
-export class UnplayableVideo extends Error {
-  constructor(message: string, readonly retry = false) {
-    super(message);
-  }
-}
+/** Дело в самом файле: повторять бесполезно. Любая другая ошибка — сбой сервера, и о ролике она ничего не говорит */
+export class UnplayableVideo extends Error {}
 
-/** Ошибка программы: сказала, что файл не годится, не уложилась в срок или её остановили. Остальное (нет программы, нет места) — не вина файла */
+/** Так ffmpeg и ffprobe пишут о сервере, а не о файле: нет места или памяти, папка с файлами не подключена */
+const SERVER_TROUBLE = /No space left|Cannot allocate memory|malloc of size|Too many open files|Input\/output error|No such file|Permission denied|Read-only file system/i;
+
+/** Ошибка программы. Сказала, что файл не годится, — UnplayableVideo; не уложилась в срок, её остановили или её нет — сбой сервера */
 function explain(e: unknown): unknown {
   const { code, killed, signal, stderr = '' } = e as { code?: unknown; killed?: boolean; signal?: string | null; stderr?: string };
-  if (/No space left/i.test(stderr)) return e;
-  if (killed) return new UnplayableVideo('обработка не уложилась в срок');
+  const said = stderr.trim().slice(-300);
+  if (SERVER_TROUBLE.test(stderr)) return new Error(said);
   if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return new UnplayableVideo('в файле слишком много ошибок');
-  if (signal) return new UnplayableVideo(`обработку остановила система (${signal})`, true);
+  if (killed) return new Error('обработка не уложилась в срок');
+  if (signal) return new Error(`обработку остановила система (${signal})`);
   // 127 — оболочка не нашла ffmpeg
-  return typeof code === 'number' && code !== 127 ? new UnplayableVideo(stderr.trim().slice(-300) || `код ${code}`) : e;
+  return typeof code === 'number' && code !== 127 ? new UnplayableVideo(said || `код ${code}`) : e;
 }
 
 /** Порядок блоков MP4: moov (описание) до mdat (кадров). moof — ролик разбит на части, такой iPhone открывает не всегда */
