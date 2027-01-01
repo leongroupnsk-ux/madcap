@@ -70,7 +70,7 @@ export function Registry() {
         </div>
       </section>
 
-      <section className={`${s.panel} ${s.scroll}`} style={{ marginTop: 16 }}>
+      <section className={`${s.panel} ${s.scroll}`} style={{ marginTop: 16 }} tabIndex={0} aria-label="К выплате по реестру">
         <h2>К выплате по реестру</h2>
         <p className={s.muted} style={{ marginBottom: 10 }}>
           Продажи попадают сюда после закрытия отправления (доставлено или отменено), возвраты — сразу.
