@@ -20,6 +20,8 @@ const LANES = {
   telegram: { queue: 'aesculap-telegram', concurrency: 2 },
   /** Фото из импорта: у большого каталога это десятки тысяч задач на часы */
   photos: { queue: 'aesculap-photos', concurrency: 4 },
+  /** Сигналы сотрудникам: о заявке обещаем сказать за минуту, а длинный импорт или молчащий СДЭК занимают свою очередь надолго */
+  staff: { queue: 'aesculap-staff', concurrency: 1 },
 } as const;
 type Lane = keyof typeof LANES;
 

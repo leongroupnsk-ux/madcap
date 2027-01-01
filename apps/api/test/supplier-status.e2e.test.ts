@@ -65,7 +65,7 @@ describe('приостановка и блокировка поставщика'
     const before = (await shop.notices()).length;
     const alert = vi.spyOn(app.get(AlertService), 'send');
     await run();
-    const res = { buyer: shop.mailsTo('buyer@example.ru', from), supplier: shop.mailsTo('a@sup.ru', from), notices: (await shop.notices()).slice(before), support: alert.mock.calls.map(([subject, text]) => ({ subject, text })) };
+    const res = { buyer: shop.mailsTo('buyer@example.ru', from), supplier: shop.mailsTo('a@sup.ru', from), notices: (await shop.notices()).slice(before), support: alert.mock.calls.map(([subject, text, staff]) => ({ subject, text, ...staff })) };
     alert.mockRestore();
     return res;
   };
@@ -363,7 +363,7 @@ describe('приостановка и блокировка поставщика'
       await post(shop.buyer, `/orders/${o.number}/returns/${rr.id}/sent`, { trackNo: '555' }).expect(200);
       await setStatus('blocked');
       const t = await told(() => post(shop.admin, `/admin/orders/${o.number}/returns/${rr.id}/reject`, { reason: 'Вещь носили' }).expect(200));
-      expect(t.support).toEqual([{ subject: `Верните вещь покупателю: заказ ${o.number}-1`, text: expect.stringContaining('он заблокирован и об отказе не узнает') }]);
+      expect(t.support).toEqual([{ subject: `Верните вещь покупателю: заказ ${o.number}-1`, text: expect.stringContaining('он заблокирован и об отказе не узнает'), event: 'order_problem', link: `/admin/orders/${o.number}` }]);
       expect([t.notices, t.supplier]).toEqual([[], []]);
       expect(t.buyer).toHaveLength(1);
       expect(t.buyer[0]!.text).toContain('поддержка договорится об отправке');
@@ -385,7 +385,7 @@ describe('приостановка и блокировка поставщика'
       await setStatus('blocked');
       t = await told(() => shipping.sync(b.id));
       expect([t.notices, t.supplier]).toEqual([[], []]);
-      expect(t.support).toEqual([{ subject: `Накладная отклонена в СДЭК, а поставщик заблокирован: заказ ${b.number}-1`, text: expect.stringMatching(/Отмените отправление[\s\S]*ООО a@sup\.ru \(заблокирован\), \+79991234567[\s\S]*\/admin\/orders\//) }]);
+      expect(t.support).toEqual([{ subject: `Накладная отклонена в СДЭК, а поставщик заблокирован: заказ ${b.number}-1`, text: expect.stringMatching(/Отмените отправление[\s\S]*ООО a@sup\.ru \(заблокирован\), \+79991234567/), event: 'order_problem', link: `/admin/orders/${b.number}` }]);
       expect((await shop.load(b.id)).cdekUuid).toBeNull();
     });
 

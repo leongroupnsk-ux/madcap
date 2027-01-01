@@ -3,10 +3,11 @@ import { redirect } from 'next/navigation';
 import s from '@/components/admin/admin.module.css';
 import { getSessionUserOrFail } from '@/lib/session';
 import { AdminSecurity } from './AdminSecurity';
+import { StaffNotifications } from './StaffNotifications';
 
 export const metadata = { title: 'Профиль и безопасность' };
 
-/** Профиль сотрудника админки: роль и двухфакторная защита (обязательна для ролей из настроек безопасности). */
+/** Профиль сотрудника админки: роль, двухфакторная защита (обязательна для ролей из настроек безопасности) и письма-сигналы. */
 export default async function AdminSecurityPage() {
   const user = await getSessionUserOrFail();
   if (!user) redirect('/login?next=/admin/security');
@@ -22,6 +23,8 @@ export default async function AdminSecurityPage() {
         </div>
       </div>
       <AdminSecurity enabled={Boolean(user.totpEnabled)} setupRequired={Boolean(user.twofaSetupRequired)} />
+      {/* До включения обязательной 2FA сервер закрывает и эти настройки */}
+      {!user.twofaSetupRequired && <StaffNotifications />}
     </>
   );
 }

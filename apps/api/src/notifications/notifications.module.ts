@@ -1,12 +1,14 @@
 import { Body, Controller, Delete, Get, Global, HttpCode, Module, Post, Put } from '@nestjs/common';
-import { notificationSettingsSchema, telegramLinkSchema } from '@aesculap/shared';
+import { notificationSettingsSchema, staffNotificationsSchema, telegramLinkSchema, type StaffEvent } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import { z } from 'zod';
 import { AuthModule } from '../auth/auth.module';
 import { CurrentUser } from '../auth/auth.guard';
+import { Roles } from '../auth/roles.guard';
 import { ZodPipe } from '../common/zod.pipe';
 import { CurrentSupplier, SupplierAccess, type SupplierContext } from '../suppliers/supplier.guard';
 import { NotificationsService } from './notifications.service';
+import { StaffSignalsService } from './staff-signals.service';
 import { TelegramService } from './telegram.service';
 
 const readSchema = z.object({ ids: z.array(z.string().uuid()).max(100).optional() });
@@ -49,7 +51,24 @@ class NotificationsController {
   }
 }
 
+/** Какие сигналы получает сотрудник. Раздела (@Area) здесь нет намеренно: запись у каждого своя, а список событий — по его роли */
+@Controller('admin/notifications')
+@Roles('admin')
+class StaffNotificationsController {
+  constructor(private readonly signals: StaffSignalsService) {}
+
+  @Get('settings')
+  settings(@CurrentUser() user: User) {
+    return this.signals.settings(user);
+  }
+
+  @Put('settings')
+  save(@CurrentUser() user: User, @Body(new ZodPipe(staffNotificationsSchema)) body: { mutedEvents: StaffEvent[] }) {
+    return this.signals.saveSettings(user, body.mutedEvents);
+  }
+}
+
 /** Уведомления доступны всем модулям без импорта (как почта). */
 @Global()
-@Module({ imports: [AuthModule], controllers: [NotificationsController], providers: [NotificationsService, TelegramService], exports: [NotificationsService, TelegramService] })
+@Module({ imports: [AuthModule], controllers: [NotificationsController, StaffNotificationsController], providers: [NotificationsService, TelegramService, StaffSignalsService], exports: [NotificationsService, TelegramService] })
 export class NotificationsModule {}

@@ -1,7 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/common/prisma.service';
-import { ORIGIN, agent, bootApp, dictionaries, makeSupplier, makeUser, resetDb, type Agent } from './helpers';
+import { ORIGIN, agent, bootApp, dictionaries, mails, makeSupplier, makeUser, resetDb, type Agent } from './helpers';
 
 describe('премиум: анкета, капсула, заявка, админка', () => {
   let app: INestApplication;
@@ -115,6 +115,8 @@ describe('премиум: анкета, капсула, заявка, админ
     expect(snap.items).toHaveLength(5);
     expect(snap.total).toBe(snap.items.reduce((s, i) => s + i.price, 0));
     expect(await prisma.auditLog.count({ where: { action: 'premium.lead.create', entityId: lead.id } })).toBe(1);
+    // Письмо — сотруднику с разделом «Заявки премиум», даже если общий ящик ALERT_EMAIL не задан
+    expect(mails(app).filter((m) => m.text.includes(`/admin/premium/${lead.id}`)).map((m) => m.to)).toEqual(['admin@example.ru']);
 
     // Вошедший покупатель — заявка привязана к нему
     const buyer = await makeUser(app, 'buyer@example.ru');

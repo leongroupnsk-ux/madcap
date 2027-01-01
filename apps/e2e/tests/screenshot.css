@@ -2,3 +2,7 @@
 nextjs-portal {
   display: none !important;
 }
+/* Сколько ждёт решения в разделах админки, зависит от прошедших раньше сценариев */
+[class*='navBadge'] {
+  display: none !important;
+}

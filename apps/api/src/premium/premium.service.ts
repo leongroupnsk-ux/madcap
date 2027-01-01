@@ -6,6 +6,7 @@ import {
 import type { Prisma, User } from '@prisma/client';
 import { AuditService } from '../common/audit.service';
 import { MailTemplatesService } from '../common/mail-templates.service';
+import { StaffMailService } from '../common/staff-mail.service';
 import { PrismaService } from '../common/prisma.service';
 import { RateLimitService } from '../common/rate-limit.service';
 import { SettingsService } from '../common/settings.service';
@@ -57,6 +58,7 @@ export class PremiumService {
     private readonly audit: AuditService,
     private readonly mail: MailTemplatesService,
     private readonly messages: PremiumMessagesService,
+    private readonly staff: StaffMailService,
   ) {}
 
   /** Какие способы связи доступны в форме заявки: Telegram — только с подключённым ботом */
@@ -167,18 +169,16 @@ export class PremiumService {
     if (tg && user && !user.deletedAt) {
       await this.mail.later('premium.lead_telegram', user.email, { name: input.name, 'lead.no': premiumLeadNo(lead.no), telegramUrl: tg.url, days: String(PREMIUM_TELEGRAM_LINK_DAYS) });
     }
-    if (config.alertEmail) {
-      const lines = snapshot.items.map((i) => `• ${i.slotLabel}: ${i.title} (${i.brand}), ${i.color}, ${[i.size, i.heightRange].filter(Boolean).join(' / ')} — ${formatRub(i.price)}${i.notes.length ? ` (${i.notes.join('; ')})` : ''}`);
-      await this.mail.later('premium.lead_manager', config.alertEmail, {
-          'lead.name': `${input.name} (заявка ${premiumLeadNo(lead.no)})`,
-          'lead.phone': input.phone,
-          'lead.contact': PREMIUM_CONTACTS[input.contact],
-          capsule: `${snapshot.title}, вариант ${snapshot.variantNo}${snapshot.size ? `, размер ${snapshot.size}` : ''}`,
-          items: lines.join('\n'),
-          total: formatRub(snapshot.total),
-          adminUrl: `${config.webOrigin}/admin/premium/${lead.id}`,
-        });
-    }
+    const lines = snapshot.items.map((i) => `• ${i.slotLabel}: ${i.title} (${i.brand}), ${i.color}, ${[i.size, i.heightRange].filter(Boolean).join(' / ')} — ${formatRub(i.price)}${i.notes.length ? ` (${i.notes.join('; ')})` : ''}`);
+    await this.staff.send('premium', 'premium.lead_manager', {
+      'lead.name': `${input.name} (заявка ${premiumLeadNo(lead.no)})`,
+      'lead.phone': input.phone,
+      'lead.contact': PREMIUM_CONTACTS[input.contact],
+      capsule: `${snapshot.title}, вариант ${snapshot.variantNo}${snapshot.size ? `, размер ${snapshot.size}` : ''}`,
+      items: lines.join('\n'),
+      total: formatRub(snapshot.total),
+      adminUrl: `${config.webOrigin}/admin/premium/${lead.id}`,
+    });
     return { id: lead.id, no: lead.no, ok: true, telegramUrl: tg?.url ?? null };
   }
 

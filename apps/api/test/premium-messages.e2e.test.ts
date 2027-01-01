@@ -167,7 +167,9 @@ describe('премиум: переписка Telegram / WhatsApp', () => {
       ['incoming', 'telegram', 'received', 'Можно халат на размер больше?'],
       ['incoming', 'telegram', 'received', 'И доставку в субботу'],
     ]);
-    const alerts = mails(app).filter((m) => m.to === 'alerts@example.ru');
+    // Письмо — сотруднику с разделом «Заявки премиум»; общий ящик нужен, только когда такого сотрудника нет
+    const alerts = mails(app).filter((m) => m.to === 'admin@example.ru');
+    expect(mails(app).filter((m) => m.to === 'alerts@example.ru')).toEqual([]);
     expect(alerts).toHaveLength(1);
     expect(alerts[0].text).toContain('Можно халат на размер больше?');
     expect(alerts[0].text).toContain(`/admin/premium/${l.id}`);
@@ -176,12 +178,15 @@ describe('премиум: переписка Telegram / WhatsApp', () => {
     const list = await admin.get('/api/admin/premium?status=new').expect(200);
     expect(list.body.unreadTotal).toBe(2);
     expect(list.body.items[0]).toMatchObject({ id: l.id, unread: 2, telegramLinked: true });
-    expect((await admin.get('/api/admin/premium/unread')).body).toEqual({ count: 2 });
+    // В меню — заявки, а не сообщения: ждёт одна
+    expect((await admin.get('/api/admin/badges?fresh=1')).body.premium).toBe(1);
+    await prisma.premiumLead.update({ where: { id: l.id }, data: { status: 'in_progress' } });
+    expect((await admin.get('/api/admin/badges?fresh=1')).body.premium).toBe(1);
     await admin.post(`/api/admin/premium/${l.id}/read`).set('Origin', ORIGIN).expect(200);
-    expect((await admin.get('/api/admin/premium/unread')).body).toEqual({ count: 0 });
+    expect((await admin.get('/api/admin/badges?fresh=1')).body.premium).toBe(0);
     // После прочтения новое сообщение — снова письмо
     await update(111, { text: 'Ещё вопрос' });
-    expect(mails(app).filter((m) => m.to === 'alerts@example.ru')).toHaveLength(2);
+    expect(mails(app).filter((m) => m.to === 'admin@example.ru')).toHaveLength(2);
   });
 
   it('ответ менеджера в Telegram, ошибка доставки, заметка WhatsApp; лента в карточке', async () => {
@@ -193,7 +198,7 @@ describe('премиум: переписка Telegram / WhatsApp', () => {
     expect(ok.body).toMatchObject({ status: 'sent', error: null });
     expect(sentTo('111').at(-1)).toBe('Добрый день! Халат L есть.');
     // Ответ отмечает входящие прочитанными
-    expect((await admin.get('/api/admin/premium/unread')).body.count).toBe(0);
+    expect(await prisma.premiumLeadMessage.count({ where: { direction: 'incoming', readAt: null } })).toBe(0);
 
     failSend = 'Forbidden: bot was blocked by the user';
     const failed = await admin.post(`/api/admin/premium/${l.id}/messages`).set('Origin', ORIGIN).send({ channel: 'telegram', text: 'Вы тут?' });
@@ -230,17 +235,18 @@ describe('премиум: переписка Telegram / WhatsApp', () => {
     const support = await makeUser(app, 'support@example.ru', 'admin');
     await prisma.user.update({ where: { email: 'support@example.ru' }, data: { staffRole: 'support' } });
     expect((await support.post(`/api/admin/premium/${l.id}/messages`).set('Origin', ORIGIN).send({ channel: 'telegram', text: 'Ответ поддержки' })).status).toBe(201);
-    expect((await support.get('/api/admin/premium/unread')).status).toBe(200);
+    expect((await support.get('/api/admin/badges')).body).toHaveProperty('premium');
     const editor = await makeUser(app, 'editor@example.ru', 'admin');
     await prisma.user.update({ where: { email: 'editor@example.ru' }, data: { staffRole: 'editor' } });
     const buyer = await makeUser(app, 'buyer@example.ru');
     for (const who of [editor, buyer]) {
       expect((await who.post(`/api/admin/premium/${l.id}/messages`).set('Origin', ORIGIN).send({ channel: 'telegram', text: 'x' })).status).toBe(403);
-      expect((await who.get('/api/admin/premium/unread')).status).toBe(403);
       expect((await who.post(`/api/admin/premium/${l.id}/read`).set('Origin', ORIGIN)).status).toBe(403);
       expect((await who.post(`/api/admin/premium/${l.id}/telegram-link`).set('Origin', ORIGIN)).status).toBe(403);
     }
-    expect((await agent(app).get('/api/admin/premium/unread')).status).toBe(401);
+    expect((await editor.get('/api/admin/badges')).body).not.toHaveProperty('premium');
+    expect((await buyer.get('/api/admin/badges')).status).toBe(403);
+    expect((await agent(app).get('/api/admin/badges')).status).toBe(401);
     expect(sentTo('111')).toEqual(['Ответ поддержки']);
   });
 

@@ -159,7 +159,7 @@ describe('контакты поддержки', () => {
       const plain = await sendAll();
       await save(CONTACTS).expect(200);
       const sent = await sendAll();
-      expect(keys.filter(internal).sort()).toEqual(['auth.staff_invite', 'premium.lead_manager', 'premium.lead_message', 'system.alert']);
+      expect(keys.filter(internal).sort()).toEqual(['auth.staff_invite', 'premium.lead_manager', 'premium.lead_message', 'staff.signal', 'system.alert']);
       // В письме одноразовая ссылка входа — «просто ответить» не предлагаем: цитата переслала бы её
       for (const k of keys) expect(sent[k], k).toEqual(internal(k) ? plain[k] : { ...plain[k], text: `${plain[k]!.text}\n\n${/\/(reset-password|supplier\/invite)\?token=/.test(plain[k]!.text) ? FOOT.slice(0, FOOT.lastIndexOf('\n')) : FOOT}`, replyTo: CONTACTS.email });
       // Просим ответить на письмо — значит, ответ дойдёт

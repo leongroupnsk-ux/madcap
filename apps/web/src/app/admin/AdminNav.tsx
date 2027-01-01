@@ -1,40 +1,57 @@
 'use client';
 
+import type { StaffBadge } from '@aesculap/shared';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import s from '@/components/admin/shell.module.css';
-import { api } from '@/lib/api';
+import { ADMIN_DONE, api } from '@/lib/api';
 import { BRAND } from '@/lib/brand';
 
-/** Пункт меню; badge — счётчик рядом с названием (например, непрочитанные сообщения по премиум-заявкам) */
-export type AdminNavItem = { href: string; label: string; badge?: number };
+/** Пункт меню; badge — какой счётчик рядом с названием */
+export type AdminNavItem = { href: string; label: string; badge?: StaffBadge };
 
 const SECURITY = { href: '/admin/security', label: 'Профиль и безопасность' };
-const PREMIUM = '/admin/premium';
 
 /**
- * Непрочитанные сообщения клиентов по премиум-заявкам — для бейджа у пункта «Заявки премиум».
- * Запрашивается, только если пункт есть в меню (роль с областью premium); обновляется при переходах и раз в минуту.
+ * Сколько ждёт решения в разделах. Обновляем при переходах, раз в минуту, когда сотрудник вернулся на вкладку и сразу после
+ * его действия в админке (ADMIN_DONE) — тогда мимо кэша сервера, иначе одобренная заявка ещё висела бы в счётчике.
  */
-function usePremiumUnread(enabled: boolean) {
+function useBadges(enabled: boolean) {
   const path = usePathname();
-  const [count, setCount] = useState(0);
+  const [counts, setCounts] = useState<Partial<Record<StaffBadge, number>>>({});
+  // Решил и сразу открыл следующую карточку: новый запрос тоже должен идти мимо кэша, пока свежий ответ не получен
+  const stale = useRef(false);
   useEffect(() => {
     if (!enabled) return;
-    let alive = true;
-    const load = () =>
-      api<{ count: number }>('/admin/premium/unread')
-        .then((r) => alive && setCount(r.count))
+    let asked = 0;
+    const load = () => {
+      const mine = ++asked;
+      // Ответ на прежний запрос мог задержаться: нужен только последний
+      api<Partial<Record<StaffBadge, number>>>(`/admin/badges${stale.current ? '?fresh=1' : ''}`)
+        .then((r) => {
+          if (mine !== asked) return;
+          stale.current = false;
+          setCounts(r);
+        })
         .catch(() => undefined);
-    void load();
+    };
+    const done = () => {
+      stale.current = true;
+      load();
+    };
+    load();
     const timer = setInterval(load, 60_000);
+    window.addEventListener('focus', load);
+    window.addEventListener(ADMIN_DONE, done);
     return () => {
-      alive = false;
+      asked = -1;
       clearInterval(timer);
+      window.removeEventListener('focus', load);
+      window.removeEventListener(ADMIN_DONE, done);
     };
   }, [enabled, path]);
-  return count;
+  return counts;
 }
 
 /** Активный пункт — самый длинный подходящий адрес: /admin/orders/… — «Заказы и платежи», /admin/system/mail-templates — «Шаблоны писем» */
@@ -45,13 +62,13 @@ function useActive(items: AdminNavItem[]) {
     .sort((a, b) => b.href.length - a.href.length)[0];
 }
 
-/** Счётчик в пункте меню: число в пилюле, при 0 (или без данных) не показывается. Для скринридера — «непрочитанных: N». */
+/** Счётчик в пункте меню: число в пилюле, при 0 (или без данных) не показывается. Для скринридера — «ждут: N». */
 export function NavBadge({ count }: { count?: number }) {
   if (!count) return null;
   return (
     <span className={s.navBadge}>
       <span aria-hidden="true">{count > 99 ? '99+' : count}</span>
-      <span className="visually-hidden">, непрочитанных: {count}</span>
+      <span className="visually-hidden">, ждут: {count}</span>
     </span>
   );
 }
@@ -65,7 +82,7 @@ export function AdminNav({ items }: { items: AdminNavItem[] }) {
   const router = useRouter();
   const active = useActive(items)?.href;
   const [open, setOpen] = useState(false);
-  const premiumUnread = usePremiumUnread(items.some((i) => i.href === PREMIUM));
+  const counts = useBadges(items.some((i) => i.badge));
   // Перешли в другой раздел — свёрнутое меню закрывается
   useEffect(() => setOpen(false), [path]);
   const logout = async () => {
@@ -93,7 +110,7 @@ export function AdminNav({ items }: { items: AdminNavItem[] }) {
           {items.map((n) => (
             <Link key={n.href} href={n.href} className={n.href === active ? s.active : undefined} aria-current={n.href === active ? 'page' : undefined}>
               <span>{n.label}</span>
-              <NavBadge count={n.badge ?? (n.href === PREMIUM ? premiumUnread : undefined)} />
+              <NavBadge count={n.badge && counts[n.badge]} />
             </Link>
           ))}
         </nav>

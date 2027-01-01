@@ -4,9 +4,10 @@ import type { PremiumLead, User } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
 import { AuditService } from '../common/audit.service';
 import { sha256 } from '../common/crypto';
-import { MailTemplatesService } from '../common/mail-templates.service';
 import { PrismaService } from '../common/prisma.service';
 import { RateLimitService } from '../common/rate-limit.service';
+import { StaffMailService } from '../common/staff-mail.service';
+import { WAITING } from '../common/waiting';
 import { config } from '../config';
 import { TelegramService, type TgMessage } from '../notifications/telegram.service';
 
@@ -29,7 +30,7 @@ export class PremiumMessagesService implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly tg: TelegramService,
-    private readonly mail: MailTemplatesService,
+    private readonly staff: StaffMailService,
     private readonly audit: AuditService,
     private readonly limits: RateLimitService,
   ) {}
@@ -94,13 +95,13 @@ export class PremiumMessagesService implements OnModuleInit {
     // Флуд из чата не должен заваливать ленту и почту менеджера
     const allowed = await this.limits.hit('premium-tg-in', chatId, 30, 600).then(() => true, () => false);
     if (!allowed) return true;
-    const unreadBefore = await this.prisma.premiumLeadMessage.count({ where: { leadId: lead.id, direction: 'incoming', readAt: null } });
+    const unreadBefore = await this.prisma.premiumLeadMessage.count({ where: { leadId: lead.id, ...WAITING.leadMessage } });
     await this.prisma.premiumLeadMessage.create({ data: { leadId: lead.id, direction: 'incoming', channel: 'telegram', text: text.slice(0, MAX_TEXT), status: 'received' } });
     // Одно письмо на серию: следующее — после того как менеджер прочитал предыдущие
-    if (config.alertEmail && unreadBefore === 0) {
-      await this.mail.later('premium.lead_message', config.alertEmail, {
-          'lead.name': lead.name, 'lead.no': premiumLeadNo(lead.no), text: text.slice(0, 1000), adminUrl: `${config.webOrigin}/admin/premium/${lead.id}`,
-        });
+    if (unreadBefore === 0) {
+      await this.staff.send('premium', 'premium.lead_message', {
+        'lead.name': lead.name, 'lead.no': premiumLeadNo(lead.no), text: text.slice(0, 1000), adminUrl: `${config.webOrigin}/admin/premium/${lead.id}`,
+      });
     }
     return true;
   }
@@ -147,19 +148,19 @@ export class PremiumMessagesService implements OnModuleInit {
   }
 
   async markRead(leadId: string) {
-    const r = await this.prisma.premiumLeadMessage.updateMany({ where: { leadId, direction: 'incoming', readAt: null }, data: { readAt: new Date() } });
+    const r = await this.prisma.premiumLeadMessage.updateMany({ where: { leadId, ...WAITING.leadMessage }, data: { readAt: new Date() } });
     return { ok: true, read: r.count };
   }
 
-  /** Непрочитанные входящие: всего (для меню) */
+  /** Непрочитанные входящие по всем заявкам */
   unreadTotal() {
-    return this.prisma.premiumLeadMessage.count({ where: { direction: 'incoming', readAt: null } });
+    return this.prisma.premiumLeadMessage.count({ where: WAITING.leadMessage });
   }
 
   /** Непрочитанные по заявкам (для списка) */
   async unreadByLead(leadIds: string[]) {
     if (!leadIds.length) return new Map<string, number>();
-    const rows = await this.prisma.premiumLeadMessage.groupBy({ by: ['leadId'], where: { leadId: { in: leadIds }, direction: 'incoming', readAt: null }, _count: true });
+    const rows = await this.prisma.premiumLeadMessage.groupBy({ by: ['leadId'], where: { leadId: { in: leadIds }, ...WAITING.leadMessage }, _count: true });
     return new Map(rows.map((r) => [r.leadId, r._count]));
   }
 }

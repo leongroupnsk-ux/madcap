@@ -11,11 +11,12 @@ import { MailTemplatesService } from './mail-templates.service';
 import { PrismaService } from './prisma.service';
 import { RateLimitService } from './rate-limit.service';
 import { RedisService } from './redis.service';
+import { StaffMailService } from './staff-mail.service';
 import { StockService } from './stock.service';
 import { StorageService } from './storage.service';
 import { ThumbsService } from './thumbs.service';
 
-const services = [SettingsService, AlertService, PrismaService, RedisService, RateLimitService, MailService, MailTemplatesService, StorageService, StockService, ThumbsService, AuditService, JobsService, LegalService, CaptchaService];
+const services = [SettingsService, AlertService, PrismaService, RedisService, RateLimitService, MailService, MailTemplatesService, StaffMailService, StorageService, StockService, ThumbsService, AuditService, JobsService, LegalService, CaptchaService];
 
 @Global()
 @Module({ controllers: [FilesController], providers: services, exports: services })

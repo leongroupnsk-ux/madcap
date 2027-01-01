@@ -6,6 +6,7 @@ import { PrismaService } from '../common/prisma.service';
 import { repriceSales } from './price';
 import { slugify } from '../common/slug';
 import { StorageService } from '../common/storage.service';
+import { WAITING } from '../common/waiting';
 import { NotificationsService } from '../notifications/notifications.service';
 
 const DAY = 86400000;
@@ -82,7 +83,7 @@ export class PromotionsService {
       orderBy: { startsAt: 'desc' },
       include: {
         _count: { select: { products: true } },
-        products: { where: { status: 'pending' }, select: { id: true } },
+        products: { where: WAITING.promotion, select: { id: true } },
         newsletterCampaign: { select: { status: true, total: true, sent: true, failed: true } },
       },
     });

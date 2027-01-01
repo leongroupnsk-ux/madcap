@@ -11,6 +11,7 @@ import { PrismaService } from '../common/prisma.service';
 import { shortId, slugify } from '../common/slug';
 import { StorageService } from '../common/storage.service';
 import { ThumbsService } from '../common/thumbs.service';
+import { WAITING } from '../common/waiting';
 import { config } from '../config';
 import { CatalogService, filledCollection, visibleContent, visibleWhere } from './catalog.service';
 
@@ -187,7 +188,7 @@ export class ContentService {
       ...(status === 'published' ? { take: PUBLISHED_LIMIT } : {}),
     };
     const count = async (where: Prisma.ArticleWhereInput & Prisma.CollectionWhereInput) => (await this.prisma.article.count({ where })) + (await this.prisma.collection.count({ where }));
-    const [articles, collections, pending, published, total] = await Promise.all([this.prisma.article.findMany(query), this.prisma.collection.findMany(query), count({ status: 'pending' }), count({ status: 'published' }), count(where)]);
+    const [articles, collections, pending, published, total] = await Promise.all([this.prisma.article.findMany(query), this.prisma.collection.findMany(query), count(WAITING.content), count({ status: 'published' }), count(where)]);
     const row = (kind: Kind, m: (typeof articles)[number] | (typeof collections)[number]) => ({ kind, id: m.id, title: m.title, supplier: m.supplier?.legalName ?? 'Редакция', since: (status === 'pending' ? m.submittedAt : m.publishedAt) ?? m.updatedAt });
     const items = [...articles.map((a) => row('article', a)), ...collections.map((c) => row('collection', c))].sort((a, b) => (status === 'pending' ? +a.since - +b.since : +b.since - +a.since));
     return { counts: { pending, published }, total, items };

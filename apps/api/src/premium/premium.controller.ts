@@ -77,12 +77,6 @@ export class AdminPremiumController {
     return this.premium.list(status);
   }
 
-  /** Непрочитанные сообщения клиентов по всем заявкам — для счётчика в меню админки */
-  @Get('unread')
-  async unread() {
-    return { count: await this.messages.unreadTotal() };
-  }
-
   @Get(':id')
   view(@Param('id', ParseUUIDPipe) id: string) {
     return this.premium.view(id);

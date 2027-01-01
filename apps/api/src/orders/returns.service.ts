@@ -6,7 +6,7 @@ import { PrismaService } from '../common/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { OrdersService } from './orders.service';
 import { OWN_REFUNDS, RefundsService, deliveryReturned } from './refunds.service';
-import { OF_BLOCKED, OPEN_RETURNS, RECEIVABLE, moneyLate, returnLines, returnMoney, returnTerms, paidApart, stillOwed } from './return-view';
+import { APPEALED, OF_BLOCKED, OPEN_RETURNS, RECEIVABLE, moneyLate, returnLines, returnMoney, returnTerms, paidApart, stillOwed } from './return-view';
 import { ShipmentNewsService } from './shipment-news.service';
 
 const DAY = 86_400_000;
@@ -82,7 +82,7 @@ export class ReturnsService {
   async appeal(user: User, number: string, id: string, reason: string) {
     const rr = await this.own(user, number, id);
     if (!stillOwed(rr, rr.shipment.items) || paidApart(rr, rr.shipment)) throw new ConflictException({ message: 'Деньги за эти вещи уже возвращаются — спорить не о чем' });
-    const why = `Покупатель не согласен с отказом: ${reason}`;
+    const why = `${APPEALED}: ${reason}`;
     await this.step(id, { status: 'rejected', disputedAt: null }, { status: 'disputed', disputedAt: new Date(), disputeReason: why, decidedAt: null }, 'return_disputed', why).catch(oneOpen);
     return this.orders.view(user, number);
   }
