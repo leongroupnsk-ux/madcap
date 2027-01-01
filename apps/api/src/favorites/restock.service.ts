@@ -8,7 +8,7 @@ import { MailRejected } from '../common/mail.service';
 import { MailTemplatesService } from '../common/mail-templates.service';
 import { PrismaService } from '../common/prisma.service';
 import { config } from '../config';
-import { visibleWhere } from '../storefront/catalog.service';
+import { openPages, visibleWhere } from '../storefront/catalog.service';
 
 export const RESTOCK_JOB = 'restock.notify';
 const RESTOCK_SWEEP = 'restock.sweep';
@@ -97,7 +97,8 @@ export class RestockService implements OnApplicationBootstrap {
       include: { variant: { include: { color: true, product: { select: { title: true, slug: true } } } } },
       orderBy: { createdAt: 'desc' },
     });
-    return rows.map((s) => ({ id: s.id, variantId: s.variantId, product: s.variant.product, variant: variantLabel(s.variant), createdAt: s.createdAt }));
+    const open = await openPages(this.prisma, rows.map((s) => s.variant.product.slug));
+    return rows.map((s) => ({ id: s.id, variantId: s.variantId, product: s.variant.product, onSite: open.has(s.variant.product.slug), variant: variantLabel(s.variant), createdAt: s.createdAt }));
   }
 
   /** Подписки вошедшего на варианты товара — чтобы кнопка показала «Подписка оформлена» */

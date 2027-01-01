@@ -1,13 +1,25 @@
 import type { MetadataRoute } from 'next';
 import { SITE_URL } from '@/lib/catalog';
 
-/** Кабинеты, анкета, корзина и оформление не индексируются (ТЗ §11). Демо-стенд (SITE_NOINDEX=1) закрыт целиком. */
+/** Кабинеты, анкета, корзина и оформление, вход и страницы личных ссылок из писем и оплаты: посторонним там смотреть нечего (ТЗ §11) */
+const CLOSED = [
+  '/supplier', '/admin', '/account', '/quiz', '/capsule', '/cart', '/checkout', '/search', '/login', '/register', '/reset-password', '/verify-email',
+  '/orders', '/pay', '/unsubscribe', '/restock', '/review-invites',
+];
+
+/** Демо-стенд (SITE_NOINDEX=1) закрыт целиком. */
 export const dynamic = 'force-dynamic';
 
 export default function robots(): MetadataRoute.Robots {
   if (process.env.SITE_NOINDEX === '1') return { rules: [{ userAgent: '*', disallow: '/' }] };
   return {
-    rules: [{ userAgent: '*', allow: '/', disallow: ['/supplier', '/admin', '/account', '/quiz', '/capsule', '/cart', '/checkout', '/search', '/api/', '/login', '/register', '/reset-password', '/verify-email'] }],
+    rules: [{
+      userAgent: '*',
+      // Фото товаров лежат под /api/: закрытые целиком, они не попадали бы в поиск по картинкам
+      allow: ['/', '/api/files/'],
+      // Правило без конца — это начало адреса: «/supplier» закрывало и «/suppliers». Поэтому сам адрес, всё внутри него и он же с параметрами
+      disallow: ['/api/', ...CLOSED.flatMap((p) => [`${p}$`, `${p}/`, `${p}?`])],
+    }],
     sitemap: `${SITE_URL}/sitemap.xml`,
   };
 }

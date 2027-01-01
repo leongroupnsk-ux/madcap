@@ -10,6 +10,8 @@ export const menuItemSchema = z.object({
   tone: z.enum(['', 'sale', 'strong']).default(''),
 });
 export type MenuItem = z.infer<typeof menuItemSchema>;
+/** Раздел каталога, на который ведёт пункт меню: «/catalog/halaty?sale=1» → «halaty»; null — ссылка на другую страницу */
+export const menuSection = (href: string) => /^\/catalog\/([^/?#]+)/.exec(href)?.[1] ?? null;
 
 /** Витрина (ТЗ §8): главный блок, премиум-баннер, «Хиты недели», «Капсула недели» */
 export const storefrontSchema = z.object({

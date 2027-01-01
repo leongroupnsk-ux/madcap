@@ -13,7 +13,7 @@ import { pastText, type Past } from '../ModerationList';
 
 type Version = { title: string; brand: string; category: string; gender: string; fabric: string; treatment: string; washing: string; description: string; premium?: boolean; specialties: string[]; media: Media[] };
 export type Details = {
-  id: string; slug: string; status: 'draft' | 'pending' | 'published' | 'rejected' | 'hidden'; takenDown: boolean; rejectReason: string | null; version: string;
+  id: string; slug: string; status: 'draft' | 'pending' | 'published' | 'rejected' | 'hidden'; onSite: boolean; takenDown: boolean; rejectReason: string | null; version: string;
   supplier: { legalName: string; inn: string; status: SupplierStatusId; payouts: boolean }; missing: string[]; past: Past | null;
   live: Version; revision: (Version & { id: string; createdAt: string; removedMedia: Media[] }) | null;
   variants: { sku: string; size: string; heightRange: string | null; color: string; price: number; oldPrice: number | null; stock: number }[];
@@ -84,7 +84,7 @@ export function Review({ d }: { d: Details }) {
           <h1>{isRevision ? 'Правки опубликованного товара' : d.takenDown ? 'Товар снят модератором' : TITLE[d.status]}</h1>
         </div>
         <div className={s.actions}>
-          {d.status === 'published' && (
+          {d.onSite && (
             <a className={s.link} href={`/product/${d.slug}`} target="_blank" rel="noreferrer">
               На сайте ↗
             </a>

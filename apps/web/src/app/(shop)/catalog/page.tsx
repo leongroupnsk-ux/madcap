@@ -1,19 +1,26 @@
 import type { Metadata } from 'next';
 import { CatalogView } from '@/components/shop/CatalogView';
-import { CATALOG_TITLE, categoryChips, fetchCatalog, SITE_URL, type CategoryTree } from '@/lib/catalog';
+import { CATALOG_TITLE, catalogSeo, categoryChips, fetchCatalog, pageTitle, type CategoryTree, type Facets } from '@/lib/catalog';
 import { pageMissing, serverApi } from '@/lib/server-api';
 
-type SP = Promise<Record<string, string | string[] | undefined>>;
+type Params = Record<string, string | string[] | undefined>;
+type SP = Promise<Params>;
+
+/** Бренд, специальность и распродажа открываются из меню как разделы — и называются по фильтру. null — каталог целиком */
+function filterTitle(sp: Params, facets: Facets): string | null {
+  const names = [facets.brands.find((b) => b.slug === sp.brand)?.name, facets.specialties.find((x) => x.id === sp.specialty)?.name].filter(Boolean).join(' · ');
+  const sale = sp.sale === '1';
+  if (!names) return sale ? 'Распродажа' : null;
+  return `${sale ? 'Распродажа' : 'Каталог'}: ${names}`;
+}
 
 export async function generateMetadata({ searchParams }: { searchParams: SP }): Promise<Metadata> {
   const sp = await searchParams;
-  const filtered = Object.keys(sp).some((k) => k !== 'page');
+  const { data } = await fetchCatalog(sp);
   return {
-    title: 'Каталог медицинской одежды',
+    title: pageTitle((data && filterTitle(sp, data.facets)) ?? 'Каталог медицинской одежды', data?.page ?? 1),
     description: 'Скраб-костюмы, халаты, топы, брюки, медицинская обувь и шапочки от проверенных поставщиков.',
-    alternates: { canonical: `${SITE_URL}/catalog` },
-    // Комбинации фильтров не индексируем — только сам каталог и категории (ТЗ §11).
-    robots: filtered ? { index: false, follow: true } : undefined,
+    ...catalogSeo('/catalog', sp, data),
   };
 }
 
@@ -27,7 +34,7 @@ export default async function CatalogPage({ searchParams }: { searchParams: SP }
       data={res.data}
       basePath="/catalog"
       params={sp}
-      title={CATALOG_TITLE}
+      title={filterTitle(sp, res.data.facets) ?? CATALOG_TITLE}
       crumbs={[{ href: '/catalog', label: 'Каталог' }]}
       chips={categoryChips(tree.data ?? [])}
     />

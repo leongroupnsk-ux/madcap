@@ -35,7 +35,7 @@
 | Кадр (id) | Страница |
 | --- | --- |
 | .Main 1:2 | `/` — готово |
-| .Catalog 25:2146, .Catalog-rope 175:2711, filter 25:3346 | `/catalog`, `/catalog/[cat]` |
+| .Catalog 25:2146, .Catalog-rope 175:2711, filter 25:3346 | `/catalog`, `/catalog/[cat]`. Отличие от макета: в разделе заголовок — его название, заголовок из двух строк — только на `/catalog` |
 | .Product card 1:4356, table-of-sizes 130:2652, table-of-sizes-shoes 328:2976 | `/product/[slug]` |
 | .Quiz-step-1…6 (4:952, 1:1938, 1:2028, 1:2196, 1:2284, 1:2341), .Review 1:2416, .Quiz-success 1:2545 | `/quiz/*` |
 | .Capsule 15:619, capsule-product-card 15:906, change-product 19:1349 | `/capsule` |
@@ -46,4 +46,4 @@
 | .Auth 1:5678, .Auth-Forget-password-1/2 (1:5732, 32:5175), .Auth-Register 1:5767 | вход, сброс пароля, регистрация |
 | .Premium 212:2806, .Premium-capsule 254:3572, .Premium-Quiz-1…7 + success, premium-call-me 290:4335 | `/premium` и премиальный подбор |
 | .Partner-* (Auth 1:5823, Auth-Request 51:6144, Main 1:5879, Products 1:6556, Products-Product 1:7607, New product 68:3075, new-variant 68:3345, Imports 1:7282, Orders 1:8500, Orders-Order 1:8732, Content 1:8880, New article 1:8980, Content-Article 1:9235, Content-New pop 1:9599, Content-Pop 1:9823, Set 4:126, Sales 83:5623, Cash 86:6744), supplier-shell 62:2394 | кабинет поставщика `/supplier/*` |
-| Sitemap 149:2656 | `/map` («Карта платформы») |
+| Sitemap 149:2656 | страницы нет: служебная «Карта платформы» убрана с сайта, `/map` ведёт на главную |

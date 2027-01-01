@@ -7,7 +7,7 @@ import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
 import { WAITING } from '../common/waiting';
 import { MediaService } from './media.service';
-import { LIVE, PENDING_REVISION, gapTexts, photosIn, sentBefore, takenDown, versionOf } from './moderation-rules';
+import { LIVE, PENDING_REVISION, gapTexts, notShown, photosIn, sentBefore, takenDown, versionOf } from './moderation-rules';
 import { pickText, type RevisionData } from './products.service';
 
 const HOUR = 3_600_000;
@@ -23,6 +23,9 @@ const ROW = {
   variants: { select: { size: true, price: true, oldPrice: true, available: true, color: { select: { name: true } } } },
 } satisfies Prisma.ProductInclude;
 type Row = Prisma.ProductGetPayload<{ include: typeof ROW }>;
+
+/** Есть ли у товара страница на сайте. Остаток не важен: раскупленный товар покупатель тоже может открыть */
+const onSite = (p: { moderationStatus: string; supplier: Row['supplier'] }) => p.moderationStatus === 'published' && !notShown('Товар', { supplier: p.supplier, stocked: true });
 
 type Names = { brands: Map<string, string>; categories: Map<string, string>; specialties: Map<string, string> };
 type Past = { takedown: boolean; reason: string; at: Date };
@@ -132,6 +135,7 @@ export class ModerationQueueService {
       productId: p.id,
       slug: p.slug,
       status: p.moderationStatus,
+      onSite: onSite(p),
       title: p.title,
       brand: p.brand.name,
       category: [p.category.parent?.name, p.category.name].filter(Boolean).join(' → '),
@@ -214,6 +218,7 @@ export class ModerationQueueService {
       id: p.id,
       slug: p.slug,
       status: p.moderationStatus,
+      onSite: onSite(p),
       takenDown: takenDown(p),
       rejectReason: p.rejectReason,
       version: versionOf(p),

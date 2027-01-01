@@ -13,6 +13,7 @@ import { photoVariantKeys } from '../common/image-keys';
 import { config } from '../config';
 import { NotificationsService } from '../notifications/notifications.service';
 import { catalogChanged } from '../storefront/catalog-cache';
+import { openPages } from '../storefront/catalog.service';
 
 /** Загруженное, но ещё не привязанное к отзыву фото принадлежит загрузившему сутки (ключ в Redis) */
 const PHOTO_OWNER_TTL = 86400;
@@ -116,7 +117,8 @@ export class ReviewsService {
       this.eligibleProducts(user.id),
     ]);
     const reviewed = new Set(reviews.map((r) => r.productId));
-    return { reviews: reviews.map((r) => this.view(r)), eligible: eligible.filter((p) => !reviewed.has(p.id)) };
+    const open = await openPages(this.prisma, reviews.map((r) => r.product.slug));
+    return { reviews: reviews.map((r) => ({ ...this.view(r), onSite: open.has(r.product.slug) })), eligible: eligible.filter((p) => !reviewed.has(p.id)) };
   }
 
   /** Для страницы товара: можно ли написать отзыв и мой отзыв, если он есть */
@@ -192,11 +194,13 @@ export class ReviewsService {
       }),
       this.prisma.review.groupBy({ by: ['status'], _count: { _all: true } }),
     ]);
+    const open = await openPages(this.prisma, rows.map((r) => r.product.slug));
     return {
       counts: Object.fromEntries(counts.map((c) => [c.status, c._count._all])) as Record<string, number>,
       items: rows.map((r) => ({
         id: r.id,
         product: { slug: r.product.slug, title: r.product.title },
+        onSite: open.has(r.product.slug),
         supplier: r.product.supplier.legalName,
         author: r.authorName,
         rating: r.rating,

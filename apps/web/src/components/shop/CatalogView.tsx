@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { Fragment } from 'react';
 import type { CatalogList, Chip } from '@/lib/catalog';
-import { toQuery } from '@/lib/catalog';
+import { SITE_URL, toQuery } from '@/lib/catalog';
 import c from './catalog.module.css';
 import { FiltersPanel, LoadMore, SortSelect } from './CatalogControls';
 import { ProductGrid } from './ProductCard';
@@ -31,8 +31,22 @@ export function CatalogView({ data, basePath, params, title, crumbs, chips }: Pr
     const s = q.toString();
     return s ? `${basePath}?${s}` : basePath;
   };
+  // В разделе нет товаров совсем: фильтры и сортировка ничего не дали бы
+  const bare = data.category?.empty;
   return (
     <div className={`container ${c.page}`}>
+      {crumbs.length > 1 && (
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify({
+              '@context': 'https://schema.org',
+              '@type': 'BreadcrumbList',
+              itemListElement: crumbs.map((b, i) => ({ '@type': 'ListItem', position: i + 1, name: b.label, item: `${SITE_URL}${b.href}` })),
+            }).replace(/</g, '\\u003c'),
+          }}
+        />
+      )}
       <nav className={`eyebrow ${c.crumbs}`} aria-label="Хлебные крошки">
         {crumbs.map((b, i) => (
           <Fragment key={b.href}>
@@ -43,7 +57,7 @@ export function CatalogView({ data, basePath, params, title, crumbs, chips }: Pr
       </nav>
       <div className={c.head}>
         <h1>{title}</h1>
-        <FiltersPanel facets={data.facets} active={active} personal={!!data.personal} />
+        {!bare && <FiltersPanel facets={data.facets} active={active} personal={!!data.personal} />}
       </div>
 
       <div className={c.toolbar}>
@@ -56,10 +70,17 @@ export function CatalogView({ data, basePath, params, title, crumbs, chips }: Pr
             ))}
           </div>
         )}
-        <SortSelect />
+        {!bare && <SortSelect />}
       </div>
 
-      {data.items.length === 0 ? (
+      {bare ? (
+        <div className={c.empty}>
+          <p>В этом разделе пока нет товаров.</p>
+          <Link href="/catalog" className={c.chip}>
+            Посмотреть весь каталог
+          </Link>
+        </div>
+      ) : data.items.length === 0 ? (
         <div className={c.empty}>
           {data.didYouMean ? (
             <p>

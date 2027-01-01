@@ -14,9 +14,9 @@ import s from './site.module.css';
 
 const API = process.env.API_INTERNAL_URL ?? 'http://localhost:4100';
 
-/** Публичные данные без сессии — кэшируются на 5 минут, чтобы шапка не ходила в API на каждой странице */
+/** Публичные данные без сессии — кэшируются на минуту, чтобы шапка не ходила в API на каждой странице; раскупленный раздел пропадает из меню за ту же минуту */
 async function publicApi<T>(path: string): Promise<T | null> {
-  const res = await within(5_000, fetch(`${API}/api${path}`, { next: { revalidate: 300 } }));
+  const res = await within(5_000, fetch(`${API}/api${path}`, { next: { revalidate: 60 } }));
   return res?.ok ? ((await res.json().catch(() => null)) as T | null) : null;
 }
 
@@ -52,7 +52,7 @@ export async function SiteHeader() {
         {mega.categories.length > 0 ? (
           <CatalogMenu data={mega} />
         ) : (
-          // API недоступен — без меню, просто ссылка на каталог
+          // API недоступен или товаров нет совсем — без меню, просто ссылка на каталог
           <Link href="/catalog" className={s.catalogBtn}>
             <img src="/design/icons/catalog.svg" alt="" width={16} height={16} /> Каталог
           </Link>
@@ -93,16 +93,21 @@ export async function SiteHeader() {
         </nav>
       </div>
       <div className={s.catsBar}>
-        <nav className={`container ${s.cats}`} aria-label="Категории">
-          {menu.map((c) => (
-            <Link key={`${c.href}-${c.label}`} href={c.href} className={c.tone ? s[c.tone] : /^\/(journal|suppliers)/.test(c.href) ? s.accent : undefined}>
-              {c.label}
-            </Link>
-          ))}
-          <Link href="/map" className={s.platform}>
-            Карта платформы
+        {/* На телефоне кнопке из первого ряда нет места; вне прокрутки — чтобы её нельзя было увезти за край */}
+        {user?.hasCapsule && (
+          <Link href="/capsule" className={s.capsulePill}>
+            Моя капсула
           </Link>
-        </nav>
+        )}
+        {menu.length > 0 && (
+          <nav className={`container ${s.cats}`} aria-label="Категории">
+            {menu.map((c) => (
+              <Link key={`${c.href}-${c.label}`} href={c.href} className={c.tone ? s[c.tone] : /^\/(journal|suppliers)/.test(c.href) ? s.accent : undefined}>
+                {c.label}
+              </Link>
+            ))}
+          </nav>
+        )}
       </div>
     </header>
   );

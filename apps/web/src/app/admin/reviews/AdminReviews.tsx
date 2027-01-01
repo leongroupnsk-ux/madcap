@@ -11,7 +11,7 @@ import { api, isApiError } from '@/lib/api';
 
 type Status = 'pending' | 'approved' | 'rejected';
 type Item = {
-  id: string; product: { slug: string; title: string }; supplier: string; author: string; rating: number; fit: 'small' | 'true_to_size' | 'large'; text: string;
+  id: string; product: { slug: string; title: string }; onSite: boolean; supplier: string; author: string; rating: number; fit: 'small' | 'true_to_size' | 'large'; text: string;
   photos: { url: string | null }[]; status: Status; rejectReason: string | null; reply: string | null; createdAt: string; updatedAt: string;
 };
 type Queue = { counts: Partial<Record<Status, number>>; items: Item[] };
@@ -70,9 +70,13 @@ export function AdminReviews() {
           <section key={r.id} className={s.panel} aria-label={`Отзыв ${r.author} о товаре ${r.product.title}`}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
               <div>
-                <a className={s.link} href={`/product/${r.product.slug}`} target="_blank" rel="noreferrer">
-                  {r.product.title} ↗
-                </a>
+                {r.onSite ? (
+                  <a className={s.link} href={`/product/${r.product.slug}`} target="_blank" rel="noreferrer">
+                    {r.product.title} ↗
+                  </a>
+                ) : (
+                  <b>{r.product.title}</b>
+                )}
                 <div className={s.muted}>
                   {r.supplier} · {r.author} · {when(r.updatedAt)}
                 </div>

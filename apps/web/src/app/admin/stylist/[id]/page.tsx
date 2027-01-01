@@ -139,7 +139,7 @@ export default function AdminStylistRequestPage() {
                         {i.title}
                       </a>
                     ) : (
-                      '—'
+                      (i.title ?? '—')
                     )}
                     {i.color && <span className={s.muted}> · {i.color}, {i.size}</span>}
                   </div>

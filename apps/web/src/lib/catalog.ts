@@ -1,4 +1,5 @@
 import { dateRu } from '@aesculap/shared/format';
+import type { Metadata } from 'next';
 import 'server-only';
 import type { ImageSet } from './image';
 import { serverApi } from './server-api';
@@ -23,7 +24,8 @@ export type Facets = {
 };
 
 export type CatalogList = {
-  category: { name: string; slug: string; parent: { name: string; slug: string } | null; children: { name: string; slug: string }[] } | null;
+  /** empty — в разделе нет ни одного товара, а не «ничего не подошло под фильтры» */
+  category: { name: string; slug: string; empty: boolean; parent: { name: string; slug: string } | null; children: { name: string; slug: string }[] } | null;
   total: number; page: number; pages: number; perPage: number; items: Card[]; facets: Facets;
   /** У покупателя есть профиль для «Подходит вам» */
   personal?: boolean;
@@ -102,6 +104,25 @@ export async function fetchCatalog(params: Record<string, string | string[] | un
 
 /** Абсолютный адрес сайта для canonical, sitemap и разметки. */
 export const SITE_URL = process.env.SITE_URL ?? 'http://localhost:4000';
+
+/** Что меняет состав выдачи. Метки рекламы (utm_*, yclid, gclid) и номер страницы сюда не входят */
+const FILTER_PARAMS = CATALOG_PARAMS.filter((k) => k !== 'page');
+
+/**
+ * Каталог и разделы для поисковика (ТЗ §11): комбинации фильтров и пустые разделы не индексируем.
+ * Страницы списка канонические сами себе: на второй другие товары, чем на первой, и со ссылкой на первую поисковик мог бы их не обойти.
+ */
+export function catalogSeo(path: string, params: Record<string, string | string[] | undefined>, data: CatalogList | null): Pick<Metadata, 'alternates' | 'robots'> {
+  const filtered = FILTER_PARAMS.some((k) => params[k]?.length);
+  const page = !filtered && data && data.page > 1 ? `?page=${data.page}` : '';
+  return {
+    alternates: { canonical: `${SITE_URL}${path}${page}` },
+    robots: filtered || data?.category?.empty ? { index: false, follow: true } : undefined,
+  };
+}
+
+/** У второй и следующих страниц списка свой заголовок вкладки: одинаковые поисковики считают повтором */
+export const pageTitle = (title: string, page: number) => (page > 1 ? `${title} — страница ${page}` : title);
 
 /** Дата публикации материала журнала: «25 августа 2026» (без «г.», как в макете). */
 export const pubDate = (d: string) => dateRu(d, { day: 'numeric', month: 'long', year: 'numeric' }).replace(/\s*г\.$/, '');

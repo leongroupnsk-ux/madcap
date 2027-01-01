@@ -11,7 +11,7 @@ import { CARD_SIZES, imgSet, type ImageSet } from '@/lib/image';
 import p from '../profile.module.css';
 
 type Item = { id: string; slug: string; title: string; brand: string; image: string | null; imageSet: ImageSet | null; price: number; oldPrice: number | null; color: string; available: boolean };
-type Sub = { id: string; variantId: string; product: { title: string; slug: string }; variant: string; createdAt: string };
+type Sub = { id: string; variantId: string; product: { title: string; slug: string }; onSite: boolean; variant: string; createdAt: string };
 
 /** Страница «Избранное» (макета нет — в стиле профиля): карточки с удалением и пометкой «нет в наличии» */
 export function Favorites({ signedIn }: { signedIn: boolean }) {
@@ -116,7 +116,7 @@ export function Favorites({ signedIn }: { signedIn: boolean }) {
             {subs.map((s) => (
               <li key={s.id}>
                 <span>
-                  <Link href={`/product/${s.product.slug}`}>{s.product.title}</Link> · {s.variant}
+                  {s.onSite ? <Link href={`/product/${s.product.slug}`}>{s.product.title}</Link> : s.product.title} · {s.variant}
                 </span>
                 <button type="button" className={r.textBtnMuted} onClick={async () => setSubs(await api<Sub[]>(`/me/restock/${s.id}`, undefined, 'DELETE'))}>
                   Отписаться

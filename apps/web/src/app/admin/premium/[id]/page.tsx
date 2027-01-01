@@ -10,7 +10,7 @@ import { api, isApiError } from '@/lib/api';
 import { CreateOrder } from './CreateOrder';
 import { Thread, type TelegramInfo, type ThreadMessage } from './Thread';
 
-type CapItem = { slot: string; slotLabel: string; slug: string; title: string; brand: string; color: string; size: string; heightRange?: string | null; notes?: string[]; price: number; oldPrice: number | null };
+type CapItem = { slot: string; slotLabel: string; slug: string; onSite: boolean; title: string; brand: string; color: string; size: string; heightRange?: string | null; notes?: string[]; price: number; oldPrice: number | null };
 type View = {
   id: string; no: number; name: string; phone: string; contact: keyof typeof PREMIUM_CONTACTS; status: PremiumLeadStatus; managerComment: string | null; createdAt: string; updatedAt: string;
   userEmail: string | null; capsule: { variantNo: number; title: string; size: string | null; total: number; budget: number | null; items: CapItem[] };
@@ -92,9 +92,13 @@ export default function AdminPremiumLeadPage() {
                     <tr key={it.slot}>
                       <td>{it.slotLabel}</td>
                       <td>
-                        <Link className={s.link} href={`/product/${it.slug}`} target="_blank">
-                          {it.title}
-                        </Link>
+                        {it.onSite ? (
+                          <Link className={s.link} href={`/product/${it.slug}`} target="_blank">
+                            {it.title}
+                          </Link>
+                        ) : (
+                          it.title
+                        )}
                         <div className={s.muted}>{it.brand}</div>
                       </td>
                       <td>

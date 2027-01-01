@@ -14,6 +14,7 @@ import { parcelOf, DeliveryService } from '../delivery/delivery.service';
 import { PAYMENTS_PROVIDER, type PaymentsProvider, type Receipt, type Transfer } from '../payments/payments.provider';
 import { CartService, type CheckedLine } from './cart.service';
 import { RestockService } from '../favorites/restock.service';
+import { openPages } from '../storefront/catalog.service';
 import { AlertService } from '../common/alert.service';
 import { ExternalUnavailable, eachUntilOutage } from '../common/external';
 import { OWN_REFUNDS, deliveryReturned, RefundsService, type RefundPlan } from './refunds.service';
@@ -543,6 +544,7 @@ export class OrdersService {
 
   async view(user: User, number: string) {
     const o = await this.full(user, number);
+    const open = await openPages(this.prisma, o.shipments.flatMap((s) => s.items.map((i) => i.productSlug)));
     const eta = o.shipments.filter((s) => !['cancelled', 'rejected', ...UNDELIVERED_SHIPMENT].includes(s.status)).map((s) => s.eta?.getTime() ?? 0);
     return {
       number: o.number,
@@ -584,7 +586,7 @@ export class OrdersService {
         returns: s.returns.map((r) => returnView(r, s)),
         events: s.events.map((e) => ({ status: e.status, note: e.note, at: e.at })),
         items: s.items.map((i) => ({
-          id: i.id, variantId: i.variantId, slug: i.productSlug, title: i.title, brand: i.brand, size: i.size, heightRange: i.heightRange, color: i.color,
+          id: i.id, variantId: i.variantId, slug: i.productSlug, onSite: open.has(i.productSlug ?? ''), title: i.title, brand: i.brand, size: i.size, heightRange: i.heightRange, color: i.color,
           price: i.price, qty: i.qty, returnedQty: i.returnedQty, image: this.storage.publicUrl(i.imageKey),
         })),
       })),
