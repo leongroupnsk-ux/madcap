@@ -16,6 +16,8 @@ import { Journal, Letters, Notes } from './SupportPanels';
 import type { Order, ReturnRow, Shipment } from './types';
 import { when } from './useAction';
 
+const PAYMENT: Record<string, string> = { pending: 'ожидается', succeeded: 'прошла', canceled: 'не прошла' };
+
 /** Возврат ждёт ЮKassa: ещё не отправлен, отправлен без ответа или принят, но деньги не ушли */
 const refundState = (r: Order['refunds'][number]) => {
   if (r.status === 'succeeded') return 'возвращено';
@@ -95,7 +97,7 @@ export default function AdminOrderPage() {
           <div className="eyebrow">Заказ</div>
           <h1>№ {o.number}</h1>
           <div className={s.muted}>
-            {ORDER_STATUS_LABEL[o.status]} · оплата: {o.paymentStatus}
+            {ORDER_STATUS_LABEL[o.status]} · оплата {PAYMENT[o.paymentStatus] ?? o.paymentStatus}
             {o.paymentMethod && ` · ${o.paymentMethod}`}
             {o.settlement === 'registry' && ' · без сплита, поставщикам — реестром'}
             {o.cancelReason && ` · ${o.cancelReason}`}
@@ -228,7 +230,7 @@ export default function AdminOrderPage() {
                         </div>
                       </td>
                       <td>
-                        {i.qty} шт.{i.returnedQty > 0 && <div className={s.neg}>возвращено {i.returnedQty}</div>}
+                        {i.qty} шт.{i.returnedQty > 0 && <div className={s.neg}>возвращено {i.returnedQty}</div>}
                       </td>
                       <td style={{ whiteSpace: 'nowrap' }}>{formatRub(i.price * i.qty)}</td>
                     </tr>

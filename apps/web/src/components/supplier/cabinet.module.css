@@ -1051,9 +1051,8 @@
   border-radius: 12px;
   font: 500 14px/20px var(--font-sans);
   color: #2c3e35;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* Переносим, а не обрезаем: в конце строки бывают НДС и почта */
+  overflow-wrap: anywhere;
 }
 .setForm {
   display: grid;
@@ -1100,9 +1099,6 @@
 @media (max-width: 640px) {
   .setCard {
     padding: 20px;
-  }
-  .staticField {
-    white-space: normal;
   }
   .setPair {
     grid-template-columns: minmax(0, 1fr);

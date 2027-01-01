@@ -85,6 +85,8 @@ test('поставщик отправляет пачкой, модератор �
   const option = page.getByRole('combobox', { name: 'Поставщик' }).getByRole('option', { name: SUPPLIER_NAME });
   await page.getByRole('combobox', { name: 'Поставщик' }).selectOption((await option.getAttribute('value'))!);
   await page.getByRole('searchbox').fill(mark);
+  // Поиск уходит в адрес с задержкой, и новая выдача сбрасывает выбор — сначала дожидаемся её
+  await page.waitForURL(/[?&]q=/);
   await expect(page.getByRole('checkbox', { name: /^Выбрать (?!все)/ })).toHaveCount(1);
   await expect(page.getByText('Хлопок')).toBeVisible();
   await page.getByRole('checkbox', { name: 'Выбрать все на странице' }).check();

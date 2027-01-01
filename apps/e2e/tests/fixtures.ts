@@ -66,6 +66,8 @@ export async function expectNoHorizontalScroll(page: Page) {
 
 /** Проверка axe по WCAG 2.1 A/AA; тест падает на нарушениях уровня serious и critical. */
 export async function audit(page: Page) {
+  // При переходе между страницами Next на миг убирает <title>: ждём новый. Страница совсем без заголовка здесь и упадёт
+  await expect(page).toHaveTitle(/\S/);
   const res = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
     // Значок и оверлей Next.js dev-режима — не часть сайта
