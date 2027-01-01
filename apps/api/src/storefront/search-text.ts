@@ -27,13 +27,13 @@ export function normalizeQuery(q: string): string {
 }
 
 /**
- * Синонимы: группы равнозначных названий. Запрос с любым членом группы ищет и по остальным
- * (фраза заменяется целиком: «медицинский халат» → «халат»). Правка — здесь, в коде; в админке не нужна.
+ * Синонимы: группы равнозначных названий. Запрос с любым членом группы ищет и по остальным (фраза заменяется целиком,
+ * в любом порядке и форме: «халаты медицинские» → «халат»). Правка — здесь, в коде; в админке не нужна.
  */
 export const SYNONYMS: string[][] = [
   ['скраб', 'скрабы', 'костюм', 'хирургичка', 'хирургический костюм', 'медицинский костюм', 'медкостюм', 'scrubs', 'scrub'],
   ['халат', 'медицинский халат', 'медхалат', 'врачебный халат', 'лабораторный халат'],
-  ['сабо', 'кроксы', 'крокс', 'crocs', 'медицинская обувь', 'обувь медицинская', 'обувь', 'медицинские тапочки', 'тапочки', 'тапки', 'шлепанцы'],
+  ['сабо', 'кроксы', 'крокс', 'crocs', 'медицинская обувь', 'обувь', 'медицинские тапочки', 'тапочки', 'тапки', 'шлепанцы'],
   ['шапочка', 'колпак', 'шапка', 'медицинская шапочка', 'хирургическая шапочка', 'бандана'],
   ['брюки', 'штаны', 'медицинские брюки', 'джоггеры'],
   ['топ', 'блуза', 'блузка', 'туника', 'рубашка', 'медицинская блуза'],
@@ -55,17 +55,23 @@ const STOP = new Set([
 const INFLECTION = '(?:[ыиая]ми|[ое]го|[ое]му|[ыиое]й|ая|яя|ое|ее|[ыи]е|[ыи]х|ую|юю|[ыиоеая]м|[ая]х|[ое]в)';
 const TAIL = '[аеиоуыэюяьй]';
 const LONG_TAIL = new RegExp(`${INFLECTION}$`);
+const SHORT_TAIL = new RegExp(`${TAIL}$`);
+const CONSONANT = '[бвгджзклмнпрстфхцчшщ]';
+const FLEETING = new RegExp(`^(..+${CONSONANT})[ое]к$`);
 /**
- * Основа слова — короче четырёх букв только у слова из четырёх: «бельё» не должно совпасть с «белым». Сравниваем основы только
- * у верно написанных слов: опечатку ищет corrections.
+ * Основа слова — короче четырёх букв только у слова из четырёх: «бельё» не должно совпасть с «белым». Беглая гласная в неё
+ * не входит: «хлопок» — «хлопка», «рисунок» — «рисунки». Сравниваем основы только у верно написанных слов: опечатку ищет corrections.
  */
 export function stem(w: string): string {
   if (!/^[а-я]{4,}$/.test(w)) return w;
   const long = w.replace(LONG_TAIL, '');
-  return long !== w && long.length >= 4 ? long : w.replace(new RegExp(`${TAIL}$`), '');
+  return (long !== w && long.length >= 4 ? long : w.replace(SHORT_TAIL, '')).replace(FLEETING, '$1к');
 }
-/** Основа с любым окончанием, целым словом — для поиска в названии */
-export const anyForm = (base: string) => `${escapeRe(base)}(?:${INFLECTION}|${TAIL})?(?![a-zа-я0-9])`;
+/** Начало слова — для поиска в названии: беглая гласная в нём может и быть */
+export const anyVowel = (base: string) => escapeRe(base).replace(new RegExp(`(${CONSONANT})к$`), '$1[ое]?к');
+const ENDING = `(?:${INFLECTION}|${TAIL})?(?![a-zа-я0-9])`;
+/** Основа с любым окончанием, целым словом */
+export const anyForm = (base: string) => anyVowel(base) + ENDING;
 
 /** Начало синонима: слово ещё набирают, исправлять его рано */
 export const isBegun = (w: string) => w.length >= 4 && SYNONYMS.some((group) => group.some((term) => term.startsWith(w)));
@@ -75,6 +81,48 @@ const isTerm = (w: string, term: string) => stem(term) === stem(w) || (w.length 
 export const isCommon = (w: string) => STOP.has(w) || SYNONYMS.some((group) => group.some((term) => isTerm(w, term)));
 /** Однокоренные синонимы: «блузка» — «блуза», «шапка» — «шапочка». В названии такое слово — не хуже набранного */
 export const kindred = (w: string) => SYNONYMS.filter((group) => group.some((term) => isTerm(w, term))).flat().filter((term) => term !== w && term.slice(0, 3) === w.slice(0, 3) && !term.includes(' '));
+
+/** Пол, о котором говорит слово, и как о нём пишут в названиях: «женский», «для женщин», «жен.», но не «Женева» */
+export const GENDERS = { female: 'жен(?:ск|щин|(?![а-я]))', male: 'муж(?:ск|чин|(?![а-я]))' };
+export type Gender = keyof typeof GENDERS;
+export const genderOf = (w: string): Gender | null => (/^жен(?:ск|щ|с?\.?$)/.test(w) ? 'female' : /^муж(?:ск|ч|с?\.?$)/.test(w) ? 'male' : null);
+
+/** «Из чего сделано»: «флис-овый», «замш-евый», «кож-аный», «льн-яной» */
+const MADE_OF = '(?:[ое]в|[ая]н)';
+const ADJECTIVE = '(?:[ыио]й|[ая]я|[ое]е|[ыи]е|[ое]го|[ое]му|[ыи]ми?|[ыи]х|[ую]ю)$';
+const MATERIAL = new RegExp(MADE_OF + ADJECTIVE);
+const RELATED = new RegExp(`(?:ическ|инск|ск|н)${ADJECTIVE}`);
+/**
+ * Чем однокоренные слова похожи в названии: «хлопковый» — «из хлопка», «из кожи» — «кожаный», «хирургический» — «хирург», «женский» —
+ * «для женщин». Просто общее начало — ещё не корень: «кардиолог» — не «кардиган», «ПрофиМед» — не «Профи». Поэтому отбрасываем только
+ * суффикс, а короткий корень (до пяти букв) ищем целым словом: само по себе такое начало есть у чего угодно. null — искать нечего
+ */
+export function rootOf(w: string): string | null {
+  const gender = genderOf(w);
+  if (gender) return GENDERS[gender];
+  if (!/^[а-я]{4,}$/.test(w) || isCommon(w)) return null;
+  const base = stem(w);
+  const strip = (from: string, suffix: RegExp, min: number) => [from.replace(suffix, '')].filter((x) => x !== from && x.length >= min);
+  const [root = base] = [...strip(w, MATERIAL, 3), ...strip(w, RELATED, 5), ...strip(base, /ик?$/, 5)];
+  if (root.length < 5) return root === w ? null : `${anyVowel(root)}${MADE_OF}?${ENDING}`;
+  return root === base ? null : anyVowel(root);
+}
+
+/** Как слово звучит: безударные гласные («ци» и «цы» — тоже) и парные согласные не различаются, двойные буквы — одна */
+const ALIKE: Record<string, string> = { о: 'а', е: 'и', э: 'и', ы: 'и', б: 'п', в: 'ф', г: 'к', д: 'т', ж: 'ш', з: 'с' };
+const sound = (w: string) => stem(w).replace(/./g, (c) => ALIKE[c] ?? c).replace(/(.)\1/g, '$1');
+/** Звучит как одно из этих слов, а написано иначе: «кастюм», «медецинский». Другая форма того же слова — не ошибка */
+function misspelled(right: string[]) {
+  const sounds = new Set(right.map(sound));
+  const bases = new Set(right.map(stem));
+  return (w: string) => w.length >= 5 && sounds.has(sound(w)) && !bases.has(stem(w));
+}
+const isWrongStop = misspelled([...STOP]);
+/**
+ * «Кастюм», «медецинский» и «херург» в названии товара — ошибка, а не новое слово: в словаре витрины ей не место, иначе в запросе
+ * её не исправить. Верные слова — синонимы, те, что ничего не уточняют, и специальности
+ */
+export const misprints = (specialties: Named[]) => misspelled([...SYNONYMS.flat(), ...STOP, ...specialties.map((s) => s.name)].flatMap(vocabWords));
 
 /** Слова запроса: разделитель — пробел, кавычки и скобки по краям слова отбрасываются (точку и запятую — нет: в другой раскладке это буквы). */
 export function words(q: string): string[] {
@@ -87,21 +135,22 @@ export function words(q: string): string[] {
 /** Значимые слова для условия «все слова»: без стоп-слов (если после них что-то остаётся) и однобуквенных. */
 export function significant(ws: string[]): string[] {
   const long = ws.filter((w) => w.length >= 2);
-  const meaningful = long.filter((w) => !STOP.has(w));
+  // «Медецинский костюм» — тоже любой костюм
+  const meaningful = long.filter((w) => !STOP.has(w) && !isWrongStop(w));
   return meaningful.length ? meaningful : long;
 }
 
 /** Варианты строки по синонимам: каждая найденная фраза группы заменяется на остальных членов группы. */
 export function expandSynonyms(q: string, limit = 8): string[] {
   const out = new Set([q]);
-  const padded = ` ${q} `;
+  const ws = q.split(' ');
   for (const group of SYNONYMS) {
-    // Сначала длинные фразы: «медицинский халат» раньше «халат»
-    const hit = [...group].sort((a, b) => b.length - a.length).find((term) => padded.includes(` ${term} `)) ?? q.split(' ').find((w) => group.some((term) => isTerm(w, term)));
-    if (!hit) continue;
+    // Сначала длинные фразы: «медицинский халат» раньше «халат». at — где в запросе стоят слова фразы
+    const at = [...group].sort((a, b) => b.length - a.length).map((term) => term.split(' ').map((x) => ws.findIndex((w) => isTerm(w, x)))).find((list) => !list.includes(-1));
+    if (!at) continue;
+    const first = Math.min(...at);
     for (const alt of group) {
-      if (alt === hit) continue;
-      out.add(padded.replace(` ${hit} `, ` ${alt} `).trim());
+      out.add(ws.flatMap((w, i) => (i === first ? [alt] : at.includes(i) ? [] : [w])).join(' '));
       if (out.size >= limit) return [...out];
     }
   }
@@ -242,8 +291,11 @@ export const COLOR_WORDS: Record<string, { also?: string[]; shades?: string[] }>
   Жёлтый: { also: ['лимонный', 'горчичный'] },
 };
 
-/** Цвет, который назвал покупатель: exact — он сам, near — близкие оттенки (id из справочника), text — как он пишется в названии товара */
-export type ColorHit = { exact: string[]; near: string[]; text: string };
+/**
+ * Цвет, который назвал покупатель: exact — он сам, near — близкие оттенки (id из справочника), text — как он пишется в названии товара,
+ * name — как пишется имя модели: «Графит», «Мята» с большой буквы. Прилагательные так не отличить: «Костюм Белый» — это цвет
+ */
+export type ColorHit = { exact: string[]; near: string[]; text: string; name: string | null };
 
 const SHADE = '(?:темно|светло|ярко|нежно|бледно)';
 const compact = (s: string) => s.replace(/[-\s]/g, '');
@@ -272,12 +324,18 @@ export function colorsOf(word: string, colors: Named[]): ColorHit | null {
   if (meant.length || part.length) {
     const exact = ids(meant);
     const said = [...own, ...nick.flatMap((n) => also(n).filter((a) => isForm(word, a))), ...part.map((p) => p.x)];
-    return { exact, near: ids(shades).filter((id) => !exact.includes(id)), text: said.length ? whole([...new Set(said.flatMap(wordForms))]) : anyHyphen(word) };
+    const nouns = [...new Set(said.map(normalizeQuery))].filter((n) => !/([ыио]й|ая)$/.test(n)).map((n) => escapeRe(n[0].toUpperCase() + n.slice(1)));
+    return {
+      exact,
+      near: ids(shades).filter((id) => !exact.includes(id)),
+      text: said.length ? whole([...new Set(said.flatMap(wordForms))]) : anyHyphen(word),
+      name: nouns.length ? `(?:${nouns.join('|')})(?![A-Za-zА-Яа-я0-9])` : null,
+    };
   }
   // «Светло-зелёный», «ярко-красный»: такого цвета в справочнике нет — показываем зелёные и красные
   const base = new RegExp(`^${SHADE}-?([а-я]{3,})$`).exec(word);
   const hit = base && colorsOf(base[1], colors);
-  return hit ? { exact: [], near: [...hit.exact, ...hit.near], text: anyHyphen(word) } : null;
+  return hit ? { exact: [], near: [...hit.exact, ...hit.near], text: anyHyphen(word), name: null } : null;
 }
 
 /** «темно синий» и «темносиний» → «темно-синий»: дальше это одно слово запроса */
@@ -321,8 +379,12 @@ export function sizesOfWord(w: string): string[] {
   return [...new Set(sizes.flatMap((s) => sizeLabels(s)))];
 }
 
-/** Артикул так, как он написан на странице товара («арт. MT-1101», «№ 1101»), — без приставки. Дальше должно идти то, что на него похоже */
-export const articleText = (q: string) => q.replace(/(^| )(?:арт(?:икул)?(?:[.:]+ ?| )(?:[№#] ?)?|[№#] ?)(?=\S*\d|[a-z]+[-_/])/g, '$1');
+/**
+ * Артикул так, как он написан на странице товара («арт. MT-1101», «арт. КСТ 101», «№ 1101»), — без приставки. Дальше должно
+ * идти то, что на него похоже. После «арт» без точки русские буквы — не длиннее двух: «арт деко 48» — это название
+ */
+export const articleText = (q: string) =>
+  q.replace(/(^| )(?:(?:арт[.:]+ ?|артикул(?:[.:]+ ?| ))(?:[№#] ?)?(?=\S*\d|[a-z]+[-_/]|[a-zа-я]{1,4} \S*\d)|(?:арт (?:[№#] ?)?|[№#] ?)(?=\S*\d|[a-z]+[-_/]|(?:[a-z]{1,4}|[а-я]{1,2}) \S*\d))/g, '$1');
 
 /**
  * Артикул без разделителей: «MT-1101», «mt 1101» и «MT_1101» — один и тот же. Слово без цифр — артикул,

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { COLORS, SPECIALTIES } from '../prisma/dictionaries';
 import { PrismaService } from '../src/common/prisma.service';
 import { Matcher } from '../src/import/match';
-import { COLOR_WORDS, articleKey, articleText, colorFixes, colorsOf, expandSynonyms, joinShades, sizesOfWord, specialtiesOf, stem, wordForms } from '../src/storefront/search-text';
+import { COLOR_WORDS, articleKey, articleText, colorFixes, colorsOf, expandSynonyms, joinShades, misprints, rootOf, sizesOfWord, specialtiesOf, stem, wordForms } from '../src/storefront/search-text';
 import { agent, bootApp, makeSupplier, makeUser, resetDb } from './helpers';
 
 const colors = COLORS.map(([name]) => ({ id: name, name }));
@@ -86,17 +86,42 @@ describe('слова запроса: цвета, специальности, а�
   it('приставка артикула отбрасывается, а слова, которые на неё похожи, — нет', () => {
     for (const q of ['арт. mt-1101', 'арт mt-1101', 'арт.mt-1101', 'артикул mt-1101', 'артикул: mt-1101', 'артикул № mt-1101', '№mt-1101', '# mt-1101']) expect(articleText(q), q).toBe('mt-1101');
     expect(articleText('костюм арт. 1101')).toBe('костюм 1101');
-    for (const q of ['артроскоп', 'арт деко', 'артикул', 'арт', 'артем 1101', 'смарт 1101', '№']) expect(articleText(q), q).toBe(q);
+    // Артикул бывает и с пробелом: цифра — во втором слове
+    for (const [q, text] of [['арт. ck 900', 'ck 900'], ['артикул: mt 1101', 'mt 1101'], ['арт кх 12', 'кх 12'], ['артикул а 15/2', 'а 15/2'], ['костюм арт. ck 900', 'костюм ck 900'], ['арт. кст 101', 'кст 101'], ['арт.лмд 015', 'лмд 015'], ['артикул кст 101', 'кст 101'], ['артикул: № кст 101', 'кст 101']]) expect(articleText(q), q).toBe(text);
+    for (const q of ['артроскоп', 'арт деко', 'арт деко 48', 'арт топ 48', 'артикул', 'арт', 'артем 1101', 'смарт 1101', '№']) expect(articleText(q), q).toBe(q);
   });
 
   it('основа слова: формы одного слова — вместе, похожие слова — врозь', () => {
-    for (const list of [['халат', 'халаты', 'халатов', 'халатом'], ['шапочка', 'шапочки', 'шапочку'], ['белье', 'белья', 'бельем'], ['серия', 'серии', 'серий'], ['ортопедические', 'ортопедическое'], ['топ', 'топы'], ['майка', 'майки', 'майками']])
+    for (const list of [['халат', 'халаты', 'халатов', 'халатом'], ['шапочка', 'шапочки', 'шапочку'], ['белье', 'белья', 'бельем'], ['серия', 'серии', 'серий'], ['ортопедические', 'ортопедическое'], ['топ', 'топы'], ['майка', 'майки', 'майками'], ['хлопок', 'хлопка', 'хлопком'], ['рисунок', 'рисунки'], ['шапочек', 'шапочка']])
       expect(new Set(list.map(stem)).size, list.join()).toBe(1);
     const apart = ['тапочки', 'шапочка', 'майка', 'маска', 'белье', 'белый', 'белла', 'серия', 'серый', 'сабо', 'сабля'];
     expect(new Set(apart.map(stem)).size).toBe(apart.length);
     // Синоним находится и в другой форме
     expect(expandSynonyms('тапочка')).toContain('сабо');
     expect(expandSynonyms('белые майки')).toContain('белые футболка');
+    // Фраза — в любом порядке и форме
+    for (const q of ['хирургический костюм', 'костюм хирургический', 'хирургические костюмы']) expect(expandSynonyms(q), q).toContain('скраб');
+    expect(expandSynonyms('костюм белый хирургический')).toContain('скраб белый');
+    expect(expandSynonyms('халаты лабораторные')).toContain('халат');
+  });
+
+  it('ошибка в названии товара — не новое слово: звучит как синоним, специальность или «медицинский»', () => {
+    const isMisprint = misprints(specialties);
+    for (const w of ['кастюм', 'кастюмы', 'фудболка', 'холат', 'шапачка', 'джогеры', 'медецинский', 'медицынские', 'херург', 'стаматологов', 'тирапевт']) expect(isMisprint(w), w).toBe(true);
+    for (const w of ['костюм', 'костюмы', 'халатов', 'футболка', 'чайка', 'крокус', 'тунис', 'салат', 'марка', 'белла', 'хирург', 'хирургия', 'медицинского', 'детский', 'цветами', 'разовый']) expect(isMisprint(w), w).toBe(false);
+  });
+
+  it('однокоренные слова: отбрасывается суффикс, а просто общее начало — ещё не корень', () => {
+    const akin = (w: string, title: string) => rootOf(w) !== null && new RegExp(`(^|[^a-zа-я0-9])${rootOf(w)}`).test(title);
+    for (const [w, title] of [
+      ['хлопковый', 'халат из хлопка'], ['хлопковые', 'халат хлопок 100%'], ['флисовая', 'кофта «тепло» флис'], ['флиса', 'жилет флисовый'], ['кожи', 'туфли кожаные'], ['кожаная', 'сабо из натуральной кожи'],
+      ['замшевые', 'сабо замша'], ['льняной', 'халат из льна'], ['вискозный', 'топ вискоза'], ['хирургический', 'костюм «хирург»'], ['стоматология', 'костюм для стоматологов'], ['медсестринский', 'сумка медсестры'],
+      ['классический', 'халат «классика»'], ['женские', 'брюки для женщин'], ['женщин', 'костюм мед. жен. «ирис»'], ['мужская', 'халат для мужчин'],
+    ] as const) expect(akin(w, title), `${w} — ${title}`).toBe(true);
+    for (const [w, title] of [
+      ['кардиолог', 'кардиган'], ['профимед', 'костюм «профи»'], ['ветеринар', 'куртка «ветер»'], ['женский', 'костюм «женева»'], ['женщин', 'халат «женьшень»'], ['мужской', 'костюм «мужество»'],
+      ['кожи', 'чехол кожух'], ['белла', 'халат белый'], ['серия', 'халат серый'], ['цветной', 'халат белого цвета'], ['костюм', 'костюмы'], ['флис', 'жилет флисовый'],
+    ] as const) expect(akin(w, title), `${w} — ${title}`).toBe(false);
   });
 
   it('размер в запросе: буквы, российский размер, обувь; остальные числа и слова — не размер', () => {
@@ -143,7 +168,7 @@ describe('поиск по цвету, специальности и артику
 
   type V = { color: string; size?: string; price?: number; stock?: number; sku?: string };
   let n = 0;
-  async function product(title: string, variants: (string | V)[], opts: { category?: [string, string]; brand?: string; specialties?: string[]; externalId?: string } = {}) {
+  async function product(title: string, variants: (string | V)[], opts: { category?: [string, string]; brand?: string; specialties?: string[]; externalId?: string; gender?: 'female' | 'male' } = {}) {
     const [slug, name] = opts.category ?? (/халат/i.test(title) ? ['halaty', 'Халаты'] : /брюки|джоггеры/i.test(title) ? ['bryuki', 'Брюки'] : ['kostyumy', 'Костюмы']);
     const category = await prisma.category.upsert({ where: { slug }, update: {}, create: { slug, name } });
     const brandName = opts.brand ?? 'МедТекс';
@@ -153,7 +178,7 @@ describe('поиск по цвету, специальности и артику
     n += 1;
     return prisma.product.create({
       data: {
-        supplierId, brandId: brand.id, categoryId: category.id, title, slug: `w-${n}`, gender: 'unisex', moderationStatus: 'published', publishedAt: new Date(Date.now() - n * 1000), externalId: opts.externalId,
+        supplierId, brandId: brand.id, categoryId: category.id, title, slug: `w-${n}`, gender: opts.gender ?? 'unisex', moderationStatus: 'published', publishedAt: new Date(Date.now() - n * 1000), externalId: opts.externalId,
         specialties: { create: specs.map((s) => ({ specialtyId: s.id })) },
         variants: {
           create: variants.map((v, i) => {
@@ -402,6 +427,223 @@ describe('поиск по цвету, специальности и артику
     expect(await titles('халат 48')).toContain('Халат «Модель 48»');
     // Один размер без других слов — как раньше, только слово в названии
     expect(await titles('48')).toEqual(['Халат «Модель 48»']);
+  });
+
+  it('число из названия модели: эта модель — первой, за ней вещи такого размера', async () => {
+    // Нужная модель — старше почти всех остальных
+    for (let i = 79; i >= 20; i--) await product(`Костюм «Модель ${i}»`, [{ color: 'Белый', size: 'M' }, { color: 'Белый', size: 'L' }]);
+    for (const q of ['модель 48', 'модели 48', 'костюм модель 48', 'Костюм «Модель 48»', 'кастюм модель 48', 'vjltkm 48']) {
+      expect((await titles(q))[0], q).toBe('Костюм «Модель 48»');
+      expect((await hints(q))[0].title, q).toBe('Костюм «Модель 48»');
+    }
+    await older(await product('Костюм женский «Актив 48»', [{ color: 'Белый', size: 'S' }]));
+    await product('Костюм женский «Актив 50»', [{ color: 'Белый', size: 'L' }]);
+    for (const q of ['актив 48', 'костюм актив 48']) expect(await titles(q), q).toEqual(['Костюм женский «Актив 48»', 'Костюм женский «Актив 50»']);
+  });
+
+  it('число в названии и размер: вещи этого размера — выше чужой модели с таким числом', async () => {
+    await older(await product('Халат «Классика»', [{ color: 'Белый', size: 'L' }]));
+    await product('Халат «Модель 48»', [{ color: 'Белый', size: 'S' }]);
+    for (const q of ['халат 48', 'халат размер 48']) expect(await titles(q), q).toEqual(['Халат «Классика»', 'Халат «Модель 48»']);
+  });
+
+  it('число в названии, а размер — в другом цвете: товар и его карточка — как без размера', async () => {
+    await product('Халат «Модель 48»', [{ color: 'Белый', size: 'S', price: 2000 }, { color: 'Голубой', size: 'L', price: 3000 }]);
+    const white = await prisma.color.findUniqueOrThrow({ where: { name: 'Белый' } });
+    for (const [q, more] of [['белый халат модель 48', {}], ['халат модель 48', { color: white.id }], ['Халат «Модель 48»', {}]] as const) expect((await list(q, more)).items, q).toMatchObject([{ color: 'Белый', price: 200_000 }]);
+    // Набрали размер — карточка этого размера
+    expect((await list('халат 48')).items).toMatchObject([{ color: 'Голубой', price: 300_000, sizes: 'L' }]);
+    // «Халат 48-50» — размеры, а не имя
+    await product('Халат медицинский приталенный 46-48', [{ color: 'Белый', size: 'S', price: 1000 }, { color: 'Белый', size: 'L', price: 2500 }]);
+    await product('Халат свободный 48/170', [{ color: 'Белый', size: 'S', price: 1000 }, { color: 'Белый', size: 'L', price: 2500 }]);
+    for (const q of ['халат приталенный 48', 'халат 46 48', 'халат свободный 48']) expect((await list(q)).items.filter((i) => i.title !== 'Халат «Модель 48»'), q).toContainEqual(expect.objectContaining({ price: 250_000, sizes: 'L' }));
+  });
+
+  it('найдено по числу в названии, размера нет: карточка — с выбранными в фильтре цветом и ценой', async () => {
+    await product('Халат «Модель 48»', [{ color: 'Белый', size: 'S', price: 2000 }, { color: 'Голубой', size: 'S', price: 3000 }, { color: 'Голубой', size: 'M', price: 5000 }]);
+    await product('Халат «Классика»', [{ color: 'Голубой', size: 'L', price: 6000 }, { color: 'Голубой', size: 'S', price: 4500 }]);
+    const blue = await prisma.color.findUniqueOrThrow({ where: { name: 'Голубой' } });
+    const cards = async (more: object) => (await list('халат 48', { ...more, sort: 'price_asc' })).items.map((i) => [i.title, i.color, i.price]);
+    expect(await cards({ color: blue.id })).toEqual([['Халат «Модель 48»', 'Голубой', 300_000], ['Халат «Классика»', 'Голубой', 600_000]]);
+    expect(await cards({ priceFrom: 4000 })).toEqual([['Халат «Модель 48»', 'Голубой', 500_000], ['Халат «Классика»', 'Голубой', 600_000]]);
+  });
+
+  it('«костюм хирургический»: слово есть в названии другой вещи, порядок слов и форма не важны', async () => {
+    const surgeon = await product('Костюм «Хирург»', ['Белый']);
+    const tagged = await product('Костюм «Ритм»', ['Белый'], { specialties: ['Хирург'] });
+    const tee = await product('Футболка «Хирург»', ['Белый'], { category: ['topy', 'Топы'] });
+    const dental = await product('Костюм для стоматологов', ['Белый']);
+    const scrubs = await product('Футболка «Ритм»', ['Белый'], { category: ['topy', 'Топы'], specialties: ['Хирург'] });
+    const gown = await product('Халат хирургический', ['Белый']);
+    await older(surgeon, tagged, tee, dental, scrubs, gown);
+    await product('Костюм «Базис»', ['Белый']);
+    await product('Халат «Хирург»', ['Белый']);
+    await product('Халат стоматологический', ['Белый']);
+    const check = async () => {
+      for (const q of ['костюм хирургический', 'хирургический костюм', 'хирургические костюмы', 'костюмы хирургические', 'rjcn.v [bhehubxtcrbq']) {
+        const found = await titles(q);
+        expect(found[0], q).toBe('Костюм «Хирург»');
+        expect(found.slice(1).sort(), q).toEqual(['Костюм «Базис»', 'Костюм «Ритм»', 'Костюм для стоматологов']);
+      }
+      for (const q of ['хирургическая футболка', 'футболка хирургическая']) expect(await titles(q), q).toEqual(['Футболка «Хирург»', 'Футболка «Ритм»']);
+      for (const q of ['стоматологический костюм', 'костюм стоматологический']) expect(await titles(q), q).toEqual(['Костюм для стоматологов']);
+    };
+    await check();
+    // Набранное слово — выше однокоренного
+    for (const q of ['халат хирургический', 'хирургический халат']) expect(await titles(q), q).toEqual(['Халат хирургический', 'Халат «Хирург»']);
+    // Раскупленный халат ничего не меняет
+    await prisma.productVariant.updateMany({ where: { productId: gown.id }, data: { stock: 0 } });
+    await check();
+  });
+
+  it('однокоренные слова названия: «женские» и «для женщин», «хлопковый» и «из хлопка» — после точных', async () => {
+    await product('Брюки для женщин', ['Белый']);
+    await older(await product('Брюки женские «Лайт»', ['Белый']));
+    expect(await titles('брюки женские')).toEqual(['Брюки женские «Лайт»', 'Брюки для женщин']);
+    expect(await titles('брюки для женщин')).toEqual(['Брюки для женщин', 'Брюки женские «Лайт»']);
+    await product('Халат из хлопка', ['Белый']);
+    await older(await product('Халат хлопковый', ['Белый']));
+    await product('Костюм из хлопка', ['Белый']);
+    expect(await titles('халат хлопковый')).toEqual(['Халат хлопковый', 'Халат из хлопка']);
+    expect(await titles('костюм хлопковый')).toEqual(['Костюм из хлопка']);
+  });
+
+  it('опечатка в названии одного товара не мешает исправлять её в запросе', async () => {
+    const wrong = await product('Кастюм медицинский', ['Белый']);
+    await older(wrong);
+    for (const name of ['Ритм', 'Базис', 'Актив']) await product(`Костюм «${name}»`, ['Белый']);
+    await product('Футболка «Актив»', ['Белый'], { category: ['topy', 'Топы'] });
+    await product('Фудболка поло', ['Белый'], { category: ['topy', 'Топы'] });
+    for (const q of ['кастюм', 'кастюмы', 'белый кастюм']) expect(await titles(q), q).toHaveLength(4);
+    // Набрали именно так, как в названии, — этот товар первым
+    for (const q of ['кастюм', 'кастюм медицинский']) expect((await titles(q))[0], q).toBe('Кастюм медицинский');
+    expect((await titles('кастюм ритм'))).toEqual(['Костюм «Ритм»']);
+    expect(await titles('фудболка')).toHaveLength(2);
+    await prisma.productVariant.updateMany({ where: { productId: wrong.id }, data: { stock: 0 } });
+    for (const q of ['кастюм', 'кастюмы', 'белый кастюм']) expect(await titles(q), q).toHaveLength(3);
+  });
+
+  it('материал в названии: «хлопок», «из хлопка» и «хлопковый» — одно и то же', async () => {
+    for (const title of ['Костюм медицинский из хлопка', 'Халат из хлопка', 'Халат хлопковый', 'Халат медицинский хлопок 100%', 'Костюм «Базис»']) await product(title, ['Белый']);
+    for (const title of ['Жилет флисовый', 'Кофта «Тепло» флис']) await product(title, ['Серый'], { category: ['topy', 'Топы'] });
+    for (const title of ['Туфли медицинские кожаные', 'Сабо из натуральной кожи']) await product(title, ['Белый'], { category: ['obuv', 'Обувь'] });
+    for (const q of ['костюм хлопок', 'хлопок костюм', 'медицинский костюм хлопок', 'костюмы из хлопка', 'хлопковый костюм']) expect(await titles(q), q).toEqual(['Костюм медицинский из хлопка']);
+    for (const q of ['халат хлопок', 'халат из хлопка', 'хлопковый халат']) expect((await titles(q)).sort(), q).toEqual(['Халат из хлопка', 'Халат медицинский хлопок 100%', 'Халат хлопковый']);
+    expect(await titles('хлопок')).toHaveLength(4);
+    for (const q of ['жилет из флиса', 'жилет флис', 'флисовый жилет']) expect(await titles(q), q).toEqual(['Жилет флисовый']);
+    for (const q of ['флисовая кофта', 'кофта из флиса']) expect(await titles(q), q).toEqual(['Кофта «Тепло» флис']);
+    for (const q of ['туфли из кожи', 'кожаные туфли']) expect(await titles(q), q).toEqual(['Туфли медицинские кожаные']);
+    expect((await titles('кожаные сабо'))[0]).toBe('Сабо из натуральной кожи');
+  });
+
+  it('слова верные, а такой вещи на витрине нет — показываем похожую; как только она есть, похожие не нужны', async () => {
+    await product('Костюм с эластаном «Софт»', ['Белый']);
+    await product('Халат белый', ['Белый']);
+    await product('Топ эластичный', ['Белый'], { category: ['topy', 'Топы'] });
+    await product('Бельё компрессионное', [{ color: 'Серый', stock: 0 }], { category: ['aksessuary', 'Аксессуары'] });
+    for (const q of ['эластичный костюм', 'костюм эластичный', "'kfcnbxysq rjcn.v"]) expect(await titles(q), q).toEqual(['Костюм с эластаном «Софт»']);
+    expect(await prisma.searchEmptyQuery.count()).toBe(0);
+    // Одно слово похожим не подменяем, даже с размером, цветом или полом: белый халат — не бельё
+    for (const q of ['бельё', 'женское бельё', 'бельё 46', 'белое бельё', 'красный костюм']) expect(await titles(q), q).toEqual([]);
+    const suit = await product('Костюм эластичный', [{ color: 'Белый', stock: 0 }]);
+    expect(await titles('эластичный костюм')).toEqual(['Костюм с эластаном «Софт»']);
+    await prisma.productVariant.updateMany({ where: { productId: suit.id }, data: { stock: 1 } });
+    expect(await titles('эластичный костюм')).toEqual(['Костюм эластичный']);
+  });
+
+  it('«женские сабо»: пол — из названия, потом из карточки товара, потом унисекс', async () => {
+    const shoes: [string, string] = ['obuv', 'Обувь'];
+    await product('Кроксы «Волна»', ['Белый'], { category: shoes, gender: 'female' });
+    await product('Сабо «Light»', ['Белый'], { category: shoes });
+    await product('Сабо «Мастер»', ['Белый'], { category: shoes, gender: 'male' });
+    await product('Сабо ортопедические', ['Белый'], { category: shoes, gender: 'female' });
+    await product('Халат «Классика»', ['Белый']);
+    await product('Халат мужской на кнопках', ['Белый']);
+    await product('Халат «Стиль»', ['Белый'], { gender: 'female' });
+    await product('Халат женский', ['Белый'], { gender: 'female' });
+    // Слова «женский» в названиях сабо нет. Набранное слово — выше синонимов: «Кроксы» — последними
+    for (const q of ['женские сабо', 'сабо женские', 'сабо для женщин', ';tycrbt cf,j']) expect(await titles(q), q).toEqual(['Сабо ортопедические', 'Сабо «Light»', 'Кроксы «Волна»']);
+    for (const q of ['мужские сабо', 'сабо мужские']) expect(await titles(q), q).toEqual(['Сабо «Мастер»', 'Сабо «Light»']);
+    expect(await titles('женские кроксы')).toEqual(['Кроксы «Волна»', 'Сабо ортопедические', 'Сабо «Light»']);
+    // Унисекс, который по названию мужской, женщинам не предлагаем
+    for (const q of ['женский халат', 'халат женский']) expect(await titles(q), q).toEqual(['Халат женский', 'Халат «Стиль»', 'Халат «Классика»']);
+    expect((await titles('халат жен.')).at(-1)).toBe('Халат «Классика»');
+    expect(await titles('мужской халат')).toEqual(['Халат мужской на кнопках', 'Халат «Классика»']);
+    // Вещь только для мужчин женской не притворяется
+    await prisma.product.updateMany({ where: { title: { startsWith: 'Сабо' } }, data: { gender: 'male' } });
+    await prisma.product.updateMany({ where: { title: { startsWith: 'Кроксы' } }, data: { gender: 'male' } });
+    expect(await list('женские сабо')).toMatchObject({ total: 0, didYouMean: null });
+  });
+
+  it('вещь с похожим именем не встаёт выше той, которую искали', async () => {
+    await product('Кардиган медицинский', ['Белый'], { category: ['topy', 'Топы'] });
+    await product('Костюм «Профи»', ['Белый']);
+    await product('Халат «Женьшень»', ['Белый']);
+    await product('Костюм «Женева»', ['Белый'], { gender: 'male' });
+    await product('Халат «Доктор»', ['Белый'], { specialties: ['Кардиолог'] });
+    await product('Сабо «Light»', ['Белый'], { category: ['obuv', 'Обувь'], brand: 'ПрофиМед' });
+    await product('Халат для женщин', ['Белый']);
+    await product('Костюм женский «Аврора»', ['Белый']);
+    for (const q of ['кардиолог', 'халат кардиолога']) expect(await titles(q), q).toEqual(['Халат «Доктор»']);
+    expect((await hints('кардиолог')).map((p) => p.title)).toEqual(['Халат «Доктор»']);
+    expect(await titles('профимед')).toEqual(['Сабо «Light»']);
+    expect((await titles('халат женский'))[0]).toBe('Халат для женщин');
+    expect(await titles('костюм для женщин')).toEqual(['Костюм женский «Аврора»', 'Костюм «Профи»']);
+  });
+
+  it('размеры, перечисленные в названии, — не имя модели', async () => {
+    await product('Брюки женские 46, 48, 50', [{ color: 'Белый', size: 'L' }, { color: 'Белый', size: 'M', stock: 0 }]);
+    await product('Костюм женский 44, 46, 48, 50', ['S', 'M', 'L', 'XL'].map((size) => ({ color: 'Белый', size })));
+    await product('Костюм свободный 46 48 50', ['M', 'L', 'XL'].map((size) => ({ color: 'Белый', size })));
+    await older(await product('Брюки женские прямые', [{ color: 'Белый', size: 'M' }]));
+    for (const q of ['брюки женские 46', 'женские брюки 46', 'брюки для женщин 46']) expect(await titles(q), q).toEqual(['Брюки женские прямые', 'Брюки женские 46, 48, 50']);
+    expect((await list('костюм женский 44')).items[0]).toMatchObject({ title: 'Костюм женский 44, 46, 48, 50', sizes: 'S' });
+    expect((await list('костюм свободный 46')).items[0]).toMatchObject({ title: 'Костюм свободный 46 48 50', sizes: 'M' });
+    // Число после слова о поле — размер, даже если оно одно
+    await product('Халат мужской 52', [{ color: 'Белый', size: 'L' }]);
+    await older(await product('Халат мужской на кнопках', [{ color: 'Белый', size: 'XXL' }]));
+    expect(await titles('халат мужской 52')).toEqual(['Халат мужской на кнопках', 'Халат мужской 52']);
+    // Состав ткани — не размеры: «48» здесь осталось именем
+    await older(await product('Костюм «Актив» 48 65% хлопок', [{ color: 'Белый', size: 'S' }]));
+    await product('Костюм «Актив» новый', [{ color: 'Белый', size: 'L' }]);
+    expect(await titles('актив 48')).toEqual(['Костюм «Актив» 48 65% хлопок', 'Костюм «Актив» новый']);
+  });
+
+  it('«медецинский» в названии и в запросе: находится то же, что и без ошибки', async () => {
+    await product('Халат медецинский «Айболит»', ['Белый']);
+    await product('Халат «Классика»', ['Белый']);
+    for (const name of ['Ритм', 'Базис']) await product(`Костюм «${name}»`, ['Белый']);
+    for (const q of ['медецинский костюм', 'костюм медецинский', 'медецинские костюмы', 'медицинский костюм']) expect((await titles(q)).sort(), q).toEqual(['Костюм «Базис»', 'Костюм «Ритм»']);
+    for (const q of ['медецинский халат', 'медицинский халат']) expect((await titles(q)).sort(), q).toEqual(['Халат «Классика»', 'Халат медецинский «Айболит»']);
+    expect(await titles('медецинский')).toEqual(['Халат медецинский «Айболит»']);
+  });
+
+  it('имя модели без кавычек, совпавшее с раскупленным цветом: с большой буквы посреди названия', async () => {
+    await product('Костюм Графит женский', [{ color: 'Графит', stock: 0 }, 'Белый'], { gender: 'female' });
+    await product('Топ Мята', [{ color: 'Мятный', stock: 0 }, 'Белый'], { category: ['topy', 'Топы'] });
+    await product('Халат медицинский графит', [{ color: 'Графит', stock: 0 }, 'Голубой']);
+    await product('Графит халат', [{ color: 'Графит', stock: 0 }, 'Голубой']);
+    await product('Халат Белый', [{ color: 'Белый', stock: 0 }, 'Голубой']);
+    for (const q of ['костюм графит', 'графит женский', 'женский графит костюм', 'графит', 'rjcn.v uhfabn']) expect(await titles(q), q).toEqual(['Костюм Графит женский']);
+    for (const q of ['топ мята', 'мята']) expect(await titles(q), q).toEqual(['Топ Мята']);
+    // Строчными, первым словом и прилагательное — это цвет, а его нет
+    for (const q of ['халат графит', 'графитовый костюм', 'мятный топ', 'белый халат']) expect(await titles(q), q).toEqual([]);
+    await older(await product('Костюм «Сталь»', ['Графит']));
+    expect(await titles('костюм графит')).toEqual(['Костюм «Сталь»', 'Костюм Графит женский']);
+  });
+
+  it('«Возможно, вы искали…» не меняет короткое слово на чужое', async () => {
+    await product('Халат мед. жен. «Ирис» на пуговицах', ['Белый']);
+    expect(await list('халат без пуговиц')).toMatchObject({ total: 0, didYouMean: null });
+  });
+
+  it('артикул с пробелом — и вместе с «арт.»', async () => {
+    for (const [i, externalId] of ['CK 900', 'MT 1101', 'КХ 12', 'А 15/2'].entries()) {
+      await product(`Костюм «Номер ${i + 1}»`, ['Белый'], { externalId });
+      for (const q of [externalId, `арт. ${externalId}`, `арт ${externalId}`, `артикул ${externalId}`, `Артикул: ${externalId}`]) expect(await titles(q), q).toEqual([`Костюм «Номер ${i + 1}»`]);
+    }
+    await product('Халат «Арт Деко 48»', [{ color: 'Белый', size: 'S' }]);
+    for (const q of ['арт деко 48', 'халат арт деко 48']) expect(await titles(q), q).toEqual(['Халат «Арт Деко 48»']);
   });
 
   it('подсказки ищут так же и показывают найденный цвет; недописанное слово', async () => {
