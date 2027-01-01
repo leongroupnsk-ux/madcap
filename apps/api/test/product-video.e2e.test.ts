@@ -331,26 +331,19 @@ describe('видео товара', () => {
     expect((await upload(good)).body.message).toBe('Не больше 2 видео');
   });
 
-  it('поставщик убрал ролик сам: просить его об этом не нужно, а ролик, которого не было на витрине, удаляется сразу', async () => {
+  it('поставщик убрал ролик сам, и правка ждёт модератора: просить убрать его не нужно', async () => {
     const good = await added(clip('good.mp4', [...H264, ...AAC, ...FAST]));
-    const keep = async () => {
-      const { media: _, variants, ...card } = (await sup.get(`/api/supplier/products/${product.id}`).expect(200)).body;
-      const body = { ...card, variants: variants.map((v: object) => ({ ...v, weightG: 500, lengthMm: 300, widthMm: 250, heightMm: 50 })), media: { order: [good.id], mainId: null } };
-      expect((await sup.put(`/api/supplier/products/${product.id}`).set('Origin', ORIGIN).send(body)).body).toMatchObject({ revision: { status: 'pending' }, media: [{ id: good.id }] });
-    };
-    const wrong = await added(clip('wrong.mp4', [...H264, ...AAC, ...FAST]));
-    await keep();
-    expect(await prisma.productMedia.findMany({ select: { id: true } })).toEqual([{ id: good.id }]);
-    expect(files()).toEqual(names(good.storageKey, good.posterKey));
-    expect(wrong.posterKey).toBeTruthy();
-
-    // Одобренный остаётся на витрине до решения модератора, но писать о нём поставщику уже незачем
-    const broken = await old(clip('vp9.mp4', ['-c:v', 'libvpx-vp9', '-cpu-used', '8', ...AAC]));
-    writeFileSync(storage.localPath(broken.storageKey), 'не видео');
-    await keep();
-    expect(await row(broken.id)).toMatchObject({ videoState: null });
+    const approved = await old(clip('vp9.mp4', ['-c:v', 'libvpx-vp9', '-cpu-used', '8', ...AAC]));
+    await prisma.productMedia.update({ where: { id: good.id }, data: { approved: true } });
+    // Загружен, но на витрине ещё не был
+    const fresh = await prisma.productMedia.create({ data: { productId: product.id, type: 'video', storageKey: `public/products/${product.id}/fresh.mp4`, position: 300, videoState: 'processing' } });
+    for (const m of [approved, fresh]) await storage.put(m.storageKey, Buffer.from('не видео'));
+    const { media: _, variants, ...card } = (await sup.get(`/api/supplier/products/${product.id}`).expect(200)).body;
+    const body = { ...card, variants: variants.map((v: object) => ({ ...v, weightG: 500, lengthMm: 300, widthMm: 250, heightMm: 50 })), media: { order: [good.id], mainId: null } };
+    expect((await sup.put(`/api/supplier/products/${product.id}`).set('Origin', ORIGIN).send(body)).body).toMatchObject({ revision: { status: 'pending' }, media: [{ id: good.id }] });
     await sweep();
-    expect(await row(broken.id)).toMatchObject({ videoState: 'failed' });
+    // Записи и файлы остаются до решения модератора: соседняя вкладка могла загрузить их только что
+    for (const m of [approved, fresh]) expect(await row(m.id)).toMatchObject({ videoState: 'failed', storageKey: m.storageKey });
     expect(await bell()).toEqual([]);
   });
 

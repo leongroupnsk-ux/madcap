@@ -36,17 +36,18 @@ export function AdminReviews() {
 
   // Открытая сейчас вкладка: после действия обновляем её, даже если её сменили, пока действие выполнялось
   const current = useRef(tab);
+  // Нужен ответ только на последний запрос: список прежней вкладки или снятый до публикации не должен лечь поверх нового
+  const last = useRef(0);
   const load = useCallback(async () => {
-    const asked = current.current;
+    const ask = ++last.current;
     try {
-      const r = await api<Queue>(`/admin/reviews?status=${asked}`);
+      const r = await api<Queue>(`/admin/reviews?status=${current.current}`);
+      if (last.current !== ask) return;
       setCounts(r.counts);
-      // Вкладку успели сменить: этот список не должен лечь под чужой заголовок
-      if (current.current !== asked) return;
       setItems(r.items);
       setFailed(null);
     } catch (e) {
-      if (current.current !== asked) return;
+      if (last.current !== ask) return;
       setItems(null);
       setFailed(errorText(e));
     }

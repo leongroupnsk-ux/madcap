@@ -282,7 +282,7 @@ export class ProductsService {
       const next: RevisionData = {
         ...pickText(textData(input)),
         specialtyIds: [...input.specialtyIds].sort(),
-        media: { order, mainId, removed: removed.filter((m) => m.approved).map((m) => m.id) },
+        media: { order, mainId, removed: removed.map((m) => m.id) },
       };
       const changed =
         TEXT_FIELDS.some((f) => (live[f] ?? '') !== (next[f] ?? '')) ||
@@ -291,9 +291,12 @@ export class ProductsService {
         live.media.mainId !== next.media.mainId;
       // Остатки и цены меняются без модерации, но в списке «недавно изменённые» товар должен подняться
       await tx.product.update({ where: { id }, data: { updatedAt: new Date(), ...(changed && p.source !== 'manual' ? { manualOverride: true } : {}) } });
-      if (changed) await tx.productRevision.create({ data: { productId: id, data: next as unknown as Prisma.InputJsonValue } });
-      // Неодобренное, которого нет в правке, не понадобится ни при каком решении модератора; одобренное до решения остаётся на витрине
-      const extra = (changed ? removed : p.media.filter((m) => known.has(m.id))).filter((m) => !m.approved);
+      if (changed) {
+        await tx.productRevision.create({ data: { productId: id, data: next as unknown as Prisma.InputJsonValue } });
+        return [];
+      }
+      // Правки отменены: неодобренные медиа, которых нет в живой версии, удаляем.
+      const extra = p.media.filter((m) => known.has(m.id) && !m.approved);
       await tx.productMedia.deleteMany({ where: { id: { in: extra.map((m) => m.id) } } });
       return extra;
     }));

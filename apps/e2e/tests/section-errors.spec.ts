@@ -236,9 +236,10 @@ test('отзыв: вкладку сменили, пока он публиков�
   await page.route(/\/api\/admin\/reviews\?status=/, async (r) => {
     const status = new URL(r.request().url()).searchParams.get('status')!;
     asks.push(status);
-    // Список открытой вкладки приходит последним
-    if (status === 'approved') await new Promise((done) => setTimeout(done, 500));
-    return r.fulfill({ json: { counts: { pending: 1, approved: 1, rejected: 0 }, items: [review(status === 'approved' ? 'Опубликованный' : 'Из очереди', status)] } });
+    // Первый список открытой вкладки снят до публикации и приходит последним
+    const before = status === 'approved' && asks.length === 1;
+    if (before) await new Promise((done) => setTimeout(done, 700));
+    return r.fulfill({ json: { counts: { pending: 1, approved: 1, rejected: 0 }, items: [review(status === 'pending' ? 'Из очереди' : before && answer.status === 200 ? 'До публикации' : 'Опубликованный', status)] } }).catch(() => undefined);
   });
   let answer = { status: 200, json: {} as object };
   let go = () => {};
@@ -259,9 +260,11 @@ test('отзыв: вкладку сменили, пока он публиков�
   };
   await publish();
   go();
-  await expect.poll(() => asks).toEqual(['approved', 'approved']);
   await expect(page.getByText('Опубликованный')).toBeVisible();
-  await expect(page.getByText('Из очереди')).toHaveCount(0);
+  await page.waitForTimeout(900);
+  expect(asks).toEqual(['approved', 'approved']);
+  await expect(page.getByText('Опубликованный')).toBeVisible();
+  await expect(page.getByText(/^(Из очереди|До публикации)$/)).toHaveCount(0);
 
   answer = { status: 500, json: { statusCode: 500, message: BROKEN } };
   await publish();
