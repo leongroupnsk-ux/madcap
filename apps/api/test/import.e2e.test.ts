@@ -229,6 +229,57 @@ describe('импорт каталога', () => {
       expect((await prisma.productVariant.findFirstOrThrow({ where: { sku: 'MT-1101-M' } })).stock).toBe(5);
       expect((await card(to)).moderationStatus).toBe('published');
     });
+
+    it('вещь ждала переезда, файл отправил её в третью карточку, а вторую тут же опубликовали: продаётся там, где была, и ждёт третью', async () => {
+      const other = (model: string, sku: string, size: string) => row(sku, size, 3, { 0: model, 1: `Костюм ${model}` });
+      const l = (model: string) => row('MT-1101-L', 'L', 1, { 0: model, 1: `Костюм ${model}` });
+      await applied([row('MT-1101-M', 'M', 12), row('MT-1101-L', 'L', 1)]);
+      await approve(await only());
+      await applied([row('MT-1101-M', 'M', 12), other('MT-2202', 'MT-2202-S', 'S'), l('MT-2202')]);
+      const id = async (externalId: string) => (await prisma.product.findFirstOrThrow({ where: { externalId } })).id;
+      const second = await id('MT-2202');
+      const job = await upload(await xlsx([row('MT-1101-M', 'M', 12), other('MT-2202', 'MT-2202-S', 'S'), other('MT-3303', 'MT-3303-S', 'S'), l('MT-3303')]));
+      midway(() => approve(second));
+      await apply(job.id);
+      vi.restoreAllMocks();
+      const third = await id('MT-3303');
+      const where = async () => (await prisma.productVariant.findMany({ where: { sku: 'MT-1101-L' }, include: { product: true } })).map((v) => [v.product.externalId, v.product.moderationStatus, v.movedToId]).sort();
+      expect(await where()).toEqual([['MT-2202', 'published', third], ['MT-3303', 'pending', null]]);
+      await approve(third);
+      expect(await where()).toEqual([['MT-3303', 'published', null]]);
+    });
+
+    it('поставщик переименовал или удалил вещь, которую переносит файл: загрузка проходит, в файле она — новая', async () => {
+      const second = row('MT-2202-S', 'S', 3, { 0: 'MT-2202', 1: 'Костюм «Терапевт»' });
+      const inSecond = row('MT-1101-L', 'L', 1, { 0: 'MT-2202', 1: 'Костюм «Терапевт»' });
+      const skus = async () => (await prisma.productVariant.findMany({ include: { product: true } })).map((v) => `${v.product.externalId}: ${v.sku} ${v.stock}`).sort();
+      await applied([row('MT-1101-M', 'M', 12), row('MT-1101-L', 'L', 1)]);
+      await approve(await only());
+      await applied([row('MT-1101-M', 'M', 12), second, inSecond]);
+      // Файл возвращает вещь в прежнюю карточку, а в кабинете обе её строки назвали иначе
+      let job = await upload(await xlsx([row('MT-1101-M', 'M', 5), row('MT-1101-L', 'L', 1), second]));
+      midway(() => prisma.productVariant.updateMany({ where: { sku: 'MT-1101-L' }, data: { sku: 'MT-1101-LARGE' } }));
+      await apply(job.id);
+      vi.restoreAllMocks();
+      expect(await skus()).toEqual(['MT-1101: MT-1101-L 1', 'MT-1101: MT-1101-LARGE 1', 'MT-1101: MT-1101-M 5', 'MT-2202: MT-1101-LARGE 1', 'MT-2202: MT-2202-S 3']);
+
+      // Кабинет удаляет вещь прямо во время переноса: дожидаемся его и заводим её заново
+      await approve((await prisma.product.findFirstOrThrow({ where: { externalId: 'MT-2202' } })).id);
+      job = await upload(await xlsx([row('MT-1101-M', 'M', 7), second, inSecond]));
+      let removed: Promise<unknown> = Promise.resolve();
+      midway(async () => {
+        await new Promise<void>((locked) => {
+          removed = prisma.$transaction(async (tx) => {
+            await tx.productVariant.deleteMany({ where: { sku: 'MT-1101-L' } });
+            locked();
+            await new Promise((r) => setTimeout(r, 700));
+          });
+        });
+      });
+      await apply(job.id);
+      await removed;
+      expect((await skus()).filter((x) => /-(L|M) /.test(x))).toEqual(['MT-1101: MT-1101-M 7', 'MT-2202: MT-1101-L 1']);
+    });
   });
 
     it('CSV с разделителем «;» и битые фото попадают в отчёт', async () => {

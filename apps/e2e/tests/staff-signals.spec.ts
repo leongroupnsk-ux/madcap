@@ -75,6 +75,9 @@ test('фильтр заказов живёт в адресе: пункт мен�
   await search.fill('1000');
   await item.click();
   await expect(search).toHaveValue('');
+  // И список запрашивается заново, даже если менять в нём нечего: счётчик мог вырасти
+  await page.waitForLoadState('networkidle');
+  await Promise.all([page.waitForRequest(/\/api\/admin\/orders\?q=&status=problem$/), item.click()]);
 
   // Ответ на прежний фильтр пришёл позже: под новым остаётся свой список
   let late = () => {};

@@ -257,6 +257,13 @@ test.describe('кабинет поставщика', () => {
     await expect(page.getByRole('dialog', { name: 'Уведомления' })).toBeHidden();
   });
 
+  test('axe: больше 99 новых уведомлений — на кнопке и в её названии одно и то же', async ({ page }) => {
+    await page.route('**/api/supplier/notifications', (route) => route.fulfill({ json: { unread: 121, items: [] } }));
+    await open(page, '/supplier');
+    await expect(page.getByRole('button', { name: 'Уведомления: 99+ новых' })).toHaveText('99+');
+    await audit(page);
+  });
+
   test('клавиатура: Tab по меню кабинета, фокус виден, активный пункт отмечен', async ({ page }) => {
     await open(page, '/supplier/orders');
     const nav = page.getByRole('navigation', { name: 'Кабинет поставщика' });

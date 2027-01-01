@@ -30,6 +30,7 @@ function Orders() {
   const supplier = params.get('supplier') ?? '';
   const router = useRouter();
   const [q, setQ] = useState('');
+  const [again, setAgain] = useState(0);
   const [rows, setRows] = useState<Row[]>([]);
   const [rec, setRec] = useState<Rec | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -37,7 +38,10 @@ function Orders() {
 
   // Фильтр выбрали кнопкой — поиск остаётся; пришли из меню — список целиком, как обещает счётчик, даже если адрес тот же
   useEffect(() => {
-    const all = () => setQ('');
+    const all = () => {
+      setQ('');
+      setAgain((n) => n + 1);
+    };
     window.addEventListener(ADMIN_MENU, all);
     return () => window.removeEventListener(ADMIN_MENU, all);
   }, []);
@@ -58,7 +62,7 @@ function Orders() {
       last = false;
       clearTimeout(t);
     };
-  }, [q, status, supplier]);
+  }, [q, status, supplier, again]);
 
   return (
     <>

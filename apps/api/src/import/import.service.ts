@@ -613,16 +613,22 @@ export class ImportService implements OnModuleInit {
       else {
         const { id } = product;
         const { sku } = variant;
-        const { v, status } = await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
+        const { v, status, wait } = await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
           // Под замком обеих карточек и по свежим строкам: пока шла запись, публикация могла сама перенести или слить эту вещь
           const cards = await tx.$queryRaw<{ id: string; status: string }[]>`SELECT id::text, "moderationStatus"::text AS status FROM products WHERE id IN (${from.id}::uuid, ${id}::uuid) ORDER BY id FOR NO KEY UPDATE`;
-          const rows = await tx.productVariant.findMany({ where: { productId: { in: [from.id, id] }, OR: [{ sku }, { id: variant.id }] } });
-          const [there, here] = [from.id, id].map((card) => ({ row: rows.find((r) => r.productId === card), sells: cards.find((c) => c.id === card)?.status === 'published' }));
+          // Кабинет, сохраняя варианты, запирает только их: дождёмся его и прочтём то, что он записал
+          await tx.$queryRaw`SELECT id FROM product_variants WHERE "productId" IN (${from.id}::uuid, ${id}::uuid) AND sku = ${sku} ORDER BY id FOR UPDATE`;
+          const rows = await tx.productVariant.findMany({ where: { productId: { in: [from.id, id] }, sku } });
+          const [there, here] = [from.id, id].map((card) => ({ row: rows.find((r) => r.productId === card), status: cards.find((c) => c.id === card)?.status ?? '' }));
+          // Вещь уже здесь, или её удалили либо назвали иначе — тогда строка файла о новой вещи
           if (!there.row) return { v: here.row };
+          // Прежнюю карточку успели опубликовать, а эта ещё не на витрине: вещь продаётся там и ждёт
+          if (there.status === 'published' && !['published', 'hidden'].includes(here.status)) return { v: here.row, wait: there.row.id };
           const back = await reopenEmpty(tx, id);
-          const sold = there.sells === here.sells ? undefined : there.sells ? there.row.id : here.row?.id;
+          const sold = (there.status === 'published') === (here.status === 'published') ? undefined : there.status === 'published' ? there.row.id : here.row?.id;
           return { status: back ? ('published' as const) : undefined, v: await (here.row ? mergeVariants(tx, there.row.id, here.row.id, sold) : moveVariant(tx, there.row.id, id)) };
         }));
+        if (wait) waiting.push(wait);
         if (status) product.moderationStatus = status;
         product.variants = [...product.variants.filter((x) => x.sku !== sku && x.id !== v?.id), ...(v ? [v] : [])];
       }

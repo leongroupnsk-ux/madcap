@@ -53,17 +53,21 @@ export function Bell() {
 
   const read = async (ids?: string[]) => setData(await api<Data>('/supplier/notifications/read', ids ? { ids } : {}));
 
+  // Число на кнопке и в её названии одно и то же: иначе голосом по видимому «99+» кнопку не нажать
+  const unread = data?.unread ?? 0;
+  const shown = unread > 99 ? '99+' : String(unread);
+
   return (
     <div className={s.pop} ref={box}>
       <button
         type="button"
         className={s.bellBtn}
         onClick={() => setOpen((v) => !v)}
-        aria-label={`Уведомления${data?.unread ? `: ${data.unread} ${plural(data.unread, 'новое', 'новых', 'новых')}` : ''}`}
+        aria-label={`Уведомления${unread ? `: ${shown} ${plural(unread > 99 ? 100 : unread, 'новое', 'новых', 'новых')}` : ''}`}
         aria-expanded={open}
       >
         <img src="/design/icons/sup-bell.svg" alt="" width={20} height={20} />
-        {!!data?.unread && <span className={s.bellCount}>{data.unread > 99 ? '99+' : data.unread}</span>}
+        {unread > 0 && <span className={s.bellCount}>{shown}</span>}
       </button>
       {open && (
         <div className={`${s.panel} ${s.bellPanel}`} role="dialog" aria-label="Уведомления">

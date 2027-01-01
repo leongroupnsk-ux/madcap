@@ -85,6 +85,11 @@ export function AdminNav({ items }: { items: AdminNavItem[] }) {
   const counts = useBadges(items.some((i) => i.badge));
   // Перешли в другой раздел — свёрнутое меню закрывается
   useEffect(() => setOpen(false), [path]);
+  // Пункт раздела, который уже открыт, адрес может и не сменить
+  const picked = () => {
+    setOpen(false);
+    window.dispatchEvent(new Event(ADMIN_MENU));
+  };
   const logout = async () => {
     await api('/auth/logout', {});
     router.replace('/login?next=/admin');
@@ -108,7 +113,7 @@ export function AdminNav({ items }: { items: AdminNavItem[] }) {
       <div id="admin-menu" className={`${s.menu} ${open ? s.menuOpen : ''}`}>
         <nav className={s.nav} aria-label="Админка">
           {items.map((n) => (
-            <Link key={n.href} href={(n.badge && counts[n.badge] && n.waiting) || n.href} onNavigate={() => window.dispatchEvent(new Event(ADMIN_MENU))} className={n.href === active ? s.active : undefined} aria-current={n.href === active ? 'page' : undefined}>
+            <Link key={n.href} href={(n.badge && counts[n.badge] && n.waiting) || n.href} onNavigate={picked} className={n.href === active ? s.active : undefined} aria-current={n.href === active ? 'page' : undefined}>
               <span>{n.label}</span>
               <NavBadge count={n.badge && counts[n.badge]} />
             </Link>
