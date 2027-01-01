@@ -316,6 +316,9 @@ export class CatalogService {
     } else {
       const sort = query.sort;
       ids = (await this.cached(listKey, 30, () => (sort === 'new' || sort === 'popular' ? this.byDate(where, sort) : this.byPrice({ AND: [variantWhere, { product: productWhere }] }, shownFirst, sort)))).filter(suits);
+      // «Мужской халат» по цене: сначала мужские, потом унисекс — иначе первыми идут одноразовые халаты для посетителей
+      const forAll = new Set(found?.hits.filter((h) => h.forAll).map((h) => h.id));
+      if (forAll.size) ids = [...ids.filter((id) => !forAll.has(id)), ...ids.filter((id) => forAll.has(id))];
     }
     return { base, scope, found, ofAsked, filter, ids };
   }
@@ -799,9 +802,10 @@ export class CatalogService {
 
 /**
  * Найденное по строке: byColor, bySize — у товара есть в наличии названный цвет, размер (и набранное число — не имя модели);
- * skuColor — цвет вещи, артикул которой набрали; exact и near — сам названный цвет и близкие оттенки, sizes — названные размеры
+ * forAll — просили женское или мужское, а это унисекс; skuColor — цвет вещи, артикул которой набрали; exact и near — сам
+ * названный цвет и близкие оттенки, sizes — названные размеры
  */
-type Found = { hits: { id: string; rank: number; byColor: boolean; bySize: boolean; skuColor: string | null }[]; exact: string[]; near: string[]; sizes: string[] };
+type Found = { hits: { id: string; rank: number; byColor: boolean; bySize: boolean; forAll: boolean; skuColor: string | null }[]; exact: string[]; near: string[]; sizes: string[] };
 
 /**
  * asked — цвет из поискового запроса, от точного к близким, bySku — цвет товара, чей артикул набрали: товар без него не отсеивается,
