@@ -10,6 +10,7 @@ import { IMAGE_WIDTHS, variantKey } from '../src/common/image-keys';
 import { StorageService } from '../src/common/storage.service';
 import { backfillThumbs } from '../src/common/thumbs-backfill';
 import { ThumbsService } from '../src/common/thumbs.service';
+import { DEMO_ADMIN, DEMO_EDITORIAL_SLUGS, DEMO_PROMOTIONS, DEMO_STAFF, DEMO_SUPPLIERS, demoBuyer } from '../src/demo/markers';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -17,16 +18,19 @@ import sharp from 'sharp';
 
 const prisma = new PrismaClient();
 const ROOT = resolve(process.env.STORAGE_LOCAL_DIR ?? './.storage');
-const DEMO_INN = '7710000008';
-/** Пароль демо-аккаунтов поставщиков на dev-стенде; в проде демо не запускается. */
+// Запуск удаляет заказы демо-поставщиков и создаёт владельца с паролем, который знают многие: на боевом сервере ему не место
+if (process.env.NODE_ENV === 'production' && process.env.ALLOW_TEST_PROVIDERS !== '1') {
+  console.error('Это боевой сервер: демо-данные здесь не создаются. Демо-стенд отличается строкой ALLOW_TEST_PROVIDERS=1 в .env.production');
+  process.exit(1);
+}
+/** Пароль демо-аккаунтов на dev-стенде */
 // На сервере пароль демо-входов обязателен и свой: общеизвестный пароль из кода там не годится
 if (process.env.NODE_ENV === 'production' && (process.env.DEMO_PASSWORD ?? '').length < 12) {
   console.error('Задайте DEMO_PASSWORD (от 12 символов) в .env.production');
   process.exit(1);
 }
 const DEMO_PASSWORD = process.env.DEMO_PASSWORD ?? 'demo-aesculap-2026';
-/** Второй демо-поставщик со складом в Санкт-Петербурге — чтобы заказ делился на отправления. */
-const DEMO_INN_2 = '7810000002';
+/** Второй демо-поставщик — со складом в Санкт-Петербурге, чтобы заказ делился на отправления. */
 const SPB_BRANDS = ['Форма+', 'ART MED', 'AVEMED'];
 
 /** Обложка и её копии по ширине */
@@ -130,15 +134,12 @@ const ITEMS: Item[] = [
   { title: 'Бейдж', brand: 'МедТекс', category: 'aksessuary', gender: 'unisex', color: 'Тёмно-синий', colors: ['Тёмно-синий', 'Графит', 'Шалфей', 'Серый'], price: 490, sizes: ['единый'], fabric: 'Металл, ретрактор с карабином', specialties: ['Хирург', 'Терапевт', 'Медсестра', 'Стоматолог-терапевт', 'Педиатр'], photos: [{ file: 'beydzh' }], premium: true },
 ];
 
-/** Слаги демо-статей редакции (автор — платформа). */
-const EDITORIAL_SLUGS = ['uhod-za-formoy-stirka-pri-60-demo'];
-
 const slug = (s: string) =>
   s.toLowerCase().replace(/[«»"]/g, '').replace(/ё/g, 'е').replace(/[а-я]/g, (c) => 'a b v g d e zh z i y k l m n o p r s t u f h ts ch sh sch  y  e yu ya'.split(' ')['абвгдежзийклмнопрстуфхцчшщъыьэюя'.indexOf(c)] ?? '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 async function main() {
   // Повторный запуск: убираем прежних демо-поставщиков целиком (каскадом товары, статьи, подборки, их заказы).
-  for (const [inn, legalName] of [[DEMO_INN, 'ООО «МедТекс» (демо)'], [DEMO_INN_2, 'ООО «Форма+» (демо)']]) {
+  for (const { inn, legalName } of Object.values(DEMO_SUPPLIERS)) {
     const old = await prisma.supplier.findFirst({
       where: { inn, legalName },
       include: { products: { select: { id: true } }, articles: { select: { coverKey: true } }, collections: { select: { coverKey: true } } },
@@ -156,20 +157,20 @@ async function main() {
     }
   }
   // Материалы редакции (без поставщика) удаляем по слагам
-  for (const a of await prisma.article.findMany({ where: { supplierId: null, slug: { in: EDITORIAL_SLUGS } } })) {
+  for (const a of await prisma.article.findMany({ where: { supplierId: null, slug: { in: DEMO_EDITORIAL_SLUGS } } })) {
     if (a.coverKey) for (const k of coverFiles(a.coverKey)) await rm(resolve(ROOT, k), { force: true });
     await prisma.article.delete({ where: { id: a.id } });
   }
-  const demoPayout = { status: 'active' as const, payoutStatus: 'active' as const, shipDays: 1, contactPhone: '+79990000000', payoutLegalName: 'демо', payoutInn: DEMO_INN, payoutAccount: '40702810900000000001', payoutBik: '044525225' };
+  const demoPayout = { status: 'active' as const, payoutStatus: 'active' as const, shipDays: 1, contactPhone: '+79990000000', payoutLegalName: 'демо', payoutInn: DEMO_SUPPLIERS.msk.inn, payoutAccount: '40702810900000000001', payoutBik: '044525225' };
   const supplier = await prisma.supplier.create({
-    data: { ...demoPayout, legalName: 'ООО «МедТекс» (демо)', inn: DEMO_INN, yookassaAccountId: 'demo-medteks', warehouseAddress: 'Москва, Складочная 1с5', cdekCityCode: 44, cdekShipmentPoint: 'MSK65', description: 'Производитель медодежды' },
+    data: { ...demoPayout, ...DEMO_SUPPLIERS.msk, warehouseAddress: 'Москва, Складочная 1с5', cdekCityCode: 44, cdekShipmentPoint: 'MSK65', description: 'Производитель медодежды' },
   });
   const supplierSpb = await prisma.supplier.create({
-    data: { ...demoPayout, legalName: 'ООО «Форма+» (демо)', inn: DEMO_INN_2, yookassaAccountId: 'demo-formaplus', warehouseAddress: 'Санкт-Петербург, Лиговский пр-т 50', cdekCityCode: 137, cdekShipmentPoint: 'SPB1', description: 'Халаты, блузы и обувь' },
+    data: { ...demoPayout, ...DEMO_SUPPLIERS.spb, warehouseAddress: 'Санкт-Петербург, Лиговский пр-т 50', cdekCityCode: 137, cdekShipmentPoint: 'SPB1', description: 'Халаты, блузы и обувь' },
   });
   // Входы в кабинеты демо-поставщиков — только для dev-стенда (пароль DEMO_PASSWORD, см. README).
   const passwordHash = await argon2.hash(DEMO_PASSWORD);
-  for (const [email, s] of [['demo.msk@example.ru', supplier], ['demo.spb@example.ru', supplierSpb]] as const) {
+  for (const [email, s] of [[DEMO_STAFF.msk, supplier], [DEMO_STAFF.spb, supplierSpb]] as const) {
     const u = await prisma.user.upsert({ where: { email }, update: { passwordHash }, create: { email, role: 'supplier_staff', passwordHash, emailVerifiedAt: new Date() } });
     await prisma.supplierMember.create({ data: { supplierId: s.id, userId: u.id, role: 'owner' } });
   }
@@ -277,18 +278,18 @@ async function main() {
   // Акции: одна идёт (товары одобрены, цены снижены), вторая — в приёме заявок.
   // Сроки — на 60 дней вперёд: демо-витрина и эталоны скриншотов (блок акции на главной) не меняются,
   // пока базу не перезаливали неделями.
-  await prisma.promotion.deleteMany({ where: { slug: { in: ['nedelya-hirurga-demo', 'osenniy-stomatolog-demo'] } } });
+  await prisma.promotion.deleteMany({ where: { slug: { in: Object.values(DEMO_PROMOTIONS).map((p) => p.slug) } } });
   const now = Date.now();
   const running = await prisma.promotion.create({
     data: {
-      name: 'Неделя хирурга', slug: 'nedelya-hirurga-demo', badge: 'Неделя хирурга', description: 'Скидки на хирургические костюмы и шапочки.',
+      ...DEMO_PROMOTIONS.running, badge: 'Неделя хирурга', description: 'Скидки на хирургические костюмы и шапочки.',
       minDiscountPct: 15, commissionBp: 800, onHomepage: true,
       applyFrom: new Date(now - 10 * 86400_000), applyTo: new Date(now - 3 * 86400_000), startsAt: new Date(now - 2 * 86400_000), endsAt: new Date(now + 60 * 86400_000),
     },
   });
   await prisma.promotion.create({
     data: {
-      name: 'Осенний стоматолог', slug: 'osenniy-stomatolog-demo', badge: 'Осень −20%', description: 'Форма для стоматологии к сезону.',
+      ...DEMO_PROMOTIONS.applying, badge: 'Осень −20%', description: 'Форма для стоматологии к сезону.',
       minDiscountPct: 20, commissionBp: 800, onHomepage: true, newsletter: true,
       applyFrom: new Date(now - 86400_000), applyTo: new Date(now + 59 * 86400_000), startsAt: new Date(now + 60 * 86400_000), endsAt: new Date(now + 74 * 86400_000),
     },
@@ -303,7 +304,7 @@ async function main() {
   await demoReviews(byTitles, passwordHash);
 
   // Демо-админ для dev-стенда (пароль тот же DEMO_PASSWORD).
-  await prisma.user.upsert({ where: { email: 'demo.admin@example.ru' }, update: { passwordHash }, create: { email: 'demo.admin@example.ru', role: 'admin', passwordHash, emailVerifiedAt: new Date() } });
+  await prisma.user.upsert({ where: { email: DEMO_ADMIN }, update: { passwordHash }, create: { email: DEMO_ADMIN, role: 'admin', passwordHash, emailVerifiedAt: new Date() } });
   // Демо-админ — владелец без 2FA: его пароль знают все, кому показывают стенд, и 2FA на нём заперла бы демо-вход
   // за тем, кто первым её включит. Поэтому только на локальной машине разработки обязательная 2FA
   // выключается целиком (security.require2faRoles = []). На любом сервере (NODE_ENV=production, в т.ч. демо-стенд
@@ -330,7 +331,7 @@ async function demoReviews(byTitles: (t: string[]) => string[], passwordHash: st
   const names = ['Анна', 'Мария', 'Игорь', 'Ольга', 'Дмитрий'];
   const buyers = [];
   for (const [i, name] of names.entries()) {
-    const email = `demo.buyer${i + 1}@example.ru`;
+    const email = demoBuyer(i + 1);
     const u = await prisma.user.upsert({ where: { email }, update: { passwordHash }, create: { email, role: 'buyer', passwordHash, emailVerifiedAt: new Date() } });
     await prisma.buyerProfile.upsert({ where: { userId: u.id }, update: { name }, create: { userId: u.id, name } });
     buyers.push({ id: u.id, name });
@@ -382,7 +383,7 @@ async function demoReviews(byTitles: (t: string[]) => string[], passwordHash: st
   await prisma.order.create({
     data: {
       number: String(nextval), userId: buyers[0].id, status: 'paid', paymentStatus: 'succeeded', paymentMethod: 'Карта •••• 4242', goodsTotal: v.price, deliveryTotal: 0, total: v.price,
-      recipientName: 'Анна', recipientPhone: '+79990000000', recipientEmail: 'demo.buyer1@example.ru', expiresAt: deliveredAt, paidAt: new Date(deliveredAt.getTime() - 3 * 86400_000),
+      recipientName: 'Анна', recipientPhone: '+79990000000', recipientEmail: demoBuyer(1), expiresAt: deliveredAt, paidAt: new Date(deliveredAt.getTime() - 3 * 86400_000),
       shipments: {
         create: {
           no: 1, supplierId: pants.supplierId, status: 'delivered', deliveryType: 'pvz', tariffCode: 136, cityCode: 44, address: 'Москва, ПВЗ СДЭК (демо)', deliveryPrice: 0, periodMin: 1, periodMax: 2,

@@ -15,7 +15,7 @@ export const effective = (v: { price: number; salePrice?: number | null }) => v.
  * Пересчёт акционных цен у вариантов. Цена поставщика (price) не меняется — синк YML её обновляет,
  * а акционная цена пересчитывается от новой. Идёт раз в минуту и после любых изменений цен и заявок.
  */
-export async function repriceSales(prisma: PrismaClient) {
+export async function repriceSales(prisma: Pick<PrismaClient, '$executeRawUnsafe'>) {
   const best = `
     WITH best AS (
       SELECT DISTINCT ON (pp."productId") pp."productId", pp."discountPct", p.id AS "promotionId"

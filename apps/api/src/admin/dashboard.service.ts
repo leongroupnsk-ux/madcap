@@ -4,7 +4,7 @@ import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
 import { problemWhere } from '../orders/return-view';
 
-const CACHE_KEY = 'admin:dashboard:v1';
+export const DASHBOARD_CACHE_KEY = 'admin:dashboard:v1';
 const CACHE_TTL = 300;
 /** SLA модерации — 24 часа от отправки до решения (ТЗ §8) */
 export const MODERATION_SLA_HOURS = 24;
@@ -31,11 +31,11 @@ export class DashboardService {
 
   async get(fresh = false) {
     if (!fresh) {
-      const cached = await this.redis.client.get(CACHE_KEY).catch(() => null);
+      const cached = await this.redis.client.get(DASHBOARD_CACHE_KEY).catch(() => null);
       if (cached) return JSON.parse(cached) as Awaited<ReturnType<DashboardService['compute']>>;
     }
     const value = await this.compute();
-    await this.redis.client.set(CACHE_KEY, JSON.stringify(value), 'EX', CACHE_TTL).catch(() => undefined);
+    await this.redis.client.set(DASHBOARD_CACHE_KEY, JSON.stringify(value), 'EX', CACHE_TTL).catch(() => undefined);
     return value;
   }
 
@@ -197,6 +197,6 @@ export class DashboardService {
 
   /** Сброс кэша (тесты) */
   async invalidate() {
-    await this.redis.client.del(CACHE_KEY);
+    await this.redis.client.del(DASHBOARD_CACHE_KEY);
   }
 }

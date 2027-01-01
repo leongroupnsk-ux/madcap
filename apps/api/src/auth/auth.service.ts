@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
-import { AuthTokenType, type User } from '@prisma/client';
+import { AuthTokenType, Prisma, type User } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { twofaSetupRequired, type LoginInput, type RegisterInput } from '@aesculap/shared';
 import { AuditService } from '../common/audit.service';
@@ -47,8 +47,8 @@ export class AuthService {
 
   async register(input: RegisterInput, ip: string, captchaToken?: string): Promise<User> {
     await this.limits.hit('register', ip, 10, 3600, this.captcha.gate(captchaToken, ip));
-    const exists = await this.prisma.user.findUnique({ where: { email: input.email } });
-    if (exists) throw new ConflictException({ message: 'Аккаунт с таким email уже есть', errors: { email: 'Аккаунт с таким email уже есть' } });
+    const taken = () => new ConflictException({ message: 'Аккаунт с таким email уже есть', errors: { email: 'Аккаунт с таким email уже есть' } });
+    if (await this.prisma.user.findUnique({ where: { email: input.email } })) throw taken();
 
     const user = await this.prisma.user.create({
       data: {
@@ -61,6 +61,10 @@ export class AuthService {
           ],
         },
       },
+    }).catch((e: unknown) => {
+      // Кнопку нажали дважды: второй запрос проверил почту раньше, чем первый создал аккаунт
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw taken();
+      throw e;
     });
     await this.sendVerification(user);
     return user;

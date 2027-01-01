@@ -67,6 +67,13 @@ describe('auth', () => {
     expect((await register(agent())).status).toBe(409);
   });
 
+  it('две одновременные регистрации с одной почтой: аккаунт один, второму — понятный ответ, а не ошибка сервера', async () => {
+    const res = await Promise.all([0, 1, 2].map(() => register(agent(), 'race@example.ru')));
+    expect(res.map((r) => r.status).sort()).toEqual([201, 409, 409]);
+    expect(res.find((r) => r.status === 409)!.body.errors.email).toBe('Аккаунт с таким email уже есть');
+    expect(mail.sent.filter((m) => m.to === 'race@example.ru')).toHaveLength(1);
+  });
+
   it('подтверждает email по ссылке из письма, ссылка одноразовая', async () => {
     const a = agent();
     await register(a);

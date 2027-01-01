@@ -74,6 +74,11 @@ export class StorageService {
     if (key) await rm(this.path(key), { force: true });
   }
 
+  /** Папка целиком: все файлы одного товара, импорта или профиля */
+  async removeDir(key: string): Promise<void> {
+    await rm(this.path(key), { recursive: true, force: true });
+  }
+
   publicUrl(key: string | null | undefined): string | null {
     return key?.startsWith('public/') ? `/api/files/${key.slice('public/'.length)}` : null;
   }

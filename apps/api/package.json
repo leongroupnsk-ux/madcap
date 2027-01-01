@@ -13,6 +13,7 @@
     "prisma:generate": "prisma generate",
     "admin:create": "tsx scripts/create-admin.ts",
     "db:demo": "tsx prisma/demo.ts",
+    "db:demo:clean": "tsx scripts/demo-clean.ts",
     "feed:check": "tsx scripts/check-feed.ts",
     "sizes:backfill": "tsx scripts/sizes-backfill.ts",
     "load:seed": "tsx scripts/load-seed.ts",

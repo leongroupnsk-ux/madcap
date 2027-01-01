@@ -66,7 +66,7 @@ else
   # Остатки демо-стенда
   [[ -n "$(get ALLOW_TEST_PROVIDERS)" ]] && err "ALLOW_TEST_PROVIDERS задан — тестовая оплата переведёт любой заказ в «оплачен»; удалить строку"
   [[ -n "$(get SITE_NOINDEX)" ]] && err "SITE_NOINDEX задан — сайт закрыт от поисковиков; удалить строку"
-  [[ -n "$(get DEMO_PASSWORD)" ]] && warn "DEMO_PASSWORD задан — на боевом демо-входов быть не должно"
+  [[ -n "$(get DEMO_PASSWORD)" ]] && err "DEMO_PASSWORD задан — на боевом демо-входов быть не должно; удалить строку и проверить базу: ops/demo-clean.sh"
 
   # Оплата, доставка, почта — то же, что проверит API при старте
   [[ "$(get PAYMENTS_DRIVER)" == yookassa ]] || err "PAYMENTS_DRIVER должен быть yookassa"
