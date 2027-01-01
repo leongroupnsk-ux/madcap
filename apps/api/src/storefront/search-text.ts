@@ -1,6 +1,6 @@
 /**
  * Разбор поисковой строки каталога: нормализация, синонимы, исправление опечаток по словарю витрины.
- * Сам поиск (SQL) — в CatalogService.searchIds; здесь только чистые функции, их удобно тестировать.
+ * План и сам запрос (SQL) — в search-plan.ts; здесь только чистые функции, их удобно тестировать.
  */
 
 /** Неверная раскладка: «rjcnfv» → «костюм» (ТЗ §4.1). */
@@ -41,7 +41,11 @@ export const SYNONYMS: string[][] = [
 ];
 
 /** Слова, которые сами по себе ничего не уточняют: в условии «все слова» не участвуют, если есть другие. */
-const STOP = new Set(['медицинский', 'медицинская', 'медицинские', 'медицинское', 'медицинскую', 'мед', 'для', 'и', 'с', 'со', 'в', 'на', 'по', 'из', 'от']);
+const STOP = new Set([
+  'медицинский', 'медицинская', 'медицинские', 'медицинское', 'медицинскую', 'мед', 'для', 'и', 'с', 'со', 'в', 'на', 'по', 'из', 'от',
+  // «Халат врача», «костюм для клиники» — это любой халат и костюм; «белого цвета» — то же, что «белый»
+  'врач', 'врача', 'врачу', 'врачи', 'врачей', 'врачам', 'клиника', 'клиники', 'цвет', 'цвета',
+]);
 
 /** Слова запроса: разделитель — пробел, кавычки и скобки по краям слова отбрасываются (точку и запятую — нет: в другой раскладке это буквы). */
 export function words(q: string): string[] {
@@ -147,6 +151,144 @@ export function vocabWords(text: string): string[] {
   return normalizeQuery(text)
     .split(/[^a-zа-я0-9]+/)
     .filter((w) => w.length >= 3);
+}
+
+// ─── Цвета и специальности ──────────────────────────────────────────────
+
+export type Named = { id: string; name: string };
+
+const HARD = ['ый', 'ой', 'ая', 'ое', 'ые', 'ого', 'ому', 'ым', 'ом', 'ых', 'ую', 'ыми'];
+const SOFT = ['ий', 'яя', 'ее', 'ие', 'его', 'ему', 'им', 'ем', 'их', 'юю', 'ей', 'ими'];
+/** Окончание слова из справочника → окончания остальных форм */
+const ENDINGS: [RegExp, string[]][] = [
+  [/(ый|ой)$/, HARD],
+  [/(ий|ая)$/, [...HARD, ...SOFT]],
+  [/а$/, ['ы', 'и', 'е', 'у', 'ой', 'ам', 'ами', 'ах']],
+  [/я$/, ['и', 'е', 'ю', 'ей', 'ям', 'ями', 'ях']],
+  [/[йь]$/, ['я', 'ю', 'ем', 'е', 'и', 'ей', 'ям', 'ями', 'ях']],
+  [/(?<=[бвгджзклмнпрстфхцчшщ])$/, ['а', 'у', 'ом', 'ем', 'е', 'ы', 'и', 'ов', 'ей', 'ам', 'ами', 'ах']],
+];
+
+/**
+ * Формы слова по его словарному виду: «белый» → «белая», «белого»… Именно формы, а не отрезанная основа:
+ * по основам «бельё» совпало бы с «белым», а «серия» — с «серым».
+ */
+export function wordForms(name: string): string[] {
+  const word = normalizeQuery(name);
+  const [re, endings] = ENDINGS.find(([x]) => x.test(word)) ?? [/$/, []];
+  const stem = word.replace(re, '');
+  return [...new Set([word, ...endings.map((e) => stem + e), ...(word.endsWith('стра') ? [word.replace(/тра$/, 'тер')] : [])])];
+}
+
+/**
+ * Как ещё покупатели называют цвет (also) и какие оттенки показать вместе с ним, но после него (shades).
+ * Ключ — название цвета из справочника. Цвет, которого здесь нет, ищется по своему названию.
+ * Слова из also понимает и импорт поставщика (import/match.ts) — там они должны вести к тому же цвету.
+ */
+export const COLOR_WORDS: Record<string, { also?: string[]; shades?: string[] }> = {
+  Белый: { also: ['белоснежный'] },
+  Молочный: { also: ['айвори', 'сливочный', 'кремовый'] },
+  Бежевый: { also: ['беж', 'песочный'] },
+  Серый: { shades: ['Графит'] },
+  Графит: { also: ['графитовый', 'тёмно-серый', 'антрацит', 'антрацитовый'] },
+  Синий: { shades: ['Тёмно-синий', 'Васильковый'] },
+  'Тёмно-синий': { also: ['индиго', 'navy'] },
+  Голубой: { also: ['небесный'] },
+  Васильковый: { also: ['ультрамариновый'] },
+  Бирюзовый: { also: ['бирюза'] },
+  Мятный: { also: ['мята', 'ментоловый', 'фисташковый'] },
+  Зелёный: { also: ['салатовый'], shades: ['Изумрудный', 'Оливковый', 'Шалфей', 'Мятный'] },
+  Изумрудный: { also: ['изумруд', 'тёмно-зелёный'] },
+  Шалфей: { also: ['шалфейный', 'шалфеевый'] },
+  Оливковый: { also: ['олива', 'хаки'] },
+  Красный: { shades: ['Бордовый', 'Терракота'] },
+  Бордовый: { also: ['бордо', 'вишнёвый', 'винный', 'марсала'] },
+  Терракота: { also: ['терракотовый', 'кирпичный'] },
+  Розовый: { also: ['пудровый', 'фуксия'] },
+  Персиковый: { also: ['персик', 'абрикосовый'] },
+  Фиолетовый: { shades: ['Лаванда'] },
+  Лаванда: { also: ['лавандовый', 'сиреневый', 'лиловый'] },
+  Коричневый: { also: ['шоколадный', 'кофейный'] },
+  Оранжевый: { also: ['коралловый'], shades: ['Терракота'] },
+  Жёлтый: { also: ['лимонный', 'горчичный'] },
+};
+
+/** Цвет, который назвал покупатель: exact — он сам, near — близкие оттенки (id из справочника), text — как он пишется в названии товара */
+export type ColorHit = { exact: string[]; near: string[]; text: string };
+
+const SHADE = '(?:темно|светло|ярко|нежно|бледно)';
+const compact = (s: string) => s.replace(/[-\s]/g, '');
+/** Слово внутри регулярного выражения: все знаки — буквально */
+export const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** «тёмно-синий», «тёмно синий» и «темносиний» — одно слово */
+const anyHyphen = (s: string) => escapeRe(s).replace(/-/g, '[- ]?');
+const whole = (forms: string[]) => `(?:${forms.map(anyHyphen).join('|')})(?![a-zа-я0-9])`;
+/** Слово — одна из форм name; недописанное (от 4 букв, «сини») — её начало: подсказки идут по мере набора */
+const isForm = (word: string, name: string) => wordForms(name).some((f) => compact(f) === compact(word));
+const isStart = (word: string, name: string) => word.length >= 4 && wordForms(name).some((f) => compact(f).startsWith(compact(word)));
+
+/** Какие цвета справочника назвали этим словом; null — слово не про цвет */
+export function colorsOf(word: string, colors: Named[]): ColorHit | null {
+  const names = [...new Set([...Object.keys(COLOR_WORDS), ...colors.map((c) => c.name)])];
+  const also = (name: string) => COLOR_WORDS[name]?.also ?? [];
+  // Своё название цвета важнее прозвища: появится в справочнике «Сиреневый» — слово поведёт к нему, а не к «Лаванде»
+  const own = names.filter((n) => isForm(word, n));
+  const nick = own.length ? [] : names.filter((n) => also(n).some((a) => isForm(word, a)));
+  const begun = own.length || nick.length ? [] : names.filter((n) => [n, ...also(n)].some((a) => isStart(word, a)));
+  const meant = [...own, ...nick, ...begun];
+  // «Синий» — это и часть «Тёмно-синего», «роза» — «Пыльной розы»
+  const part = names.filter((n) => /[-\s]/.test(n)).flatMap((n) => n.split(/[-\s]+/).filter((x) => isForm(word, x)).map((x) => ({ n, x })));
+  const shades = [...meant.flatMap((n) => COLOR_WORDS[n]?.shades ?? []), ...part.map((p) => p.n)];
+  const ids = (list: string[]) => colors.filter((c) => list.includes(c.name)).map((c) => c.id);
+  if (meant.length || part.length) {
+    const exact = ids(meant);
+    const said = [...own, ...nick.flatMap((n) => also(n).filter((a) => isForm(word, a))), ...part.map((p) => p.x)];
+    return { exact, near: ids(shades).filter((id) => !exact.includes(id)), text: said.length ? whole([...new Set(said.flatMap(wordForms))]) : anyHyphen(word) };
+  }
+  // «Светло-зелёный», «ярко-красный»: такого цвета в справочнике нет — показываем зелёные и красные
+  const base = new RegExp(`^${SHADE}-?([а-я]{3,})$`).exec(word);
+  const hit = base && colorsOf(base[1], colors);
+  return hit ? { exact: [], near: [...hit.exact, ...hit.near], text: anyHyphen(word) } : null;
+}
+
+/** «темно синий» и «темносиний» → «темно-синий»: дальше это одно слово запроса */
+export function joinShades(q: string, colors: Named[]): string {
+  return q.replace(new RegExp(`(^| )(${SHADE}) ?-? ?([а-я]{3,})(?= |$)`, 'g'), (all, before: string, shade: string, color: string) => (colorsOf(color, colors) ? `${before}${shade}-${color}` : all));
+}
+
+/**
+ * Название цвета, в котором ошиблись одной буквой: «белй», «чорные». Двух ошибок не прощаем — «красивый» стал бы «красным».
+ * У коротких слов (белый, серый, синий) сравниваем только с самим названием: от «белые» до «белье» тоже одна буква.
+ */
+export function colorFixes(word: string, colors: Named[]): string[] {
+  if (typoBudget(word.length) === 0 || word.length < 4 || /\d/.test(word)) return [];
+  const names = [...Object.entries(COLOR_WORDS).flatMap(([n, x]) => [n, ...(x.also ?? [])]), ...colors.map((c) => c.name)].map(normalizeQuery).filter((n) => n.length >= 5);
+  const forms = new Set(names.flatMap((n) => (n.length >= 6 ? wordForms(n) : [n])));
+  return [...forms].filter((f) => editDistance(word, f, 1) === 1).slice(0, 3);
+}
+
+/**
+ * Специальности, о которых говорит слово: «хирурга», «стоматологов», «медсестра» (операционная, детская, старшая — тоже).
+ * Прилагательное само по себе ничего не значит: «детский халат» — не для детской медсестры. Поэтому ему нужно ещё слово
+ * из той же специальности; all — все слова запроса.
+ */
+export function specialtiesOf(word: string, all: string[], specialties: Named[]): string[] {
+  const is = (w: string, part: string) => isForm(w, part) || isStart(w, part);
+  return specialties
+    .filter((s) => {
+      const parts = vocabWords(s.name);
+      return parts.some((p) => is(word, p) && (!/(ый|ая|[^щ]ий)$/.test(p) || all.some((w) => parts.some((x) => x !== p && is(w, x)))));
+    })
+    .map((s) => s.id);
+}
+
+/**
+ * Артикул без разделителей: «MT-1101», «mt 1101» и «MT_1101» — один и тот же. Слово без цифр — артикул,
+ * только если оно латиницей и через дефис («UNI-TOP-M»); null — это не артикул.
+ */
+export function articleKey(text: string): string | null {
+  const key = text.replace(/[-_/.\s]/g, '');
+  return key.length >= 3 && (/\d/.test(key) || /^[a-z]+([-_/][a-z]+)+$/.test(text)) ? key : null;
 }
 
 /** Похоже на ПДн (email, телефон, длинный номер) — такой запрос в журнал пустых запросов не пишется. */

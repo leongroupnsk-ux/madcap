@@ -45,6 +45,7 @@ export function SortSelect() {
         }}
       >
         <option value="">Рекомендуемые</option>
+        <option value="popular">Популярные</option>
         <option value="new">Новинки</option>
         <option value="price_asc">Сначала дешевле</option>
         <option value="price_desc">Сначала дороже</option>
