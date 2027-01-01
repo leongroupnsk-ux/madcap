@@ -37,6 +37,11 @@ async function order(page: Page) {
 
 test.use({ viewport: PHONE });
 
+test.beforeEach(async ({ request }) => {
+  const { support } = await (await request.get('/api/public-config')).json();
+  expect(support, 'на стенде заданы контакты поддержки: подменить их в браузере нельзя, очистите их в «Настройках платформы» и в .env').toBeNull();
+});
+
 test('подвал и 404: почта, телефон и часы; без контактов ничего пустого нет', async ({ page }) => {
   await withContacts(page);
   await page.goto('/takoy-stranicy-net');
@@ -74,7 +79,7 @@ test('заблокированный при входе видит, куда пи
 test('заблокированный при новом пароле: контакт вместо новой ссылки', async ({ page }) => {
   await withContacts(page);
   await page.route('**/api/auth/reset-password', (r) => r.fulfill({ status: 403, json: { message: 'Аккаунт заблокирован. Напишите в поддержку.', code: 'blocked' } }));
-  await page.goto('/reset-password?token=TEST');
+  await page.goto('/reset-password?token=test-link-from-the-letter');
   await page.getByLabel('Новый пароль').fill('any-password-1');
   await page.getByLabel('Повторите пароль').fill('any-password-1');
   await page.getByRole('button', { name: 'Сохранить и войти' }).click();

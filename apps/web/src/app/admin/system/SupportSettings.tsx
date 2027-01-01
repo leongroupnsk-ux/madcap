@@ -1,6 +1,6 @@
 'use client';
 
-import { supportSettingsSchema, type SupportSettings as Values } from '@aesculap/shared';
+import { supportPhoneText, supportSettingsSchema, type SupportSettings as Values } from '@aesculap/shared';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
@@ -18,7 +18,7 @@ export function SupportSettings() {
 
   const apply = (d: Data) => {
     setData(d);
-    setForm(d.value);
+    setForm({ ...d.value, phone: supportPhoneText(d.value.phone) });
   };
   useEffect(() => {
     api<Data>('/admin/system/settings/support')
