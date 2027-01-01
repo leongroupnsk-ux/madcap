@@ -15,6 +15,8 @@ export type ReturnSide = { supplierId?: string; actor: User };
 
 const FULL = { shipment: { include: { items: true, supplier: true, order: true } } } satisfies Prisma.ReturnRequestInclude;
 type Full = Prisma.ReturnRequestGetPayload<{ include: typeof FULL }>;
+/** Запись в журнал — в той же транзакции, что и шаг заявки */
+type Logged = { action: string; data?: Prisma.InputJsonObject };
 
 /**
  * Возврат вещи по шагам: заявка → согласие с адресом → отправлена → получена → деньги. Поставщик не ответил за три дня или заблокирован,
@@ -98,12 +100,12 @@ export class ReturnsService {
     const rr = await this.load(by, id);
     const from: ReturnStatus[] = by.supplierId ? ['requested'] : ['requested', 'disputed'];
     const how = { method: input.method, address: ['cdek', 'post'].includes(input.method) ? input.address : null, note: input.note || null, approvedAt: new Date() };
-    if (input.method === 'keep') await this.payBack(by, rr, from, undefined, how);
+    const log = { action: 'return.approve', data: { ...input } };
+    if (input.method === 'keep') await this.payBack(by, rr, from, log, undefined, how);
     else {
       if (rr.sentAt || rr.receivedAt) throw new ConflictException({ message: 'Вещи у покупателя уже нет: верните деньги или откажите' });
-      await this.step(id, { status: { in: from }, sentAt: null, receivedAt: null }, { ...how, status: 'approved' }, 'return_accepted', `Возврат согласован. ${RETURN_METHOD_LABEL[input.method]}${how.address ? `: ${how.address}` : ''}`, by);
+      await this.step(id, { status: { in: from }, sentAt: null, receivedAt: null }, { ...how, status: 'approved' }, 'return_accepted', `Возврат согласован. ${RETURN_METHOD_LABEL[input.method]}${how.address ? `: ${how.address}` : ''}`, by, log);
     }
-    await this.audit.log(by.actor.id, 'return.approve', 'return', id, { ...input });
     return rr.shipment;
   }
 
@@ -111,23 +113,20 @@ export class ReturnsService {
     const rr = await this.load(by, id);
     // Отказ поставщика — новое решение, даже если о заявке уже спорили: оспорить его покупатель может снова
     const disputedAt = by.supplierId ? null : (rr.disputedAt ?? new Date());
-    await this.step(id, { status: { in: by.supplierId ? ['requested', 'received'] : OPEN_RETURNS } }, { status: 'rejected', rejectReason: reason, decidedAt: new Date(), disputedAt }, 'return_rejected', by.supplierId ? reason : `Решение поддержки: ${reason}`, by);
-    await this.audit.log(by.actor.id, 'return.reject', 'return', id, { reason });
+    await this.step(id, { status: { in: by.supplierId ? ['requested', 'received'] : OPEN_RETURNS } }, { status: 'rejected', rejectReason: reason, decidedAt: new Date(), disputedAt }, 'return_rejected', by.supplierId ? reason : `Решение поддержки: ${reason}`, by, { action: 'return.reject', data: { reason } });
     return rr.shipment;
   }
 
   async received(by: ReturnSide, id: string) {
     const rr = await this.load(by, id);
-    await this.step(id, RECEIVABLE, { status: 'received', receivedAt: new Date() }, 'return_received', 'Поставщик получил вещь');
-    await this.audit.log(by.actor.id, 'return.received', 'return', id);
+    await this.step(id, RECEIVABLE, { status: 'received', receivedAt: new Date() }, 'return_received', 'Поставщик получил вещь', by, { action: 'return.received' });
     return rr.shipment;
   }
 
   /** Деньги. Поставщик — когда вещь у него или когда согласился в споре, поддержка — на любом шаге */
   async refund(by: ReturnSide, id: string, withDelivery?: boolean) {
     const rr = await this.load(by, id);
-    await this.payBack(by, rr, by.supplierId ? ['received', 'disputed'] : OPEN_RETURNS, by.supplierId ? undefined : withDelivery);
-    await this.audit.log(by.actor.id, 'return.refund', 'return', id, { withDelivery });
+    await this.payBack(by, rr, by.supplierId ? ['received', 'disputed'] : OPEN_RETURNS, { action: 'return.refund' }, by.supplierId ? undefined : withDelivery);
     return rr.shipment;
   }
 
@@ -138,20 +137,21 @@ export class ReturnsService {
   }
 
   /** Один шаг заявки: прежний статус — в условии, поэтому два решения сразу не пройдут */
-  private async step(id: string, from: Prisma.ReturnRequestWhereInput, data: Prisma.ReturnRequestUncheckedUpdateManyInput, event: string, note: string, by?: ReturnSide) {
+  private async step(id: string, from: Prisma.ReturnRequestWhereInput, data: Prisma.ReturnRequestUncheckedUpdateManyInput, event: string, note: string, by?: ReturnSide, log?: Logged) {
     const eventId = await this.prisma.$transaction(async (tx) => {
       const r = await tx.returnRequest.updateMany({ where: { AND: [{ id }, from] }, data });
       if (!r.count) throw new ConflictException({ message: 'Заявка уже рассмотрена или изменилась — обновите страницу' });
-      const { shipmentId } = await tx.returnRequest.findUniqueOrThrow({ where: { id }, select: { shipmentId: true } });
+      const { shipmentId, shipment } = await tx.returnRequest.findUniqueOrThrow({ where: { id }, select: { shipmentId: true, shipment: { select: { order: { select: { number: true } } } } } });
       // Пока заявка была отклонена, доставку могли вернуть отдельно: поддержка должна увидеть верную сумму
       if (data.status === 'disputed') await this.refunds.syncOpenReturn(tx, shipmentId);
+      if (by && log) await this.audit.record(tx, by.actor.id, log.action, 'return', id, { number: shipment.order.number, ...log.data });
       return (await tx.shipmentEvent.create({ data: { shipmentId, returnId: id, status: event, note, bySupport: Boolean(by && !by.supplierId) } })).id;
     });
     await this.news.announce(eventId);
   }
 
   /** Решение, количество к возврату и сам возврат — вместе: повторное решение и превышение купленного невозможны */
-  private async payBack(by: ReturnSide, rr: Full, from: ReturnStatus[], delivery?: boolean, extra: Prisma.ReturnRequestUncheckedUpdateManyInput = {}) {
+  private async payBack(by: ReturnSide, rr: Full, from: ReturnStatus[], log: Logged, delivery?: boolean, extra: Prisma.ReturnRequestUncheckedUpdateManyInput = {}) {
     const s = rr.shipment;
     const lines = returnLines(rr).map((x) => ({ item: s.items.find((i) => i.id === x.itemId)!, qty: x.qty }));
     if (lines.some((l) => !l.item) || new Set(lines.map((l) => l.item.id)).size !== lines.length) throw new BadRequestException({ message: 'Заявка на возврат повреждена' });
@@ -174,11 +174,15 @@ export class ReturnsService {
       // Вместе с решением: сбой до ответа платёжки не оставит покупателя без письма. При её отказе событие исчезнет
       const event = await tx.shipmentEvent.create({ data: { shipmentId: s.id, returnId: rr.id, status: 'return_refunded', note: 'Деньги за возврат отправлены', bySupport: !by.supplierId } });
       const { id } = await this.refunds.plan(tx, { ...this.orders.refundPlan(s, lines, withDelivery, `Возврат: ${rr.reason}`, `return:${rr.id}`), returnFrom: now.status, eventId: event.id });
+      await this.audit.record(tx, by.actor.id, log.action, 'return', rr.id, { number: s.order.number, ...log.data, amount, withDelivery });
       return { refundId: id, eventId: event.id };
     });
     const res = await this.refunds.send(refundId);
     // Отказ платёжки уже вернул заявку и количество как было — деньги можно вернуть снова
-    if (res.result === 'refused') throw new BadGatewayException({ message: 'Платёжный сервис отклонил возврат. Заявка осталась открытой: повторите позже — поддержка уже знает.' });
+    if (res.result === 'refused') {
+      await this.audit.log(by.actor.id, 'return.refund.refused', 'return', rr.id, { number: s.order.number, reason: res.reason });
+      throw new BadGatewayException({ message: 'Платёжный сервис отклонил возврат. Заявка осталась открытой: повторите позже — поддержка уже знает.' });
+    }
     await this.news.announce(eventId);
   }
 

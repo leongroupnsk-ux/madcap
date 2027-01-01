@@ -142,6 +142,8 @@ export class PrivacyService implements OnApplicationBootstrap {
       // Переписка по заявкам удаляется каскадом вместе с заявками
       this.prisma.premiumLead.deleteMany({ where: { userId: user.id } }),
       this.prisma.cartItem.deleteMany({ where: { userId: user.id } }),
+      // Сам заказ остаётся для учёта, а слова сотрудников о человеке — нет
+      this.prisma.orderNote.deleteMany({ where: { order: { userId: user.id } } }),
       this.prisma.favorite.deleteMany({ where: { userId: user.id } }),
       this.prisma.restockSubscription.deleteMany({ where: { OR: [{ userId: user.id }, { email: user.email.toLowerCase() }] } }),
       this.prisma.address.deleteMany({ where: { userId: user.id } }),

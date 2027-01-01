@@ -7,6 +7,7 @@ import { JobsService } from '../common/jobs.service';
 import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
 import { ExternalUnavailable, OUTAGE_STREAK } from '../common/external';
+import { OrderSupportService } from './order-support.service';
 import { OrdersService } from './orders.service';
 import { OPEN_RETURNS, partialOpen, problemOf, problemWhere, returnLines, returnView } from './return-view';
 import { ShipmentNewsService } from './shipment-news.service';
@@ -17,6 +18,12 @@ const DAY = 86400000;
 
 /** Состав возврата одной строкой — сравнить повторно присланную форму с принятой */
 const composition = (lines: { itemId: string; qty: number }[]) => lines.map((l) => `${l.itemId}:${l.qty}`).sort().join();
+
+/** Поля адреса для формы правки — только свои, а не всё, что лежит в записи */
+const placeOf = (json: Prisma.JsonValue) => {
+  const a = (json ?? {}) as Record<string, string | undefined>;
+  return { street: a.street ?? '', flat: a.flat ?? '', entrance: a.entrance ?? '', floor: a.floor ?? '', intercom: a.intercom ?? '', comment: a.comment ?? '' };
+};
 
 /** Заказы и платежи в админке (ТЗ §8): поиск, статусы, ручная отмена и возврат, сверка с ЮKassa. */
 @Injectable()
@@ -30,6 +37,7 @@ export class AdminOrdersService implements OnApplicationBootstrap {
     private readonly jobs: JobsService,
     private readonly refunds: RefundsService,
     private readonly news: ShipmentNewsService,
+    private readonly support: OrderSupportService,
   ) {}
 
   /** Ежедневная сверка за двое суток: расхождения — алертом дежурному (ТЗ §10: «ежедневная сверка») */
@@ -85,14 +93,17 @@ export class AdminOrdersService implements OnApplicationBootstrap {
 
   async view(number: string) {
     const o = await this.load(number);
+    const { editable, ...card } = await this.support.card(o);
     return {
       number: o.number, status: o.status, paymentStatus: o.paymentStatus, paymentId: o.paymentId, paymentMethod: o.paymentMethod, settlement: o.settlement, createdAt: o.createdAt, paidAt: o.paidAt,
       expiresAt: o.expiresAt, cancelReason: o.cancelReason, goodsTotal: o.goodsTotal, deliveryTotal: o.deliveryTotal, total: o.total,
       customer: { email: o.user.email, name: o.recipientName, phone: o.recipientPhone, recipientEmail: o.recipientEmail, deleted: Boolean(o.user.deletedAt) },
+      ...card,
       refunds: o.refunds.map((r) => ({ id: r.id, amount: r.amount, reason: r.reason, status: r.status, providerRefundId: r.providerRefundId, lastError: r.lastError, nextAttemptAt: r.nextAttemptAt, createdAt: r.createdAt, held: r.status === 'pending' && r.lastError === HELD })),
       shipments: o.shipments.map((s) => ({
-        no: s.no, supplier: s.supplier.legalName, status: s.status, deliveryType: s.deliveryType, address: s.address, trackNo: s.trackNo, cdekUuid: s.cdekUuid,
+        no: s.no, supplier: s.supplier.legalName, supplierContact: { name: s.supplier.contactName, phone: s.supplier.contactPhone, status: s.supplier.status }, status: s.status, deliveryType: s.deliveryType, address: s.address, trackNo: s.trackNo, cdekUuid: s.cdekUuid,
         entrance: s.deliveryType === 'courier' ? entranceLine(s.addressJson as object) || null : null, comment: s.deliveryType === 'courier' ? ((s.addressJson as { comment?: string }).comment ?? null) : null,
+        canEditAddress: editable.includes(s.no), cityCode: s.cityCode, pvzCode: s.pvzCode, place: s.deliveryType === 'courier' ? placeOf(s.addressJson) : null,
         shipBy: ['confirmed', 'packed'].includes(s.status) ? s.shipBy : null, handedOver: Boolean(s.handedOverAt), partialOpen: partialOpen(s), returnAddress: s.supplier.returnAddress || s.supplier.warehouseAddress || '',
         goodsTotal: s.goodsTotal, deliveryPrice: s.deliveryPrice, commission: s.commission,
         items: s.items.map((i) => ({ id: i.id, title: i.title, sku: i.sku, size: i.size, color: i.color, price: i.price, qty: i.qty, returnedQty: i.returnedQty, image: this.storage.publicUrl(i.imageKey) })),
@@ -108,8 +119,7 @@ export class AdminOrdersService implements OnApplicationBootstrap {
     const o = await this.load(number);
     const s = o.shipments.find((x) => x.no === no);
     if (!s) throw new NotFoundException();
-    await this.orders.cancelShipment(s.id, 'cancelled', `Отменено поддержкой: ${reason}`, { force: true, handedOver });
-    await this.audit.log(admin.id, 'order.cancel.admin', 'shipment', s.id, { number, reason });
+    await this.orders.cancelShipment(s.id, 'cancelled', `Отменено поддержкой: ${reason}`, { force: true, handedOver, also: (tx) => this.audit.record(tx, admin.id, 'order.cancel.admin', 'shipment', s.id, { number, reason }) });
     return this.view(number);
   }
 
@@ -127,12 +137,12 @@ export class AdminOrdersService implements OnApplicationBootstrap {
     const plan = this.orders.refundPlan({ ...s, order: o }, lines, input.withDelivery, `Возврат поддержкой: ${input.reason}`, `manual:${input.requestId}`);
     if (plan.amount <= 0) throw new BadRequestException({ message: 'Возвращать нечего: сумма равна нулю' });
 
-    const { id, created, eventId } = await this.prisma.$transaction(async (tx) => {
+    const { id, eventId } = await this.prisma.$transaction(async (tx) => {
       await this.refunds.lockOrder(tx, o.id);
       const same = await tx.refund.findUnique({ where: { idempotenceKey: plan.key } });
       if (same && same.status !== 'canceled') {
         if (same.shipmentId !== s.id || same.amount !== plan.amount || composition(refundLines(same)) !== composition(plan.lines ?? [])) throw new ConflictException({ message: 'Предыдущий возврат из этой формы уже прошёл, он в блоке «Деньги». Если нужен ещё один — проверьте состав и нажмите кнопку снова.' });
-        return { id: same.id, created: false, eventId: null };
+        return { id: same.id, eventId: null };
       }
       const fresh = await tx.shipment.findUniqueOrThrow({ where: { id: s.id }, include: { order: true, refunds: { where: OWN_REFUNDS } } });
       if (fresh.order.status !== 'paid') throw new BadRequestException({ message: 'Возврат возможен только по оплаченному заказу' });
@@ -152,15 +162,20 @@ export class AdminOrdersService implements OnApplicationBootstrap {
       const event = await tx.shipmentEvent.create({ data: { shipmentId: s.id, returnId: rr?.returnId ?? rejected, status: rr ? 'return_refunded' : 'refund_manual', note: input.reason, bySupport: true } });
       const { id } = await this.refunds.plan(tx, { ...plan, ...rr, eventId: event.id, partial });
       await this.refunds.syncOpenReturn(tx, s.id);
-      return { id, created: true, eventId: event.id };
+      await this.audit.record(tx, admin.id, 'order.refund.admin', 'shipment', s.id, { number, amount: plan.amount, ...input });
+      return { id, eventId: event.id };
     });
-    const r = await this.refunds.send(id);
+    const r = await this.send(id, number, admin);
     if (r.result === 'refused') throw new BadGatewayException({ message: `Возврат не прошёл. ${r.reason}` });
-    if (created) {
-      await this.news.announce(eventId);
-      await this.audit.log(admin.id, 'order.refund.admin', 'shipment', s.id, { number, ...input });
-    }
+    await this.news.announce(eventId);
     return this.view(number);
+  }
+
+  /** Отправить возврат по решению сотрудника. Отказ платёжки — тоже в журнал: решение было, а деньги не ушли */
+  private async send(id: string, number: string, admin: User, checked = false) {
+    const r = await this.refunds.send(id, checked);
+    if (r.result === 'refused') await this.audit.log(admin.id, 'order.refund.refused', 'refund', id, { number, reason: r.reason });
+    return r;
   }
 
   /** Отклонённая заявка, за вещи из которой поддержка теперь возвращает деньги: спорить о ней и отправлять вещь обратно уже не нужно */
@@ -179,7 +194,7 @@ export class AdminOrdersService implements OnApplicationBootstrap {
     const asked = returnLines(open);
     if (!asked.some((a) => lines.some((l) => l.itemId === a.itemId))) return undefined;
     if (!asked.every((a) => lines.some((l) => l.itemId === a.itemId && l.qty >= a.qty))) {
-      throw new ConflictException({ message: 'Покупатель подал заявку на возврат этих вещей. Верните здесь всё, что в заявке, — она закроется, или дождитесь решения поставщика.' });
+      throw new ConflictException({ message: 'Покупатель подал заявку на возврат этих вещей. Верните здесь всё, что в заявке, — она закроется, или решите заявку кнопками в её блоке.' });
     }
     const u = await tx.returnRequest.updateMany({ where: { id: open.id, status: open.status }, data: { status: 'refunded', decidedAt: new Date(), amount, withDelivery: false } });
     if (!u.count) throw new ConflictException({ message: 'Заявка покупателя только что изменилась — обновите страницу' });
@@ -190,8 +205,10 @@ export class AdminOrdersService implements OnApplicationBootstrap {
   async partialSettled(number: string, no: number, admin: User) {
     const s = (await this.load(number)).shipments.find((x) => x.no === no);
     if (!s) throw new NotFoundException();
-    await this.prisma.$transaction((tx) => this.refunds.settlePartial(tx, s.id));
-    await this.audit.log(admin.id, 'order.partial.settled', 'shipment', s.id, { number });
+    await this.prisma.$transaction(async (tx) => {
+      await this.refunds.settlePartial(tx, s.id);
+      await this.audit.record(tx, admin.id, 'order.partial.settled', 'shipment', s.id, { number });
+    });
     return this.view(number);
   }
 
@@ -201,8 +218,8 @@ export class AdminOrdersService implements OnApplicationBootstrap {
     const r = o.refunds.find((x) => x.id === id);
     if (!r) throw new NotFoundException();
     if (r.status !== 'pending') throw new BadRequestException({ message: 'Этот возврат уже завершён' });
-    await this.audit.log(admin.id, 'order.refund.retry', 'refund', r.id, { number });
-    await this.refunds.send(r.id);
+    await this.audit.log(admin.id, 'order.refund.retry', 'refund', r.id, { number, amount: r.amount });
+    await this.send(r.id, number, admin);
     return this.view(number);
   }
 
@@ -212,9 +229,12 @@ export class AdminOrdersService implements OnApplicationBootstrap {
     const r = o.refunds.find((x) => x.id === id);
     if (!r) throw new NotFoundException();
     if (r.status !== 'pending' || r.lastError !== HELD) throw new ConflictException({ message: 'Состояние возврата изменилось — обновите страницу' });
-    if (returned) await this.refunds.settledByHand(r.id);
-    await this.audit.log(admin.id, returned ? 'order.refund.settled' : 'order.refund.send', 'refund', r.id, { number, amount: r.amount });
-    if (!returned) await this.refunds.send(r.id, true);
+    const data = { number, amount: r.amount };
+    if (returned) await this.refunds.settledByHand(r.id, (tx) => this.audit.record(tx, admin.id, 'order.refund.settled', 'refund', r.id, data));
+    else {
+      await this.audit.log(admin.id, 'order.refund.send', 'refund', r.id, data);
+      await this.send(r.id, number, admin, true);
+    }
     return this.view(number);
   }
 
@@ -223,7 +243,7 @@ export class AdminOrdersService implements OnApplicationBootstrap {
     const o = await this.load(number);
     if (!o.paymentId) throw new BadRequestException({ message: 'У заказа нет платежа' });
     await this.orders.handlePayment(o.paymentId);
-    await this.audit.log(admin.id, 'order.payment.sync', 'order', o.id);
+    await this.audit.log(admin.id, 'order.payment.sync', 'order', o.id, { number });
     return this.view(number);
   }
 

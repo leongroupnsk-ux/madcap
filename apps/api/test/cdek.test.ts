@@ -134,6 +134,48 @@ describe('клиент СДЭК', () => {
     await expect(cdek.deleteOrder('u')).rejects.toBeInstanceOf(ExternalUnavailable);
   }, 15_000);
 
+  it('правка: получатель целиком и новый адрес, пустой комментарий тоже уходит; итог — по своему запросу', async () => {
+    const answer = (state: string, more: { id?: string; code?: string; point?: string } = {}) =>
+      json(200, { entity: { uuid: 'u', delivery_point: more.point }, requests: [{ request_uuid: 'old', type: 'UPDATE', state: 'SUCCESSFUL' }, { request_uuid: more.id ?? 'r', type: 'UPDATE', state, ...(more.code ? { errors: [{ code: more.code, message: 'нельзя' }] } : {}) }] });
+    const accepted = () => json(202, { entity: { uuid: 'u' }, requests: [{ request_uuid: 'r', type: 'UPDATE', state: 'ACCEPTED' }] });
+    const door = { to: { type: 'courier' as const, cityCode: 270, address: 'ул. Мира, 1' }, recipient: order.recipient };
+    const pvz = { to: { type: 'pvz' as const, cityCode: 270, pvzCode: 'NSK7' }, recipient: order.recipient };
+
+    // Первый ответ — ещё без нашего запроса: прежняя удачная правка за неё не сойдёт
+    f.mockResolvedValueOnce(accepted()).mockResolvedValueOnce(answer('SUCCESSFUL', { id: 'чужой' })).mockResolvedValueOnce(answer('SUCCESSFUL'));
+    expect(await cdek.updateOrder('u', door)).toEqual({ state: 'updated' });
+    expect(f).toHaveBeenCalledTimes(4);
+    expect(sent(1)).toEqual({ method: 'PATCH', url: '/orders', body: { uuid: 'u', type: 1, to_location: { code: 270, address: 'ул. Мира, 1' }, comment: '', recipient: { name: 'Елена', email: 'e@example.ru', phones: [{ number: '+79991234567' }] } } });
+
+    f.mockResolvedValueOnce(accepted()).mockResolvedValueOnce(answer('SUCCESSFUL', { point: 'NSK7' }));
+    expect(await cdek.updateOrder('u', pvz)).toEqual({ state: 'updated' });
+    expect(sent(4).body).toEqual({ uuid: 'u', type: 1, delivery_point: 'NSK7', recipient: expect.any(Object) });
+    f.mockResolvedValueOnce(accepted()).mockResolvedValueOnce(answer('SUCCESSFUL', { point: 'NSK9' }));
+    expect(await cdek.updateOrder('u', pvz)).toEqual({ state: 'moved', point: 'NSK9' });
+
+    f.mockResolvedValueOnce(accepted()).mockResolvedValueOnce(answer('INVALID', { code: 'v2_invalid_format' }));
+    expect(await cdek.updateOrder('u', pvz)).toEqual({ state: 'invalid', reason: 'нельзя' });
+    f.mockResolvedValueOnce(accepted()).mockResolvedValueOnce(answer('INVALID', { code: 'v2_update_forbidden' }));
+    expect(await cdek.updateOrder('u', pvz)).toEqual({ state: 'taken' });
+    f.mockResolvedValueOnce(accepted()).mockImplementation(async () => answer('ACCEPTED'));
+    expect(await cdek.updateOrder('u', pvz)).toEqual({ state: 'pending' });
+  }, 20_000);
+
+  it('правка, отказ сразу: посылка принята, прошлая правка не закончена, заказа нет, неверные данные; СДЭК лежит', async () => {
+    const d = { to: { type: 'pvz' as const, cityCode: 270, pvzCode: 'NSK7' }, recipient: order.recipient };
+    for (const [code, expected] of [
+      ['v2_update_forbidden', { state: 'taken' }],
+      ['v2_similar_request_still_processed', { state: 'pending' }],
+      ['v2_entity_not_found', { state: 'gone' }],
+      ['v2_field_is_empty', { state: 'invalid', reason: 'phone is empty' }],
+    ] as const) {
+      f.mockResolvedValueOnce(json(400, { errors: [{ code, message: 'phone is empty' }] }));
+      expect(await cdek.updateOrder('u', d), code).toEqual(expected);
+    }
+    f.mockResolvedValueOnce(json(503, {}));
+    await expect(cdek.updateOrder('u', d)).rejects.toBeInstanceOf(ExternalUnavailable);
+  });
+
   it('состояние заказа: отозванный статус не считается, причина, срок хранения и обратный заказ прочитаны', async () => {
     const st = (code: string, date_time: string, more: object = {}) => ({ code, name: code, date_time, ...more });
     f.mockResolvedValueOnce(json(200, {

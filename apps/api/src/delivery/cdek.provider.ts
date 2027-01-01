@@ -2,7 +2,7 @@ import { BadGatewayException, Logger } from '@nestjs/common';
 import { ExternalRefused, ExternalUnavailable } from '../common/external';
 import { config } from '../config';
 import { PARTIAL, readCdekStatus } from './cdek-statuses';
-import { type City, type CreateDeliveryOrder, type DeliveryOrderCheck, type DeliveryOrderRemoval, type DeliveryOrderState, type DeliveryProvider, type Parcel, type Point, type Quote } from './delivery.provider';
+import { type City, type CreateDeliveryOrder, type DeliveryDestination, type DeliveryOrderCheck, type DeliveryOrderRemoval, type DeliveryOrderState, type DeliveryOrderUpdate, type DeliveryProvider, type Parcel, type Point, type Quote } from './delivery.provider';
 
 /** Тарифы «Посылка»: склад-склад (до ПВЗ) и склад-дверь (курьер); запасные — «Экспресс». */
 const TARIFFS = { pvz: [136, 483], courier: [137, 482] } as const;
@@ -17,10 +17,16 @@ const cdekDate = (v: string | undefined) => {
 /** Заказа с таким номером нет: его удалили или не создавали */
 const notFound = (e: unknown) => e instanceof ExternalRefused && (e.httpStatus === 404 || Boolean(e.code?.startsWith('v2_entity_not_found')) || e.code === 'v2_order_not_found');
 
-type CdekRequest = { type: string; state: string; errors?: { code?: string; message: string }[] };
+/** Кому и куда — одинаково в новом заказе и при правке */
+const destination = (d: DeliveryDestination) => ({
+  ...(d.to.type === 'pvz' ? { delivery_point: d.to.pvzCode } : { to_location: { code: d.to.cityCode, address: d.to.address?.slice(0, 255) } }),
+  recipient: { name: d.recipient.name, email: d.recipient.email, phones: [{ number: d.recipient.phone }] },
+});
+
+type CdekRequest = { request_uuid?: string; type: string; state: string; errors?: { code?: string; message: string }[] };
 type CdekStatus = { code: string; name: string; date_time: string; reason_code?: string; deleted?: boolean };
 type CdekOrder = {
-  entity?: { uuid?: string; cdek_number?: string; statuses?: CdekStatus[]; keep_free_until?: string };
+  entity?: { uuid?: string; cdek_number?: string; statuses?: CdekStatus[]; keep_free_until?: string; delivery_point?: string };
   requests?: CdekRequest[];
   related_entities?: { type: string; uuid: string }[];
 };
@@ -44,7 +50,7 @@ export class CdekProvider implements DeliveryProvider {
     return body.access_token;
   }
 
-  private async call<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
+  private async call<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
     const token = await this.auth();
     return this.request<T>(`${config.delivery.cdekUrl}${path}`, {
       method,
@@ -136,9 +142,8 @@ export class CdekProvider implements DeliveryProvider {
       number: o.number,
       tariff_code: o.tariffCode,
       shipment_point: o.shipmentPoint,
-      ...(o.to.type === 'pvz' ? { delivery_point: o.to.pvzCode } : { to_location: { code: o.to.cityCode, address: o.to.address?.slice(0, 255) } }),
+      ...destination(o),
       ...(o.comment ? { comment: o.comment.slice(0, 255) } : {}),
-      recipient: { name: o.recipient.name, email: o.recipient.email, phones: [{ number: o.recipient.phone }] },
       // Форма собственности по справочнику СДЭК: 137 — организация (ИНН 10 цифр), 63 — ИП (12 цифр); переопределяется в .env.
       seller: { name: o.seller.name, inn: o.seller.inn, phone: o.seller.phone, ownership_form: o.seller.inn.length === 12 ? config.delivery.cdekFormIp : config.delivery.cdekFormOrg },
       packages: [
@@ -166,6 +171,39 @@ export class CdekProvider implements DeliveryProvider {
       if (create?.state === 'SUCCESSFUL') return { state: 'ok' };
     }
     return { state: 'pending' };
+  }
+
+  /**
+   * «Изменение заказа»: получателя СДЭК требует целиком, а что станет с полем, которого в запросе нет, не обещает —
+   * поэтому шлём всё, что знаем, и пустой комментарий тоже. Ответ «принят» — ещё не итог: его дочитываем, как при удалении.
+   */
+  async updateOrder(uuid: string, d: DeliveryDestination): Promise<DeliveryOrderUpdate> {
+    try {
+      const sent = await this.call<CdekOrder>('PATCH', '/orders', { uuid, type: 1, ...destination(d), ...(d.to.type === 'courier' ? { comment: (d.comment ?? '').slice(0, 255) } : {}) });
+      const id = sent.requests?.find((r) => r.type === 'UPDATE')?.request_uuid;
+      for (let i = 0; i < 10; i++) {
+        await sleep(700);
+        const st = await this.call<CdekOrder>('GET', `/orders/${uuid}`);
+        const update = st.requests?.filter((r) => r.type === 'UPDATE' && (!id || r.request_uuid === id)).at(-1);
+        if (update?.state === 'INVALID') return this.refusedUpdate(update.errors?.[0]?.code ?? null, update.errors?.map((e) => e.message).join('; ') || 'причина не указана');
+        if (update?.state !== 'SUCCESSFUL') continue;
+        // Пункт закрыт или не берёт такую посылку — СДЭК молча назначает ближайший
+        const point = st.entity?.delivery_point;
+        return d.to.type === 'pvz' && point && point !== d.to.pvzCode ? { state: 'moved', point } : { state: 'updated' };
+      }
+      return { state: 'pending' };
+    } catch (e) {
+      if (notFound(e)) return { state: 'gone' };
+      if (e instanceof ExternalRefused && e.httpStatus === 400) return this.refusedUpdate(e.code, e.detail.replace(/^СДЭК: /, ''));
+      throw e;
+    }
+  }
+
+  private refusedUpdate(code: string | null, reason: string): DeliveryOrderUpdate {
+    if (code === 'v2_update_forbidden') return { state: 'taken' };
+    // Прошлая правка или проверка нового заказа ещё не закончилась
+    if (code === 'v2_similar_request_still_processed' || code === 'v2_entity_not_ready') return { state: 'pending' };
+    return code === 'v2_entity_invalid' ? { state: 'gone' } : { state: 'invalid', reason };
   }
 
   /**

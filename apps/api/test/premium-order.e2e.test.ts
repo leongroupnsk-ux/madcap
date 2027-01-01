@@ -95,6 +95,9 @@ describe('премиум-заявка → заказ одной кнопкой',
     const updated = (await admin.get(`/api/admin/premium/${l.id}`)).body;
     expect(updated).toMatchObject({ status: 'in_progress', order: { number: res.body.number, status: 'pending_payment' } });
     expect(await prisma.auditLog.count({ where: { action: 'premium.lead.order', entityId: l.id } })).toBe(1);
+    // Карточка неоплаченного заказа ведёт в заявку: ссылку на оплату отправляют оттуда
+    const card = (await admin.get(`/api/admin/orders/${res.body.number}`).expect(200)).body;
+    expect(card).toMatchObject({ premiumLeadId: l.id, letters: [], log: [{ title: 'Заказ создан по премиум-заявке' }] });
 
     const pay = mails(app).find((m) => m.to === 'anna@example.ru' && m.subject.includes('ссылка на оплату'))!;
     expect(pay.text).toContain(res.body.confirmationUrl);

@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { CANCELLABLE_SHIPMENT, OPEN_RETURN, UNDELIVERED_SHIPMENT, dateRu, formatRub, plural, returnUntil, type AddressInput, type CartLineInput, type CheckoutInput } from '@aesculap/shared';
+import { CANCELLABLE_SHIPMENT, OPEN_RETURN, UNDELIVERED_SHIPMENT, formatRub, returnUntil, type AddressInput, type CartLineInput, type CheckoutInput } from '@aesculap/shared';
 import { Prisma, type Order, type Shipment, type ShipmentItem, type ShipmentStatus, type Supplier, type User } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -18,6 +18,7 @@ import { AlertService } from '../common/alert.service';
 import { ExternalUnavailable, eachUntilOutage } from '../common/external';
 import { OWN_REFUNDS, deliveryReturned, RefundsService, type RefundPlan } from './refunds.service';
 import { OF_BLOCKED, OPEN_RETURNS, returnView } from './return-view';
+import { paidLetter } from './buyer-letters';
 import { ShipmentNewsService } from './shipment-news.service';
 import { ShippingService } from './shipping.service';
 
@@ -107,12 +108,7 @@ export class OrdersService {
       if (!address) throw new BadRequestException({ message: `Выберите доставку для отправления от «${supplier.legalName}»` });
       if (!supplier.cdekCityCode) throw new BadRequestException({ message: `Поставщик «${supplier.legalName}» не указал склад отгрузки` });
       if (this.payments.name === 'yookassa' && (settlement === 'split' ? !supplier.yookassaAccountId : !supplier.payoutAccount)) throw new BadRequestException({ message: `Поставщик «${supplier.legalName}» временно не принимает оплату` });
-      if (address.type === 'pvz') {
-        // Пункт выдачи должен быть в городе, по которому считается тариф; адрес пункта берём из СДЭК, а не от клиента.
-        const point = (await this.delivery.points(address.cityCode)).find((pt) => pt.code === address.pvzCode);
-        if (!point) throw new BadRequestException({ message: `Пункт выдачи не найден в городе ${address.city} — выберите его заново` });
-        address.pvzAddress = point.address;
-      }
+      if (address.type === 'pvz') address.pvzAddress = (await this.delivery.point(address.cityCode, address.city, address.pvzCode!)).address;
       const quotes = await this.delivery.quote(supplier.cdekCityCode, address.cityCode, parcelOf(items));
       const q = quotes.find((x) => x.type === address.type);
       if (!q) throw new BadRequestException({ message: `СДЭК не доставляет ${address.type === 'pvz' ? 'в пункт выдачи' : 'курьером'} в ${address.city}` });
@@ -366,14 +362,8 @@ export class OrdersService {
         link: `/supplier/orders/${s.id}`,
       });
     }
-    const eta = new Date(Math.max(...order.shipments.map((s) => s.eta?.getTime() ?? 0)));
-    await this.mail.later('order.paid', order.recipientEmail, {
-      'order.number': order.number,
-      'order.total': formatRub(order.total),
-      shipments: `${order.shipments.length} ${plural(order.shipments.length, 'отправление', 'отправления', 'отправлений')}`,
-      eta: dateRu(eta, {}),
-      orderUrl: `${config.webOrigin}/account/orders/${order.number}`,
-    });
+    const letter = paidLetter(order);
+    if (letter) await this.mail.later(letter.key, order.recipientEmail, letter.vars);
     await this.prisma.order.update({ where: { id: order.id }, data: { paidNotifiedAt: new Date() } });
   }
 
@@ -424,8 +414,9 @@ export class OrdersService {
    * force — отмена поддержкой уже принятого СДЭК отправления (возврат посылки СДЭК оформляется вручную).
    * handedOver — знал ли сотрудник, что посылка у СДЭК: без этого отмена означала бы не то, что он прочитал в окне.
    * outOfStock — позиции, которых у поставщика не оказалось: они снимаются с продажи.
+   * also — запись в журнал: она появится вместе с отменой или не появится вовсе.
    */
-  async cancelShipment(shipmentId: string, status: Extract<ShipmentStatus, 'cancelled' | 'rejected'>, reason: string, opts: { force?: boolean; handedOver?: boolean; onlyNew?: boolean; outOfStock?: string[] } = {}) {
+  async cancelShipment(shipmentId: string, status: Extract<ShipmentStatus, 'cancelled' | 'rejected'>, reason: string, opts: { force?: boolean; handedOver?: boolean; onlyNew?: boolean; outOfStock?: string[]; also?: (tx: Prisma.TransactionClient) => Promise<void> } = {}) {
     const allowed = opts.force ? [...CANCELLABLE_SHIPMENT, 'handed_over', 'in_transit', 'ready_for_pickup', ...UNDELIVERED_SHIPMENT] : CANCELLABLE_SHIPMENT;
     const { orderId, ...known } = await this.prisma.shipment.findUniqueOrThrow({ where: { id: shipmentId }, select: { orderId: true, status: true, cdekUuid: true, handedOverAt: true } });
     // Посылку могли уже сдать, а мы об этом ещё не знаем: вещь вернулась бы в продажу. СДЭК молчит — отменяем так
@@ -463,6 +454,7 @@ export class OrdersService {
       const refundId = s.order.status === 'paid' && plan.amount > 0 ? (await this.refunds.plan(tx, plan)).id : null;
       const left = await tx.shipment.count({ where: { orderId, status: { notIn: ['cancelled', 'rejected'] } } });
       if (left === 0) await tx.order.update({ where: { id: orderId }, data: { status: 'cancelled', cancelledAt: new Date(), cancelReason: reason } });
+      await opts.also?.(tx);
       return { s, refundId, eventId: event.id };
     });
     if (!s) return;

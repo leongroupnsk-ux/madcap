@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ShipmentStatus } from '@prisma/client';
-import type { City, CreateDeliveryOrder, DeliveryOrderCheck, DeliveryOrderRemoval, DeliveryOrderState, DeliveryProvider, Parcel, Point, Quote } from './delivery.provider';
+import type { City, CreateDeliveryOrder, DeliveryOrderCheck, DeliveryOrderRemoval, DeliveryOrderState, DeliveryOrderUpdate, DeliveryProvider, Parcel, Point, Quote } from './delivery.provider';
 
 const CITIES: (City & { lat: number; lon: number; zone: number })[] = [
   { code: 44, city: 'Москва', region: 'Москва', lat: 55.75, lon: 37.62, zone: 0 },
@@ -94,6 +94,11 @@ export class FakeDeliveryProvider implements DeliveryProvider {
 
   async checkOrder(): Promise<DeliveryOrderCheck> {
     return { state: 'ok' };
+  }
+
+  async updateOrder(uuid: string): Promise<DeliveryOrderUpdate> {
+    // Править и удалять можно до одного и того же шага. Заказ, пропавший с перезапуском, правим «успешно»: проверять нечего
+    return { state: (this.orders.get(uuid)?.step ?? 0) > 1 ? 'taken' : 'updated' };
   }
 
   async deleteOrder(uuid: string): Promise<DeliveryOrderRemoval> {
