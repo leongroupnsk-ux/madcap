@@ -32,6 +32,17 @@ async function seller(browser: Browser, baseURL: string) {
   return { load, setStock, close: () => ctx.close() };
 }
 
+test('товар в наличии: раздел есть в цепочке, в разметке для поисковиков и в ссылке назад', async ({ page }) => {
+  await page.goto(SUIT);
+  const crumbs = page.getByRole('navigation', { name: 'Хлебные крошки' });
+  await expect(crumbs.getByRole('link')).toHaveText(['Каталог', 'Костюмы']);
+  await expect(crumbs.getByRole('link', { name: 'Костюмы' })).toHaveAttribute('href', '/catalog/kostyumy');
+  await expect(page.getByRole('link', { name: '← К каталогу' })).toHaveAttribute('href', '/catalog/kostyumy');
+  const data = (await page.locator('script[type="application/ld+json"]').allTextContents()).map((t) => JSON.parse(t)).flatMap((d) => d['@graph'] ?? [d]);
+  const list = data.find((d) => d['@type'] === 'BreadcrumbList') as { itemListElement: { name: string }[] };
+  expect(list.itemListElement.map((i) => i.name)).toEqual(['Каталог', 'Костюмы', TITLE]);
+});
+
 test('раскупленный товар: страница открывается, купить нельзя, гость подписывается; с поступлением всё как обычно', async ({ page, browser, baseURL }) => {
   const shop = await seller(browser, baseURL!);
   const before = new Map((await shop.load()).variants.map((v) => [v.id, v.stock]));

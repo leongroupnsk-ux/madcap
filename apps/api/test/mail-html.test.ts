@@ -36,6 +36,15 @@ describe('письмо с логотипом', () => {
     expect(h).toContain('href="https://club.example/join"');
     expect(h).not.toContain('href="https://evil.example');
   });
+  it('знак препинания после адреса в тексте шаблона в ссылку не входит, в адресе из переменной остаётся', async () => {
+    const text = `Каталог: ${config.webOrigin}/catalog, канал https://t.me/medk. Группа (https://vk.com/medk). Статья: https://wiki.example/X_(Y), {{trackUrl}}`;
+    const service = new MailTemplatesService({ mailTemplate: { findMany: async () => [{ key: 'order.handed_over', subject: 'В пути', text, updatedAt: new Date() }] } } as never, {} as never, {} as never, {} as never, {} as never);
+    const letter = await service.render('order.handed_over', { trackUrl: 'https://track.example/a.' } as never);
+    const h = mailHtml(letter.text, { brand: 'МедКапсула', site: config.webOrigin, links: letter.links });
+    expect([...h.matchAll(/<p.*?<\/p>/gs)].flatMap(([p]) => [...p.matchAll(/href="([^"]+)"/g)].map((m) => m[1]))).toEqual([
+      `${config.webOrigin}/catalog`, 'https://t.me/medk', 'https://vk.com/medk', 'https://wiki.example/X_(Y)', 'https://track.example/a.',
+    ]);
+  });
   it('из MAIL_FROM берётся только адрес', () => {
     expect(mailAddress('Старое имя <noreply@shop.test>')).toBe('noreply@shop.test');
     expect(mailAddress(' noreply@shop.test ')).toBe('noreply@shop.test');

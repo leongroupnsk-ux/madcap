@@ -5,12 +5,15 @@
  */
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+/** Адрес без знаков препинания после него. Скобка — часть адреса, только если в нём есть и открывающая */
+export const bareUrl = (url: string) => url.replace(url.includes('(') ? /[.,;:!?]+$/ : /[.,;:!?)]+$/, '');
+
 function linked(text: string, origin: string, links: string[]): string {
   return text
     .split(/(https?:\/\/[^\s<>"«»]+)/)
     .map((part, i) => {
       if (i % 2 === 0) return esc(part);
-      const url = links.includes(part) ? part : part.replace(/[.,;:!?)]+$/, '');
+      const url = links.includes(part) ? part : bareUrl(part);
       let to: URL;
       try {
         to = new URL(url);

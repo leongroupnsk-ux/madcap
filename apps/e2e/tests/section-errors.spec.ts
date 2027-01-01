@@ -145,6 +145,44 @@ test('выплаты: под новыми датами нет строк пре�
   await dialog.getByLabel('БИК').fill('044525225');
   await dialog.getByRole('button', { name: 'Отправить на проверку' }).click();
   await expect(dialog.getByRole('alert').filter({ hasText: BROKEN })).toBeVisible();
+
+  // Окно закрыли и сменили даты, не дождавшись ответа: об отказе сказано на самой странице, строки нового периода на месте
+  const details = async (status: number) => {
+    await page.unroute('**/api/supplier/payouts/details');
+    let go = () => {};
+    const held = new Promise<void>((done) => (go = done));
+    await page.route('**/api/supplier/payouts/details', async (r) => {
+      await held;
+      return status === 200 ? r.fulfill({ json: answer(row('100012-1', 800_000)) }) : r.fulfill({ status, json: { statusCode: status, message: BROKEN } });
+    });
+    return () => {
+      const answered = page.waitForResponse('**/api/supplier/payouts/details');
+      go();
+      return answered;
+    };
+  };
+  const fail = await details(500);
+  await dialog.getByRole('button', { name: 'Отправить на проверку' }).click();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(alert(page, BROKEN)).toHaveCount(0);
+  await fail();
+  await expect(alert(page, BROKEN)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Заполнить →' }).click();
+  await expect(alert(page, BROKEN)).toHaveCount(0);
+  for (const [label, value] of [['Юрлицо', 'ООО «Тест»'], ['ИНН', '7707083893'], ['Расчётный счёт', '40702810900000000001'], ['БИК', '044525225']] as const) await dialog.getByLabel(label).fill(value);
+  const accept = await details(200);
+  await dialog.getByRole('button', { name: 'Отправить на проверку' }).click();
+  await page.keyboard.press('Escape');
+  await page.getByLabel('По', { exact: true }).fill('2026-12-13');
+  await page.getByLabel('По', { exact: true }).fill('2026-12-15');
+  await expect(page.getByRole('link', { name: '100015-1' })).toBeVisible();
+  await accept();
+  // Ответ уже на экране — только тогда отсутствие ошибок что-то значит
+  await expect(page.getByRole('link', { name: '100015-1' })).toBeVisible();
+  await expect(page.getByText('Загружаем…')).toHaveCount(0);
+  await expect(alert(page, BROKEN)).toHaveCount(0);
 });
 
 test('акции и отзывы в админке: при сбое нет ни «Новых заявок нет», ни нулей', async ({ page }) => {
@@ -190,6 +228,48 @@ test('акции и отзывы в админке: при сбое нет ни 
   await answered;
   await expect(page.getByText('Опоздавший')).toHaveCount(0);
   await expect(page.getByText('Очередь пуста.')).toBeVisible();
+});
+
+test('отзыв: вкладку сменили, пока он публиковался, — под ней свой список, а отказ в публикации виден', async ({ page }) => {
+  const review = (title: string, status: string) => ({ id: NOBODY, product: { slug: 'x', title }, onSite: false, supplier: 'ООО', author: 'Анна', rating: 5, fit: 'large', text: 'Отзыв', photos: [], status, rejectReason: null, reply: null, updatedAt: '2026-12-10T09:00:00Z' });
+  let asks: string[] = [];
+  await page.route(/\/api\/admin\/reviews\?status=/, async (r) => {
+    const status = new URL(r.request().url()).searchParams.get('status')!;
+    asks.push(status);
+    // Список открытой вкладки приходит последним
+    if (status === 'approved') await new Promise((done) => setTimeout(done, 500));
+    return r.fulfill({ json: { counts: { pending: 1, approved: 1, rejected: 0 }, items: [review(status === 'approved' ? 'Опубликованный' : 'Из очереди', status)] } });
+  });
+  let answer = { status: 200, json: {} as object };
+  let go = () => {};
+  await page.route('**/api/admin/reviews/*/approve', async (r) => {
+    await new Promise<void>((done) => (go = done));
+    return r.fulfill(answer);
+  });
+  await as(page, 'admin');
+  const publish = async () => {
+    await page.goto('/admin/reviews');
+    await expect(page.getByText('Из очереди')).toBeVisible();
+    asks = [];
+    const sent = page.waitForRequest('**/api/admin/reviews/*/approve');
+    await page.getByRole('button', { name: 'Опубликовать', exact: true }).click();
+    await sent;
+    await page.getByRole('button', { name: /^Опубликованы/ }).click();
+    await expect.poll(() => asks).toEqual(['approved']);
+  };
+  await publish();
+  go();
+  await expect.poll(() => asks).toEqual(['approved', 'approved']);
+  await expect(page.getByText('Опубликованный')).toBeVisible();
+  await expect(page.getByText('Из очереди')).toHaveCount(0);
+
+  answer = { status: 500, json: { statusCode: 500, message: BROKEN } };
+  await publish();
+  go();
+  await expect(alert(page, BROKEN)).toBeVisible();
+  await expect(page.getByText('Опубликованный')).toBeVisible();
+  await expect(alert(page, BROKEN)).toBeVisible();
+  await expect(again(page)).toHaveCount(0);
 });
 
 test('капсула: у снятой с витрины вещи фото и название без ссылки, у раскупленной ссылка остаётся', async ({ page }) => {

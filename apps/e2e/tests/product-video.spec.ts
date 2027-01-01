@@ -99,7 +99,8 @@ test('поставщик: убранные из формы ролик и фот�
   await product.remove();
 });
 
-test('модератор: ролик приготовился, пока карточка открыта, — ссылка ведёт на новый файл, а не на удалённый', async ({ page }) => {
+for (const [which, before] of [['новый', 'processing'], ['загруженный до появления проверки', null]] as const)
+test(`модератор: ролик (${which}) приготовился, пока карточка открыта, — ссылка ведёт на новый файл, а не на удалённый`, async ({ page }) => {
   const title = `Костюм видео ${Date.now()}`;
   const product = await draft(page, title, 3);
   const sent = await page.request.post(`/api/supplier/products/${product.id}/submit`, { headers: product.headers, data: {} });
@@ -107,16 +108,16 @@ test('модератор: ролик приготовился, пока карт
   await page.context().clearCookies();
   await page.context().addCookies(admin);
 
-  // Страницу собирает сервер, подменить можно её данные при переходе по ссылке: фото в них становятся роликами, которые ещё готовятся
+  // Страницу собирает сервер, подменить можно её данные при переходе по ссылке: фото в них становятся роликами, до которых ещё не дошла очередь
   await page.route(new RegExp(`/admin/moderation/${product.id}\\?.*_rsc=`), async (r) => {
     const res = await r.fetch();
-    await r.fulfill({ response: res, body: (await res.text()).replaceAll('"type":"photo"', '"type":"video"').replaceAll('"videoState":null', '"videoState":"processing"') });
+    await r.fulfill({ response: res, body: (await res.text()).replaceAll('"type":"photo"', '"type":"video"').replaceAll('"videoState":null', `"videoState":${JSON.stringify(before)}`) });
   });
   let ready = false;
   await page.route(`**/api/admin/moderation/products/${product.id}`, async (r) => {
     const res = await r.fetch();
     const now = (await res.json()) as { live: { media: object[] } };
-    now.live.media = now.live.media.map((m) => ({ ...m, type: 'video', ...(ready ? { url: '/api/files/new.mp4', videoState: 'ready' } : { videoState: 'processing' }) }));
+    now.live.media = now.live.media.map((m) => ({ ...m, type: 'video', ...(ready ? { url: '/api/files/new.mp4', videoState: 'ready' } : { videoState: before }) }));
     await r.fulfill({ response: res, json: now });
   });
   await page.goto(`/admin/moderation?q=${encodeURIComponent(title)}`);
@@ -124,8 +125,8 @@ test('модератор: ролик приготовился, пока карт
   await page.waitForLoadState('networkidle');
   await page.getByRole('link', { name: title }).click();
   const tile = page.getByRole('link', { name: /▶ видео/ }).first();
-  await expect(tile).toContainText('готовится');
-  await expect(page.getByText('По нажатию откроется исходный файл')).toBeVisible();
+  await expect(tile).toHaveText(before ? '▶ видео, готовится' : '▶ видео');
+  await expect(page.getByText('По нажатию откроется исходный файл')).toHaveCount(before ? 1 : 0);
   await audit(page);
   ready = true;
   await expect(tile).toHaveAttribute('href', '/api/files/new.mp4');

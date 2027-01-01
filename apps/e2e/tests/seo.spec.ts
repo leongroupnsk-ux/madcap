@@ -147,6 +147,16 @@ test('распродажа, в которой ничего нет: текст п
   await expect(main.getByText(/Попробуйте убрать часть фильтров/)).toBeVisible();
 });
 
+test('поиск ничего не нашёл: про фильтры говорим, только если они стоят', async ({ page }) => {
+  const main = page.locator('main');
+  await page.goto('/catalog?q=щщыъщщыъ');
+  await expect(main.getByText('Ничего не нашли. Попробуйте написать запрос иначе.')).toBeVisible();
+  await expect(main.getByRole('link', { name: 'Посмотреть весь каталог' })).toHaveAttribute('href', '/catalog');
+  await page.goto('/catalog?q=щщыъщщыъ&gender=female');
+  await expect(main.getByText('Ничего не нашли. Попробуйте убрать часть фильтров.')).toBeVisible();
+  await expect(main.getByRole('link', { name: 'Сбросить фильтры' })).toBeVisible();
+});
+
 test('«Поставщикам»: свой заголовок, описание и канонический адрес', async ({ page }) => {
   await page.goto('/suppliers?utm_source=ya');
   await expect(page).toHaveTitle(/^Поставщикам: продажа медицинской одежды/);

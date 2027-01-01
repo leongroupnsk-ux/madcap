@@ -73,12 +73,13 @@ export function Payouts() {
   }, []);
 
   const save = async () => {
+    setError(null);
+    setErrors({});
     const r = payoutDetailsSchema.safeParse(form);
     if (!r.success) return setErrors(Object.fromEntries(r.error.issues.map((i) => [String(i.path[0]), i.message])));
     try {
       setData(await api<Data>('/supplier/payouts/details', r.data, 'PUT'));
       setEdit(false);
-      void load();
     } catch (e) {
       setErrors(isApiError(e) && e.errors ? e.errors : {});
       setError(isApiError(e) ? e.message : 'Нет связи с сервером');
@@ -99,6 +100,8 @@ export function Payouts() {
           <h1>Выплаты</h1>
         </div>
       </div>
+      {/* Окно закрыли, не дождавшись ответа */}
+      {error && !edit && <Alert tone="error">{error}</Alert>}
       {data.payoutStatus !== 'active' && (
         <div className={s.notice}>
           {data.payoutStatus === 'in_review'

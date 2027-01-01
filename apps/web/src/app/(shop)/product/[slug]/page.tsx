@@ -39,9 +39,10 @@ export default async function ProductPage({ params }: { params: P }) {
   if (!product) pageMissing(status);
   const [reviews, user] = await Promise.all([serverApi<ReviewsPage>(`/catalog/products/${encodeURIComponent(product.slug)}/reviews`).then((r) => r.data), getSessionUser()]);
   const summary = product.reviews;
-  // Разделы до ближайшего, где есть что купить: у раскупленного товара свой раздел может быть пуст
   const path = [product.category.parent, product.category].filter((x) => x !== null);
-  const crumbs = [{ href: '/catalog', name: 'Каталог' }, ...path.slice(0, path.findIndex((x) => x.slug === product.similar?.slug) + 1).map((x) => ({ href: `/catalog/${x.slug}`, name: x.name }))];
+  // У раскупленного товара свой раздел может быть пуст — ведём до ближайшего, где есть что купить
+  const shown = product.soldOut ? path.slice(0, path.findIndex((x) => x.slug === product.similar?.slug) + 1) : path;
+  const crumbs = [{ href: '/catalog', name: 'Каталог' }, ...shown.map((x) => ({ href: `/catalog/${x.slug}`, name: x.name }))];
   const offers = priced(product);
   const jsonLd = {
     '@context': 'https://schema.org',

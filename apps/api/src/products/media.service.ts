@@ -19,7 +19,8 @@ import { StorageService } from '../common/storage.service';
 import { ThumbsService } from '../common/thumbs.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { fetchRemote } from './remote-fetch';
-import { MAX_VIDEO_PIXELS, UnplayableVideo, convertVideo, planOf, readVideo } from './video';
+import type { RevisionData } from './products.service';
+import { UnplayableVideo, convertVideo, planOf, readVideo, tooLarge } from './video';
 
 const run = promisify(execFile);
 const VIDEO_JOB = 'media:video';
@@ -34,7 +35,7 @@ const TRIES_TTL_S = 365 * 86_400;
 const triesKey = (mediaId: string) => `video:tries:${mediaId}`;
 /** Сколько раз брались за ролик и когда в последний раз */
 type Tries = { count: number; at: number };
-type VideoFile = Pick<ProductMedia, 'id' | 'productId' | 'storageKey'>;
+type VideoFile = Pick<ProductMedia, 'id' | 'productId' | 'storageKey' | 'videoState'>;
 
 const thumbKey = thumbOf;
 
@@ -180,8 +181,9 @@ export class MediaService implements OnModuleInit {
     });
     if (!info) throw new BadRequestException({ message: 'В файле нет видео. Нужен mp4 или mov с видеодорожкой.' });
     if (info.durationS > MAX_VIDEO_SECONDS + 0.5) throw new BadRequestException({ message: `Видео длиннее ${MAX_VIDEO_SECONDS} секунд` });
+    const large = tooLarge(info);
+    if (large) throw new BadRequestException({ message: large });
     const { width, height } = info.video;
-    if (width * height > MAX_VIDEO_PIXELS) throw new BadRequestException({ message: `Слишком большое разрешение: ${width}×${height}, можно до 4K (3840×2160)` });
     const id = randomUUID();
     const key = `public/products/${productId}/${id}.${info.mov ? 'mov' : 'mp4'}`;
     await this.storage.putFile(key, file);
@@ -257,7 +259,8 @@ export class MediaService implements OnModuleInit {
       const info = await readVideo(source);
       if (!info) throw new UnplayableVideo('нет видеодорожки');
       if (planOf(info).ready) return await this.switchVideo(media, { videoState: 'ready' });
-      if (info.video.width * info.video.height > MAX_VIDEO_PIXELS) throw new UnplayableVideo('слишком большое разрешение');
+      const large = tooLarge(info);
+      if (large) throw new UnplayableVideo(large, `${large}.`);
       await convertVideo(source, out, info);
       const made = await readVideo(out);
       if (!made || !planOf(made).ready) throw new UnplayableVideo('преобразованный файл всё равно не подходит');
@@ -277,7 +280,7 @@ export class MediaService implements OnModuleInit {
       return next;
     } catch (e) {
       if (!(e instanceof UnplayableVideo)) throw e;
-      await this.giveUp(media, e.message, 'Файл повреждён или записан в формате, который мы не умеем обрабатывать.');
+      await this.giveUp(media, e.message, e.why);
       return null;
     } finally {
       await rm(out, { force: true });
@@ -290,6 +293,9 @@ export class MediaService implements OnModuleInit {
   private async giveUp(media: VideoFile, reason: string, why: string) {
     this.logger.warn(`Видео ${media.id} не преобразовано: ${reason}`);
     if (!(await this.switchVideo(media, { videoState: 'failed' }))) return;
+    // Поставщик его уже убрал, и правка ждёт модератора: просить убрать нечего
+    const rev = await this.prisma.productRevision.findFirst({ where: { productId: media.productId, status: 'pending' }, select: { data: true } });
+    if ((rev?.data as unknown as RevisionData | undefined)?.media.removed.includes(media.id)) return;
     const product = await this.prisma.product.findUnique({ where: { id: media.productId }, select: { supplierId: true, title: true } });
     if (!product) return;
     await this.notifications.notify(product.supplierId, 'moderation', {
@@ -301,12 +307,12 @@ export class MediaService implements OnModuleInit {
 
   /**
    * Замок — общий с сохранением карточки и решениями модератора: файлы на удаление они читают под ним, и новый файл не останется
-   * без записи. null — ролик за это время убрали
+   * без записи. null — ролик за это время убрали или им уже занялся другой процесс
    */
   private async switchVideo(media: VideoFile, data: Partial<ProductMedia>): Promise<ProductMedia | null> {
     const [next] = await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM products WHERE id = ${media.productId}::uuid FOR NO KEY UPDATE`;
-      return tx.productMedia.updateManyAndReturn({ where: { id: media.id, storageKey: media.storageKey }, data });
+      return tx.productMedia.updateManyAndReturn({ where: { id: media.id, storageKey: media.storageKey, videoState: media.videoState }, data });
     }));
     return next ?? null;
   }

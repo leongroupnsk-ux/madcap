@@ -29,25 +29,38 @@ export function AdminReviews() {
   const [items, setItems] = useState<Item[] | null>(null);
   /** Счётчики от вкладки не зависят и при сбое списка остаются. null — ещё не загрузились: «· 0» было бы неправдой */
   const [counts, setCounts] = useState<Queue['counts'] | null>(null);
+  /** Список не загрузился. Отказ в действии — отдельно: он остаётся на экране, даже если вкладку успели сменить */
+  const [failed, setFailed] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reject, setReject] = useState<{ id: string; reason: string } | null>(null);
 
-  const asked = useRef(tab);
+  // Открытая сейчас вкладка: после действия обновляем её, даже если её сменили, пока действие выполнялось
+  const current = useRef(tab);
   const load = useCallback(async () => {
-    asked.current = tab;
-    const r = await api<Queue>(`/admin/reviews?status=${tab}`);
-    setCounts(r.counts);
-    // Вкладку успели сменить: этот список не должен лечь под чужой заголовок
-    if (asked.current === tab) setItems(r.items);
-  }, [tab]);
-  const first = useCallback(() => load().then(() => asked.current === tab && setError(null), (e) => asked.current === tab && (setItems(null), setError(errorText(e)))), [load, tab]);
+    const asked = current.current;
+    try {
+      const r = await api<Queue>(`/admin/reviews?status=${asked}`);
+      setCounts(r.counts);
+      // Вкладку успели сменить: этот список не должен лечь под чужой заголовок
+      if (current.current !== asked) return;
+      setItems(r.items);
+      setFailed(null);
+    } catch (e) {
+      if (current.current !== asked) return;
+      setItems(null);
+      setFailed(errorText(e));
+    }
+  }, []);
   const open = (next: Status) => {
     if (next === tab) return;
-    setItems(null);
-    setError(null);
+    current.current = next;
     setTab(next);
+    setItems(null);
+    setFailed(null);
+    setError(null);
+    void load();
   };
-  useEffect(() => void first(), [first]);
+  useEffect(() => void load(), [load]);
 
   const run = async (fn: () => Promise<unknown>) => {
     setError(null);
@@ -77,7 +90,8 @@ export function AdminReviews() {
           </Chip>
         ))}
       </div>
-      {error && <Alert tone="error" onRetry={items ? undefined : first}>{error}</Alert>}
+      {error && <Alert tone="error">{error}</Alert>}
+      {failed && <Alert tone="error" onRetry={load}>{failed}</Alert>}
       <div style={{ display: 'grid', gap: 12 }}>
         {items?.map((r) => (
           <section key={r.id} className={s.panel} aria-label={`Отзыв ${r.author} о товаре ${r.product.title}`}>

@@ -27,6 +27,8 @@ const GENDER: Record<string, string> = { female: 'Женский', male: 'Муж
 
 const TILE = { width: 120, height: 160, objectFit: 'cover', borderRadius: 8 } as const;
 const NEW = '3px solid var(--c-accent)';
+/** Адрес ролика ещё сменится: он готовится или загружен до появления проверки, и до него не дошла очередь */
+const moving = (m: Media) => m.type === 'video' && m.videoState !== 'ready' && m.videoState !== 'failed';
 const VIDEO_NOTE = { processing: ', готовится', ready: '', failed: ', не обработано' };
 
 const TITLE = { draft: 'Черновик', pending: 'Новый товар', published: 'Товар на витрине', hidden: 'Товар скрыт с витрины', rejected: 'Товар отклонён' };
@@ -49,19 +51,20 @@ export function Review({ d }: { d: Details }) {
   // модератор принимает о той карточке, которую прочитал
   const [fresh, setFresh] = useState<Media[]>([]);
   const media = proposed.media.map((m) => {
-    const now = m.videoState === 'processing' && fresh.find((x) => x.id === m.id);
+    const now = moving(m) && fresh.find((x) => x.id === m.id);
     return now ? { ...m, url: now.url, thumbUrl: now.thumbUrl, videoState: now.videoState } : m;
   });
   const preparing = media.some((m) => m.videoState === 'processing');
+  const waiting = media.some(moving);
   useEffect(() => {
-    if (!preparing) return;
+    if (!waiting) return;
     const timer = setInterval(() => {
       api<Details>(`/admin/moderation/products/${d.id}`)
         .then((now) => setFresh((now.revision ?? now.live).media))
         .catch(() => undefined);
     }, 10_000);
     return () => clearInterval(timer);
-  }, [d.id, preparing]);
+  }, [d.id, waiting]);
 
   const leave = () => {
     router.replace(back);

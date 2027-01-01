@@ -331,6 +331,38 @@ describe('видео товара', () => {
     expect((await upload(good)).body.message).toBe('Не больше 2 видео');
   });
 
+  it('поставщик убрал ролик сам: просить его об этом не нужно, а ролик, которого не было на витрине, удаляется сразу', async () => {
+    const good = await added(clip('good.mp4', [...H264, ...AAC, ...FAST]));
+    const keep = async () => {
+      const { media: _, variants, ...card } = (await sup.get(`/api/supplier/products/${product.id}`).expect(200)).body;
+      const body = { ...card, variants: variants.map((v: object) => ({ ...v, weightG: 500, lengthMm: 300, widthMm: 250, heightMm: 50 })), media: { order: [good.id], mainId: null } };
+      expect((await sup.put(`/api/supplier/products/${product.id}`).set('Origin', ORIGIN).send(body)).body).toMatchObject({ revision: { status: 'pending' }, media: [{ id: good.id }] });
+    };
+    const wrong = await added(clip('wrong.mp4', [...H264, ...AAC, ...FAST]));
+    await keep();
+    expect(await prisma.productMedia.findMany({ select: { id: true } })).toEqual([{ id: good.id }]);
+    expect(files()).toEqual(names(good.storageKey, good.posterKey));
+    expect(wrong.posterKey).toBeTruthy();
+
+    // Одобренный остаётся на витрине до решения модератора, но писать о нём поставщику уже незачем
+    const broken = await old(clip('vp9.mp4', ['-c:v', 'libvpx-vp9', '-cpu-used', '8', ...AAC]));
+    writeFileSync(storage.localPath(broken.storageKey), 'не видео');
+    await keep();
+    expect(await row(broken.id)).toMatchObject({ videoState: null });
+    await sweep();
+    expect(await row(broken.id)).toMatchObject({ videoState: 'failed' });
+    expect(await bell()).toEqual([]);
+  });
+
+  it('прежний ролик крупнее 4K: поставщику названа настоящая причина, два исполнителя сообщают один раз', async () => {
+    const m = await old(clip('small.mp4', [...H264, ...AAC, ...FAST]));
+    await storage.putFile(m.storageKey, clip('huge.mp4', [...H264, '-frames:v', '1'], { size: '5120x2880' }));
+    const service = app.get(MediaService) as unknown as { prepareVideo(id: string): Promise<void> };
+    await Promise.all([service.prepareVideo(m.id), service.prepareVideo(m.id)]);
+    expect(await row(m.id)).toMatchObject({ videoState: 'failed' });
+    expect((await bell()).map((n) => n.body)).toEqual(['Слишком большое разрешение: 5120×2880, можно до 4K (3840×2160). Покупатели его не видят. Уберите его в карточке товара и загрузите другой файл.']);
+  });
+
   it('загруженные раньше: видны как прежде, проверка приводит их в порядок один раз', async () => {
     const good = await old(clip('old-good.mp4', [...H264, ...AAC, ...FAST]));
     const bad = await old(clip('old-vp9.mp4', ['-c:v', 'libvpx-vp9', '-cpu-used', '8', '-c:a', 'libopus']));

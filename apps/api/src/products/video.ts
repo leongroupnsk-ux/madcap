@@ -7,7 +7,9 @@ const run = promisify(execFile);
 /** Минута 4K с iPhone на одном ядре небольшого сервера преобразуется несколько минут; дольше этого — сервер занят, и ждать нет смысла */
 const CONVERT_TIMEOUT_MS = 20 * 60_000;
 /** 4K. Кадр крупнее занимает столько памяти, что преобразование не уместится рядом с остальным API */
-export const MAX_VIDEO_PIXELS = 4096 * 2304;
+const MAX_VIDEO_PIXELS = 4096 * 2304;
+export const tooLarge = ({ video: { width, height } }: VideoInfo) =>
+  width * height > MAX_VIDEO_PIXELS ? `Слишком большое разрешение: ${width}×${height}, можно до 4K (3840×2160)` : null;
 /** Одно видео 1080p: больше на странице товара не увидеть, а телефон покупателя качал бы лишнее */
 const LONG_SIDE = 1920;
 const SHORT_SIDE = 1080;
@@ -29,7 +31,12 @@ export type VideoInfo = {
 };
 
 /** Дело в самом файле: повторять бесполезно. Любая другая ошибка — сбой сервера, и о ролике она ничего не говорит */
-export class UnplayableVideo extends Error {}
+export class UnplayableVideo extends Error {
+  /** why — причина словами для поставщика, message — для журнала */
+  constructor(message: string, readonly why = 'Файл повреждён или записан в формате, который мы не умеем обрабатывать.') {
+    super(message);
+  }
+}
 
 /** Так ffmpeg и ffprobe пишут о сервере, а не о файле: нет места или памяти, папка с файлами не подключена */
 const SERVER_TROUBLE = /No space left|Cannot allocate memory|malloc of size|Too many open files|Input\/output error|No such file|Permission denied|Read-only file system/i;

@@ -3,6 +3,7 @@ import { supportLine, type MailTemplateSaveInput } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import { config } from '../config';
 import { AuditService } from './audit.service';
+import { bareUrl } from './mail-html';
 import { MAIL_TEMPLATES, GLOBAL_VARS, renderTemplate, validateTemplate, type MailTemplateDef, type MailTemplateKey, type MailVars } from './mail-templates';
 import { reasonOf } from './external';
 import { JobsService } from './jobs.service';
@@ -75,7 +76,7 @@ export class MailTemplatesService implements OnModuleInit {
 
   /** links — адреса, которым можно верить: из переменных-ссылок и из самого текста шаблона, его пишет владелец. Имена, причины и сообщения людей сюда не входят */
   private fill(t: { subject: string; text: string }, vars: Vars): Pick<Mail, 'subject' | 'text' | 'links'> {
-    const links = [...Object.entries(vars).filter(([name]) => /^link$|Url$/.test(name)).map(([, v]) => String(v ?? '')), ...(t.text.match(/https?:\/\/[^\s<>"«»{}]+/g) ?? [])].filter((u) => /^https?:\/\//.test(u));
+    const links = [...Object.entries(vars).filter(([name]) => /^link$|Url$/.test(name)).map(([, v]) => String(v ?? '')), ...(t.text.match(/https?:\/\/[^\s<>"«»{}]+/g) ?? []).map(bareUrl)].filter((u) => /^https?:\/\//.test(u));
     return { ...renderTemplate(t.subject, t.text, { ...this.globals(), ...vars }), ...(links.length ? { links } : {}) };
   }
 
