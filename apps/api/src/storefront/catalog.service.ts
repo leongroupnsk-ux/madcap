@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { DEFAULT_SIZE_CHART, fitsSize, heightGap, heightLabels, heightsOf, sizeLabels, sizeRank, sizeSpan, sizesOf } from '@aesculap/shared';
+import { DEFAULT_SIZE_CHART, fitsSize, heightGap, heightLabels, heightsOf, menuSection, sizeLabels, sizeRank, sizeSpan, sizesOf } from '@aesculap/shared';
 import { Prisma, type SupplierStatus } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
@@ -46,16 +46,24 @@ function tally(rows: { value: string; count: number }[], split: (v: string) => s
 
 export { swapLayout } from './search-text';
 
+/** Товар в продаже: опубликован, поставщик активен (и с выплатами — в проде). Остаток не важен */
+export function listedWhere(status: SupplierStatus = 'active'): Prisma.ProductWhereInput {
+  return { moderationStatus: 'published', supplier: { status, ...(config.storefrontRequirePayouts ? { payoutStatus: 'active' as const } : {}) } };
+}
 /**
- * Что видит покупатель (ТЗ §4.3, §7): опубликован, поставщик активен (и с выплатами — в проде),
- * есть хотя бы один вариант в наличии. status — другой статус поставщика: что появилось бы на витрине, если вернуть ему продажи.
+ * Что видит покупатель (ТЗ §4.3, §7): товар в продаже, и есть хотя бы один вариант в наличии.
+ * status — другой статус поставщика: что появилось бы на витрине, если вернуть ему продажи.
  */
 export function visibleWhere(status: SupplierStatus = 'active'): Prisma.ProductWhereInput {
-  return {
-    moderationStatus: 'published',
-    supplier: { status, ...(config.storefrontRequirePayouts ? { payoutStatus: 'active' as const } : {}) },
-    variants: { some: { available: { gt: 0 } } },
-  };
+  return { ...listedWhere(status), variants: { some: { available: { gt: 0 } } } };
+}
+
+/** У каких товаров есть страница на сайте: в заказах, отзывах и капсулах остаются и снятые с витрины, ссылка на них вела бы на «Такой страницы нет» */
+export async function openPages(prisma: PrismaService, slugs: (string | null | undefined)[]): Promise<Set<string>> {
+  const asked = [...new Set(slugs.filter((s): s is string => Boolean(s)))];
+  if (!asked.length) return new Set();
+  const rows = await prisma.product.findMany({ where: { AND: [{ slug: { in: asked } }, listedWhere()] }, select: { slug: true } });
+  return new Set(rows.map((r) => r.slug));
 }
 
 /** Опубликованный материал виден: статья или подборка редакции либо незаблокированного поставщика. Статьи приостановленного остаются */
@@ -97,8 +105,28 @@ export class CatalogService {
 
   private readonly inflight = new Map<string, Promise<unknown>>();
 
+  /**
+   * Все разделы; filled — в самом разделе или в его подразделах есть что купить. Пустые на сайте не показываем.
+   * Кэш — минута в версии каталога: публикация и снятие с витрины видны сразу, раскупленный раздел пропадает в течение минуты.
+   */
+  sections() {
+    return this.cached('sections', 60, async () => {
+      const [all, goods] = await Promise.all([
+        this.prisma.category.findMany({ orderBy: [{ position: 'asc' }, { name: 'asc' }], select: { id: true, name: true, slug: true, parentId: true } }),
+        this.prisma.product.groupBy({ by: ['categoryId'], where: visibleWhere() }),
+      ]);
+      const own = new Set(goods.map((g) => g.categoryId));
+      return all.map((c) => ({ ...c, filled: own.has(c.id) || all.some((x) => x.parentId === c.id && own.has(x.id)) }));
+    });
+  }
+
+  private async filledSections() {
+    return (await this.sections()).filter((c) => c.filled);
+  }
+
+  /** Дерево разделов для мегаменю и чипов каталога */
   async categories() {
-    const all = await this.prisma.category.findMany({ orderBy: [{ position: 'asc' }, { name: 'asc' }] });
+    const all = await this.filledSections();
     return all
       .filter((c) => !c.parentId)
       .map((c) => ({ id: c.id, name: c.name, slug: c.slug, children: all.filter((x) => x.parentId === c.id).map((x) => ({ id: x.id, name: x.name, slug: x.slug })) }));
@@ -330,12 +358,15 @@ export class CatalogService {
       await this.logEmpty(query.q!).catch(() => undefined);
       didYouMean = await this.didYouMean(query.q!);
     }
+    // Раздел без товаров и раздел, где ничего не подошло под фильтры, — разные ответы покупателю и поисковику
+    const empty = total === 0 && scope.ids !== null && !(await this.prisma.product.count({ where: { AND: [visibleWhere(), { categoryId: { in: scope.ids } }] } }));
     return {
       /** «Возможно, вы искали…» — только при пустой выдаче поиска */
       didYouMean,
       category: scope.category && {
         name: scope.category.name,
         slug: scope.category.slug,
+        empty,
         parent: scope.category.parent && { name: scope.category.parent.name, slug: scope.category.parent.slug },
         children: scope.category.children.map((c) => ({ name: c.name, slug: c.slug })),
       },
@@ -594,9 +625,10 @@ export class CatalogService {
     const alt = swapLayout(term);
     const ids = await this.searchIds(term);
     const visible = ids.length ? await this.prisma.product.findMany({ where: { AND: [visibleWhere(), { id: { in: ids } }] }, select: { id: true }, take: 6 }) : [];
+    const filled = (await this.filledSections()).map((c) => c.slug);
     const [products, categories, brands] = await Promise.all([
       this.cards(visible.map((v) => v.id)),
-      this.prisma.category.findMany({ where: { OR: [{ name: { contains: term, mode: 'insensitive' } }, { name: { contains: alt, mode: 'insensitive' } }] }, take: 4 }),
+      this.prisma.category.findMany({ where: { slug: { in: filled }, OR: [{ name: { contains: term, mode: 'insensitive' } }, { name: { contains: alt, mode: 'insensitive' } }] }, take: 4 }),
       this.prisma.brand.findMany({ where: { products: { some: visibleWhere() }, OR: [{ name: { contains: term, mode: 'insensitive' } }, { name: { contains: alt, mode: 'insensitive' } }] }, take: 4 }),
     ]);
     return {
@@ -606,12 +638,16 @@ export class CatalogService {
     };
   }
 
-  /** Главная (ТЗ §4.2): «Хиты недели» — пока свежие публикации; по продажам — после этапа 4. */
-  /** Меню шапки — кэш как у главной, сбрасывается при сохранении витрины */
-  menu() {
-    return this.cached('menu', 300, async () => (await this.settings.storefront()).menu);
+  /** Меню шапки без пунктов, ведущих в пустые и удалённые разделы. В настройках они остаются: появятся товары — появится и пункт */
+  async menu() {
+    const [menu, filled] = await Promise.all([this.cached('menu', 300, async () => (await this.settings.storefront()).menu), this.filledSections()]);
+    return menu.filter(({ href }) => {
+      const slug = menuSection(href);
+      return !slug || filled.some((c) => c.slug === slug);
+    });
   }
 
+  /** Главная (ТЗ §4.2): «Хиты недели» — пока свежие публикации; по продажам — после этапа 4. */
   async home(fit: FitContext | null = null) {
     // Состав главной кэшируется на минуту; карточки (цены, остатки, «Подходит вам») — всегда свежие.
     const layout = await this.cached('home', 60, async () => {
@@ -679,13 +715,18 @@ export class CatalogService {
   }
 
   async sitemap() {
-    const [products, categories, articles, collections] = await Promise.all([
-      this.prisma.product.findMany({ where: visibleWhere(), select: { slug: true, updatedAt: true } }),
-      this.prisma.category.findMany({ select: { slug: true } }),
-      this.prisma.article.findMany({ where: visibleContent, select: { slug: true, updatedAt: true } }),
-      this.prisma.collection.findMany({ where: filledCollection(), select: { slug: true, updatedAt: true } }),
+    const [pages, filled] = await Promise.all([
+      this.cached('sitemap', 60, async () => {
+        const [products, articles, collections] = await Promise.all([
+          this.prisma.product.findMany({ where: visibleWhere(), select: { slug: true, updatedAt: true } }),
+          this.prisma.article.findMany({ where: visibleContent, select: { slug: true, updatedAt: true } }),
+          this.prisma.collection.findMany({ where: filledCollection(), select: { slug: true, updatedAt: true } }),
+        ]);
+        return { products, articles, collections };
+      }),
+      this.filledSections(),
     ]);
-    return { products, categories, articles, collections };
+    return { ...pages, categories: filled.map((c) => ({ slug: c.slug })) };
   }
 }
 

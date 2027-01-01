@@ -20,7 +20,7 @@ export type CheckedItem = {
   size: string;
   heightRange: string | null;
   color: string;
-  product: { slug: string; title: string; brand: string; image: string | null; imageSet?: ImageSet | null };
+  product: { slug: string; onSite: boolean; title: string; brand: string; image: string | null; imageSet?: ImageSet | null };
   supplier: { id: string; name: string; city: string | null };
 };
 
@@ -75,19 +75,28 @@ export function CartView({ signedIn }: { signedIn: boolean }) {
     const it = item!;
     const was = changed.get(line.variantId);
     const over = it.available && line.qty > it.stock;
+    const photo = it.product.image ? <img {...imgSet(it.product.imageSet, '96px', it.product.image)} alt="" className={c.thumb} /> : <span className={c.thumb} style={{ display: 'block' }} />;
     return (
       <div key={line.variantId} className={`${c.line} ${was !== undefined || over || !it.available ? c.lineChanged : ''} ${!it.available ? c.lineDim : ''}`}>
-        <Link href={`/product/${it.product.slug}`} tabIndex={-1} aria-hidden>
-          {it.product.image ? <img {...imgSet(it.product.imageSet, '96px', it.product.image)} alt="" className={c.thumb} /> : <span className={c.thumb} style={{ display: 'block' }} />}
-        </Link>
+        {it.product.onSite ? (
+          <Link href={`/product/${it.product.slug}`} tabIndex={-1} aria-hidden>
+            {photo}
+          </Link>
+        ) : (
+          photo
+        )}
         <div className={c.lineBody}>
           <div className={c.lineMeta}>
             {it.product.brand.toUpperCase()} · {it.size}
             {it.heightRange && ` · ${it.heightRange}`} · {it.color}
           </div>
-          <Link href={`/product/${it.product.slug}`} className={c.lineName}>
-            {it.product.title}
-          </Link>
+          {it.product.onSite ? (
+            <Link href={`/product/${it.product.slug}`} className={c.lineName}>
+              {it.product.title}
+            </Link>
+          ) : (
+            <span className={c.lineName}>{it.product.title}</span>
+          )}
           {was !== undefined && <div className={c.warn}>Цена изменилась: было {formatRub(was)}</div>}
           {!it.available && <div className={c.warn}>Нет в наличии — удалите из корзины</div>}
           {over && <div className={c.warn}>Осталось только {it.stock} шт. — уменьшите количество</div>}

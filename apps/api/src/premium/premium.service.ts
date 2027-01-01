@@ -18,6 +18,7 @@ import type { Cand } from '../me/capsule-engine';
 import { dressAnswer } from '../me/profile.service';
 import { shown } from '../promotions/price';
 import type { ImageSet } from '../common/image-keys';
+import { openPages } from '../storefront/catalog.service';
 import { PHOTOS, photosFor, thumbKey } from '../storefront/media-pick';
 import { PremiumMessagesService } from './premium-messages.service';
 
@@ -213,11 +214,14 @@ export class PremiumService {
     if (!l) throw new NotFoundException();
     const a = l.answers as PremiumAnswers;
     const dress = a.dressColorIds?.length ? await this.prisma.color.findMany({ where: { id: { in: a.dressColorIds } }, select: { name: true }, orderBy: { name: 'asc' } }) : [];
+    const capsule = l.capsule as { items?: { slug?: string }[] };
+    const items = capsule.items ?? [];
+    const open = await openPages(this.prisma, items.map((i) => i.slug));
     const groups = a.specialtyGroupIds?.length ? await this.prisma.specialtyGroup.findMany({ where: { id: { in: a.specialtyGroupIds } } }) : [];
     return {
       id: l.id, no: l.no, name: l.name, phone: l.phone, contact: l.contact, status: l.status, managerComment: l.managerComment, createdAt: l.createdAt, updatedAt: l.updatedAt,
       telegram: this.messages.telegramInfo(l), whatsappUrl: premiumWhatsappUrl(l.phone, l.name, l.no, config.brandName), messages: await this.messages.thread(l.id),
-      userEmail: l.user?.email ?? null, capsule: l.capsule, answers: a, dressColors: dress.map((c) => c.name), workplaces: groups.map((g) => g.name),
+      userEmail: l.user?.email ?? null, capsule: { ...capsule, items: items.map((i) => ({ ...i, onSite: open.has(i.slug ?? '') })) }, answers: a, dressColors: dress.map((c) => c.name), workplaces: groups.map((g) => g.name),
       order: l.order ? { number: l.order.number, status: l.order.status, total: l.order.total } : null,
       budgetLabel: PREMIUM_BUDGETS.find((b) => b.id === a.budgetRange)?.label ?? null,
     };

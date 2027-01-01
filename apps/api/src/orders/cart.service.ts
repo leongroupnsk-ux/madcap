@@ -4,7 +4,7 @@ import { ProductStatsService } from '../analytics/product-stats.service';
 import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
 import { shown } from '../promotions/price';
-import { visibleWhere } from '../storefront/catalog.service';
+import { openPages, visibleWhere } from '../storefront/catalog.service';
 import type { ImageSet } from '../common/image-keys';
 import { PHOTOS, photosFor, thumbKey } from '../storefront/media-pick';
 
@@ -27,7 +27,8 @@ export type CheckedLine = {
   lengthMm: number | null;
   widthMm: number | null;
   heightMm: number | null;
-  product: { id: string; slug: string; title: string; brand: string; image: string | null; imageKey: string | null; imageSet: ImageSet | null };
+  /** onSite — у товара есть страница на сайте: у снятого с витрины её нет, но в корзине он ещё лежит */
+  product: { id: string; slug: string; onSite: boolean; title: string; brand: string; image: string | null; imageKey: string | null; imageSet: ImageSet | null };
   supplier: { id: string; name: string; city: string | null };
 };
 
@@ -80,6 +81,7 @@ export class CartService {
         product: { include: { brand: true, supplier: true, media: PHOTOS } },
       },
     });
+    const open = await openPages(this.prisma, rows.map((r) => r.product.slug));
     const out: CheckedLine[] = [];
     for (const l of lines) {
       const v = rows.find((r) => r.id === l.variantId);
@@ -103,7 +105,7 @@ export class CartService {
         lengthMm: v.lengthMm,
         widthMm: v.widthMm,
         heightMm: v.heightMm,
-        product: { id: v.product.id, slug: v.product.slug, title: v.product.title, brand: v.product.brand.name, image: this.storage.publicUrl(thumb), imageKey: thumb, imageSet: this.storage.cardSet(photo?.storageKey) },
+        product: { id: v.product.id, slug: v.product.slug, onSite: open.has(v.product.slug), title: v.product.title, brand: v.product.brand.name, image: this.storage.publicUrl(thumb), imageKey: thumb, imageSet: this.storage.cardSet(photo?.storageKey) },
         supplier: { id: v.product.supplier.id, name: v.product.supplier.legalName, city: v.product.supplier.warehouseAddress?.split(',')[0] ?? null },
       });
     }

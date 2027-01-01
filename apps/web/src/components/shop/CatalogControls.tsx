@@ -202,7 +202,7 @@ export function FiltersPanel({ facets, active, personal }: { facets: Facets; act
                 <span className={c.fitMark} aria-hidden />
               </button>
             ) : (
-              <Link href="/quiz" className={c.fitCard} onClick={close}>
+              <Link href="/quiz/1" className={c.fitCard} onClick={close}>
                 <span>
                   <b>Только подходящее вам</b>
                   <small>Пройдите подбор — покажем вещи по размеру и предпочтениям</small>

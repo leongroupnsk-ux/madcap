@@ -14,7 +14,7 @@ import { useListParams } from '@/lib/useListParams';
 import m from './moderation.module.css';
 
 type Item = {
-  id: string; productId: string; slug: string; status: string; title: string; brand: string; category: string; gender: string; premium: boolean;
+  id: string; productId: string; slug: string; status: string; onSite: boolean; title: string; brand: string; category: string; gender: string; premium: boolean;
   priceFrom: number | null; priceTo: number | null; oldPrice: number | null; colors: string[]; sizes: string; stock: number; fabric: string | null; intro: string | null;
   photos: { url: string | null; isNew: boolean }[]; videos: number; supplier: { id: string; name: string; status: SupplierStatusId; payouts: boolean };
   missing: string[]; notes: string[]; past: Past | null; since: string; version?: string; changes: { field: string; before: string; after: string }[];
@@ -187,9 +187,8 @@ export function ModerationList() {
               {tab === 'live' ? (
                 <>
                   <span className={s.muted}>Опубликован {dateRu(i.since)}</span>
-                  {i.status === 'hidden' ? (
-                    <Badge status="hidden" />
-                  ) : (
+                  {i.status === 'hidden' && <Badge status="hidden" />}
+                  {i.onSite && (
                     <a className={s.link} href={`/product/${i.slug}`} target="_blank" rel="noreferrer">
                       На сайте ↗
                     </a>

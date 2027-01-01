@@ -8,7 +8,7 @@ import { PrismaService } from '../common/prisma.service';
 import { SettingsService } from '../common/settings.service';
 import { StorageService } from '../common/storage.service';
 import { ZodPipe } from '../common/zod.pipe';
-import { visibleWhere } from './catalog.service';
+import { CatalogService, visibleWhere } from './catalog.service';
 import { PHOTOS, photosFor, thumbKey } from './media-pick';
 
 /** Витрина (ТЗ §8): главный блок, премиум-баннер, «Хиты недели», «Капсула недели» — у редактора. */
@@ -21,6 +21,7 @@ export class AdminStorefrontController {
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly audit: AuditService,
+    private readonly catalog: CatalogService,
   ) {}
 
   private async products(ids: string[]) {
@@ -38,7 +39,9 @@ export class AdminStorefrontController {
   @Get()
   async get() {
     const sf = await this.settings.storefront();
-    return { settings: sf, hits: await this.products(sf.hitsProductIds), capsule: await this.products(sf.capsuleOfWeek.productIds) };
+    // Разделы — для подсказки у пунктов меню: пункт пустого раздела покупатель не видит
+    const sections = (await this.catalog.sections()).map((c) => ({ slug: c.slug, filled: c.filled }));
+    return { settings: sf, hits: await this.products(sf.hitsProductIds), capsule: await this.products(sf.capsuleOfWeek.productIds), sections };
   }
 
   @Put()

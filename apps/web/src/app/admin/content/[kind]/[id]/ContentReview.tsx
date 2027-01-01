@@ -13,7 +13,7 @@ import { api, errorText } from '@/lib/api';
 import type { Past } from '../../../moderation/ModerationList';
 
 export type Preview = {
-  kind: 'article' | 'collection'; id: string; slug: string; title: string; status: 'draft' | 'pending' | 'published' | 'rejected'; takenDown: boolean; rejectReason: string | null; past: Past | null;
+  kind: 'article' | 'collection'; id: string; slug: string; title: string; status: 'draft' | 'pending' | 'published' | 'rejected'; onSite: boolean; takenDown: boolean; rejectReason: string | null; past: Past | null;
   editorial: boolean; supplier: string; coverUrl: string | null;
   lead: string | null; body: string | null; description: string | null; products: { id: string; title: string; moderationStatus: string }[];
 };
@@ -66,9 +66,11 @@ export function ContentReview({ d }: { d: Preview }) {
         )}
         {d.status === 'published' && (
           <div className={s.actions}>
-            <a className={s.link} href={`/${d.kind === 'article' ? 'journal' : 'collections'}/${d.slug}`} target="_blank" rel="noreferrer">
-              На сайте ↗
-            </a>
+            {d.onSite && (
+              <a className={s.link} href={`/${d.kind === 'article' ? 'journal' : 'collections'}/${d.slug}`} target="_blank" rel="noreferrer">
+                На сайте ↗
+              </a>
+            )}
             <Button variant="outline" onClick={() => setAsk('takedown')}>
               Снять с публикации
             </Button>

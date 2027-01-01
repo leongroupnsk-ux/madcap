@@ -200,8 +200,10 @@ export class ContentService {
       : await this.prisma.collection.findUnique({ where: { id }, include: { supplier: true, products: { orderBy: { position: 'asc' } } } });
     if (!item) throw new NotFoundException();
     const ids = item.products.map((p) => p.productId);
-    const [products, past] = await Promise.all([
+    const shown = { where: { id, ...visibleContent } };
+    const [products, onSite, past] = await Promise.all([
       this.prisma.product.findMany({ where: { id: { in: ids } }, select: { id: true, title: true, moderationStatus: true } }),
+      kind === 'article' ? this.prisma.article.count(shown) : this.prisma.collection.count(shown),
       // При повторной отправке причина у материала стирается, а модератору важно, за что его уже возвращали
       this.prisma.auditLog.findFirst({ where: { entity: kind, entityId: id, action: { in: [`moderation.${kind}.takedown`, `moderation.${kind}.reject`] } }, orderBy: { at: 'desc' } }),
     ]);
@@ -211,6 +213,8 @@ export class ContentService {
       slug: item.slug,
       title: item.title,
       status: item.status,
+      /** Опубликованное у заблокированного поставщика покупатели не видят — ссылка на сайт вела бы на «Такой страницы нет» */
+      onSite: onSite > 0,
       takenDown: takenDown(item),
       rejectReason: item.rejectReason,
       past: past && { takedown: past.action.endsWith('.takedown'), reason: (past.data as { reason?: string } | null)?.reason ?? '', at: past.at },

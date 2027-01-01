@@ -16,9 +16,6 @@ export function SiteFooter() {
           <Link href="/legal/privacy">Политика ПДн</Link>
           <Link href="/legal/delivery">Доставка и возврат</Link>
           <Link href="/suppliers">Поставщикам</Link>
-          <Link href="/map" className={s.footerAccent}>
-            Карта платформы
-          </Link>
         </div>
         <SupportContacts className={s.footerSupport} />
         {/* Реквизиты оператора площадки обязательны по ЗоЗПП — заполнить до запуска (E6-02); в макете строки нет. */}

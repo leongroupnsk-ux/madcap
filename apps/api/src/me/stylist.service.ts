@@ -6,6 +6,7 @@ import { MailTemplatesService } from '../common/mail-templates.service';
 import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
 import { config } from '../config';
+import { openPages } from '../storefront/catalog.service';
 import { CapsuleService } from './capsule.service';
 
 const mine = (r: StylistRequest) => ({ id: r.id, question: r.question, sharePhotos: r.sharePhotos, status: r.status, answer: r.answer, createdAt: r.createdAt, answeredAt: r.answeredAt });
@@ -85,6 +86,7 @@ export class StylistService {
       orderBy: { position: 'asc' },
       include: { product: { select: { title: true, slug: true } }, variant: { include: { color: true } } },
     });
+    const open = await openPages(this.prisma, capsule.map((i) => i.product?.slug));
     const showPhotos = r.sharePhotos && (await this.prisma.consent.count({ where: { userId: r.userId, type: 'photos', revokedAt: null } })) > 0;
     await this.audit.log(staff.id, 'stylist.view', 'stylist_request', r.id, { photos: showPhotos ? p?.photos.length ?? 0 : 0 });
     return {
@@ -96,7 +98,7 @@ export class StylistService {
         budget: BUDGETS.find((b) => b.id === p.budgetRange)?.label ?? null,
         specialties: p.specialties.map((s) => s.specialty.name), dressCode: p.dressCode === 'clinic' ? `Задаёт клиника: ${dress.map((c) => c.name.toLocaleLowerCase('ru')).join(', ')}` : p.dressCode === 'free' ? 'Выбирает сам покупатель' : null,
       },
-      capsule: capsule.map((i) => ({ slot: i.slot, title: i.product?.title ?? null, slug: i.product?.slug ?? null, color: i.variant?.color.name ?? null, size: i.variant?.size ?? null })),
+      capsule: capsule.map((i) => ({ slot: i.slot, title: i.product?.title ?? null, slug: i.product && open.has(i.product.slug) ? i.product.slug : null, color: i.variant?.color.name ?? null, size: i.variant?.size ?? null })),
       photos: showPhotos ? (p?.photos ?? []).map((ph) => ({ id: ph.id, angle: ph.angle, url: `/api/admin/stylist/${r.id}/photos/${ph.id}` })) : [],
     };
   }

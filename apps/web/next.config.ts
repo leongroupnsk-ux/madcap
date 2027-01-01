@@ -56,6 +56,14 @@ const config: NextConfig = {
   async rewrites() {
     return [{ source: '/api/:path*', destination: `${api}/api/:path*` }];
   },
+  async redirects() {
+    return [
+      // Анкета начинается с первого шага. На адрес без номера вела ссылка из фильтров каталога — он мог остаться в закладках
+      { source: '/quiz', destination: '/quiz/1', permanent: false },
+      // Служебной «Карты платформы» больше нет, но её адрес был в меню каждой страницы и мог остаться у поисковиков
+      { source: '/map', destination: '/', permanent: true },
+    ];
+  },
   async headers() {
     return [
       { source: '/:path*', headers: security },

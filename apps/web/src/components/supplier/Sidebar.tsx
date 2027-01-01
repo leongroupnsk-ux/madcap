@@ -53,7 +53,6 @@ export function Sidebar({ role }: { role: Role }) {
       </nav>
       <div className={s.sideFoot}>
         <SupportContacts className={s.sideSupport} />
-        <Link href="/map">Карта платформы</Link>
         <button type="button" className={s.logout} onClick={() => void logout()}>
           Выйти
         </button>

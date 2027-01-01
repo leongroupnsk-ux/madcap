@@ -132,7 +132,8 @@ describe('витрина и журнал', () => {
     expect((await sup.get('/api/admin/storefront')).status).toBe(403);
 
     // Меню шапки: по умолчанию из кода, правится в витрине, только внутренние ссылки
-    expect((await anon().get('/api/catalog/menu')).body.map((m: { label: string }) => m.label)).toContain('Халаты');
+    // (пункты разделов без товаров не показываются — empty-sections.e2e.test.ts)
+    expect((await anon().get('/api/catalog/menu')).body.map((m: { label: string }) => m.label)).toEqual(expect.arrayContaining(['Костюмы', 'Журнал', 'Поставщикам']));
     for (const href of ['//evil.ru', 'https://evil.ru', 'javascript:alert(1)']) {
       expect((await admin.put('/api/admin/storefront').set('Origin', ORIGIN).send({ ...next, menu: [{ label: 'Зло', href }] })).status).toBe(400);
     }

@@ -176,9 +176,9 @@
   color: #1a1a1a !important;
   font-weight: 600;
 }
-.platform {
-  color: var(--c-primary) !important;
-  font-weight: 600;
+/* «Моя капсула» на телефоне: в первом ряду шапки она не помещается */
+.capsulePill {
+  display: none;
 }
 
 .footer {
@@ -204,9 +204,6 @@
 }
 .footerRow a:hover {
   color: var(--c-primary);
-}
-.footerRow .footerAccent {
-  color: var(--c-sale);
 }
 .footerSupport {
   display: flex;
@@ -298,6 +295,31 @@
   }
   .cta {
     display: none;
+  }
+  .catsBar {
+    display: flex;
+    align-items: center;
+  }
+  .capsulePill {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    margin-left: var(--gutter);
+    padding: 0 12px;
+    border-radius: var(--r-pill);
+    border: 1px solid var(--c-primary);
+    background: var(--c-chip);
+    color: var(--c-primary);
+    font-weight: 600;
+    font-size: 12px;
+    line-height: 16px;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .cats {
+    flex: 1;
+    min-width: 0;
   }
   /* «Корзина» здесь последняя в ряду: вынесенный вправо счётчик вылезал за поле экрана (e2e, 360 px) — ставим его в строку */
   .badge {

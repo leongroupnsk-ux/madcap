@@ -10,12 +10,13 @@ type SitemapData = {
   collections: { slug: string; updatedAt: string }[];
 };
 
-// Собирается по запросу (в Docker при сборке API недоступен); ответ API кэшируется на час.
+// Собирается по запросу (в Docker при сборке API недоступен). Ответ кэширует сам API, на минуту: кэш страницы отдавал бы
+// первому пришедшему поисковику вчерашнюю карту — с разделами, которые успели опустеть.
 export const dynamic = 'force-dynamic';
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const api = process.env.API_INTERNAL_URL ?? 'http://localhost:4100';
-  const res = await within(15_000, fetch(`${api}/api/catalog/sitemap`, { next: { revalidate: 3600 } }));
+  const res = await within(15_000, fetch(`${api}/api/catalog/sitemap`, { cache: 'no-store' }));
   // Ошибка, а не карта из одних постоянных страниц: поисковик оставит прежнюю и придёт позже
   if (!res?.ok) throw new ApiUnavailableError(res?.status ?? 503);
   const data = (await res.json()) as SitemapData;

@@ -1,13 +1,14 @@
 'use client';
 
-import { DEFAULT_STOREFRONT, storefrontSchema, type MenuItem, type StorefrontSettings } from '@aesculap/shared';
+import { DEFAULT_STOREFRONT, menuSection, storefrontSchema, type MenuItem, type StorefrontSettings } from '@aesculap/shared';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 
 type P = { id: string; title: string; brand: string; image: string | null; visible: boolean };
-type Data = { settings: StorefrontSettings; hits: P[]; capsule: P[] };
+type Section = { slug: string; filled: boolean };
+type Data = { settings: StorefrontSettings; hits: P[]; capsule: P[]; sections: Section[] };
 
 /** Список товаров с поиском, порядком и удалением — для хитов и «Капсулы недели» */
 function Picker({ items, max, onChange }: { items: P[]; max: number; onChange: (items: P[]) => void }) {
@@ -75,8 +76,17 @@ function Picker({ items, max, onChange }: { items: P[]; max: number; onChange: (
 const ERR = { color: 'var(--c-error)', fontSize: 13, marginTop: 4 } as const;
 const TONES = { '': 'Обычный', sale: 'Распродажа (терракотовый)', strong: 'Выделенный' } as const;
 
+/** Почему пункта меню нет на сайте, хотя он сохранён. null — пункт виден */
+function menuHint(href: string, sections: Section[]): string | null {
+  const slug = menuSection(href);
+  if (!slug) return null;
+  const section = sections.find((x) => x.slug === slug);
+  if (!section) return 'такого раздела нет — на сайте не показан';
+  return section.filled ? null : 'раздел пуст — на сайте не показан';
+}
+
 /** Меню категорий в шапке: порядок, название, ссылка, цвет */
-function MenuEditor({ items, errors, onChange }: { items: MenuItem[]; errors: Record<string, string>; onChange: (items: MenuItem[]) => void }) {
+function MenuEditor({ items, sections, errors, onChange }: { items: MenuItem[]; sections: Section[]; errors: Record<string, string>; onChange: (items: MenuItem[]) => void }) {
   const set = (i: number, patch: Partial<MenuItem>) => onChange(items.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   const move = (i: number, d: number) => {
     const next = [...items];
@@ -93,8 +103,11 @@ function MenuEditor({ items, errors, onChange }: { items: MenuItem[]; errors: Re
             {errors[`menu.${i}.label`] && <div style={ERR}>{errors[`menu.${i}.label`]}</div>}
           </div>
           <div style={{ flex: '2 1 200px' }}>
-            <input className={s.input} style={{ width: '100%' }} value={m.href} onChange={(e) => set(i, { href: e.target.value })} aria-label={`Ссылка пункта ${i + 1}`} placeholder="/catalog/halaty" />
+            <input className={s.input} style={{ width: '100%' }} value={m.href} onChange={(e) => set(i, { href: e.target.value })} aria-label={`Ссылка пункта ${i + 1}`} aria-describedby={`menu-hint-${i}`} placeholder="/catalog/halaty" />
             {errors[`menu.${i}.href`] && <div style={ERR}>{errors[`menu.${i}.href`]}</div>}
+            <div id={`menu-hint-${i}`} className={s.muted}>
+              {menuHint(m.href, sections)}
+            </div>
           </div>
           <select className={s.input} value={m.tone} onChange={(e) => set(i, { tone: e.target.value as MenuItem['tone'] })} aria-label={`Цвет пункта ${i + 1}`}>
             {Object.entries(TONES).map(([v, l]) => (
@@ -188,9 +201,9 @@ export default function AdminStorefrontPage() {
           <section className={s.panel}>
             <h2>Меню категорий</h2>
             <p className={s.muted} style={{ marginBottom: 10 }}>
-              Строка под поиском в шапке сайта. Только ссылки на страницы сайта.
+              Строка под поиском в шапке сайта. Только ссылки на страницы сайта. Разделы без товаров на сайте не показываются и возвращаются сами, когда товары появятся.
             </p>
-            <MenuEditor items={st.menu} errors={errors} onChange={(menu) => set({ menu })} />
+            <MenuEditor items={st.menu} sections={d.sections} errors={errors} onChange={(menu) => set({ menu })} />
           </section>
           <section className={s.panel}>
             <h2>Хиты недели</h2>

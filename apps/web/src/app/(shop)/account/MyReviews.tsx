@@ -9,7 +9,7 @@ import r from '@/components/shop/reviews.module.css';
 import { api } from '@/lib/api';
 import p from './profile.module.css';
 
-type Data = { reviews: MyReview[]; eligible: { id: string; slug: string; title: string }[] };
+type Data = { reviews: (MyReview & { onSite: boolean })[]; eligible: { id: string; slug: string; title: string }[] };
 
 /** «Мои отзывы» в профиле: статус модерации, причина отказа, правка; товары из доставленных заказов без отзыва */
 export function MyReviews() {
@@ -43,7 +43,7 @@ export function MyReviews() {
       {data.reviews.map((rev) => (
         <div key={rev.id} className={r.mineItem}>
           <div className={r.mineHead}>
-            <Link href={`/product/${rev.product.slug}`}>{rev.product.title}</Link>
+            {rev.onSite ? <Link href={`/product/${rev.product.slug}`}>{rev.product.title}</Link> : <span>{rev.product.title}</span>}
             <span className={`${r.status} ${r[`status_${rev.status}`] ?? ''}`}>{REVIEW_STATUS_LABEL[rev.status]}</span>
           </div>
           <div className={r.itemHead}>

@@ -1,8 +1,13 @@
 import type { Metadata } from 'next';
 import { ButtonLink } from '@/components/ui';
 import { BRAND } from '@/lib/brand';
+import { SITE_URL } from '@/lib/catalog';
 
-export const metadata: Metadata = { title: 'Поставщикам', description: `Продавайте медодежду медикам напрямую через ${BRAND.name}: выплаты в момент оплаты, импорт из 1С и МоегоСклада, продажи через подбор.` };
+export const metadata: Metadata = {
+  title: 'Поставщикам: продажа медицинской одежды на маркетплейсе',
+  description: `Продавайте медодежду медикам напрямую через ${BRAND.name}: выплаты в момент оплаты, импорт из 1С и МоегоСклада, продажи через подбор.`,
+  alternates: { canonical: `${SITE_URL}/suppliers` },
+};
 
 export default function SuppliersLanding() {
   const points = [

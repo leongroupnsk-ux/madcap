@@ -12,7 +12,7 @@ import { addToCart } from '@/lib/cart';
 import o from '@/components/shop/order.module.css';
 import { ReturnCard, ReturnForm, type ReturnRow } from './Returns';
 
-type Item = { id: string; variantId: string | null; slug: string | null; title: string; brand: string; size: string; heightRange: string | null; color: string; price: number; qty: number; returnedQty: number; image: string | null };
+type Item = { id: string; variantId: string | null; slug: string | null; onSite: boolean; title: string; brand: string; size: string; heightRange: string | null; color: string; price: number; qty: number; returnedQty: number; image: string | null };
 export type Shipment = {
   no: number; supplier: string; status: string; deliveryType: 'pvz' | 'courier'; address: string; deliveryPrice: number; eta: string | null; trackNo: string | null; goodsTotal: number;
   /** До какого дня посылка ждёт в пункте выдачи */
@@ -255,7 +255,7 @@ export function OrderView({ initial }: { initial: OrderData }) {
               <div className={o.meta}>
                 {[i.brand, `Размер ${i.size}`, i.heightRange, i.color, many && `Отправление ${i.shipmentNo}`].filter(Boolean).join(' · ')}
               </div>
-              {i.slug ? (
+              {i.onSite ? (
                 <Link href={`/product/${i.slug}`} className={o.name}>
                   {i.title}
                 </Link>
