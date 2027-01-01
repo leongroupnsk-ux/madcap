@@ -202,7 +202,9 @@ export class OrderSupportService {
       if (stale) throw new ConflictException({ message: `Накладная отправления ${stale.no} только что изменилась. Сохраните ещё раз через минуту` });
       const live = parcels.filter((s) => !CLOSED.includes(s.status));
       if (e.place && !live.length) throw new ConflictException({ message: 'Отправление только что отменили, менять адрес незачем' });
-      if (e.contacts) await tx.order.update({ where: { id: o.id }, data: e.contacts });
+      // Почта для чека уже ушла в ЮKassa вместе с платежом: забываем ссылку, и оплата создаст новый — с нынешней почтой
+      const again = now.status === 'pending_payment' && e.contacts?.recipientEmail ? { confirmationUrl: null } : {};
+      if (e.contacts) await tx.order.update({ where: { id: o.id }, data: { ...e.contacts, ...again } });
       if (e.place) await tx.shipment.update({ where: { id: live[0].id }, data: e.place });
       await this.audit.record(tx, admin.id, e.log.action, e.log.entity, e.log.entityId, { number: o.number, before: e.log.before, after: e.log.after });
       // Все посылки уже уехали, изменился только email — запись остаётся у первой неотменённой

@@ -1,7 +1,7 @@
 'use client';
 
 import { SUPPLIER_STATUS_LABEL, dateTimeRu, formatRub, plural, type SupplierStatusId } from '@aesculap/shared';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Badge } from '@/components/admin/Badge';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field, Modal } from '@/components/ui';
@@ -35,7 +35,7 @@ const MEANS: Record<SupplierStatusId, string> = {
   blocked: 'Кабинет и API закрыты, товары скрыты с витрины, деньги по реестру удержаны.',
 };
 
-export function StatusPanel({ card, onChange }: { card: Card; onChange: (c: Card) => void }) {
+export function StatusPanel({ card, onChange, said }: { card: Card; onChange: (c: Card) => void; said: ReactNode }) {
   const [move, setMove] = useState<Move | null>(null);
   const moves = MOVES[card.status].filter((m) => (m.ownerOnly ? card.can.terms : card.can.pause));
   return (
@@ -61,6 +61,7 @@ export function StatusPanel({ card, onChange }: { card: Card; onChange: (c: Card
           ))}
         </div>
       )}
+      {said}
       {move && (
         <StatusModal
           card={card}
@@ -93,7 +94,7 @@ function effects(from: SupplierStatusId, to: Target, i: Impact): [string, string
       [`Подтверждены, но не сданы в СДЭК: ${parcels(i.toShip)}`, 'Сами не отменятся. Они будут в заказах «Требуют внимания»: отмените отправление или верните поставщику доступ.'],
       [`В пути: ${parcels(i.onTheWay)}`, 'Доедут до покупателей, статусы обновляются как обычно.'],
       [`Открытые возвраты: ${claims(i.returns)}`, `Решать их будет поддержка${i.requested ? `, сейчас ответа ждут ${i.requested}` : ''}.`],
-      [money, `Удержим. Чтобы выплатить, переведите поставщика в «Приостановлен».${i.formed ? ` В уже сформированных реестрах ещё ${formatRub(i.formed)}: их блокировка не остановит.` : ''}`],
+      [money, `Удержим. Чтобы выплатить, переведите поставщика в «Приостановлен».${i.formed ? ` В неоплаченных реестрах ещё ${formatRub(i.formed)}: файл для банка по ним больше не скачать. Если платёжки ещё не ушли в банк, отмените реестр и сформируйте заново.` : ''}`],
     ];
   }
   const shown: [string, string] = i.hiddenByPayouts

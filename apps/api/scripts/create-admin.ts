@@ -14,12 +14,14 @@ if (!email || !email.includes('@')) {
 
 const prisma = new PrismaClient();
 (async () => {
+  const password = randomBytes(12).toString('base64url');
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) {
-    await prisma.user.update({ where: { email }, data: { role: 'admin' } });
-    console.log(`${email}: роль изменена на admin, пароль прежний.`);
+    // Почту не подтверждали — аккаунт мог завести кто угодно: прежние пароль, код входа и сессии больше не действуют
+    const fresh = existing.emailVerifiedAt ? {} : { emailVerifiedAt: new Date(), passwordHash: await argon2.hash(password, { type: argon2.argon2id }), totpSecret: null, totpEnabledAt: null, sessions: { deleteMany: {} } };
+    await prisma.user.update({ where: { email }, data: { role: 'admin', ...fresh } });
+    console.log(existing.emailVerifiedAt ? `${email}: роль изменена на admin, пароль прежний.` : `${email}: роль изменена на admin. Почта была не подтверждена, поэтому пароль новый, временный: ${password}`);
   } else {
-    const password = randomBytes(12).toString('base64url');
     await prisma.user.create({ data: { email, role: 'admin', emailVerifiedAt: new Date(), passwordHash: await argon2.hash(password, { type: argon2.argon2id }) } });
     console.log(`Создан админ ${email}. Временный пароль: ${password}`);
   }

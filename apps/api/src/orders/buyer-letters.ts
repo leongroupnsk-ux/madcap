@@ -108,7 +108,8 @@ export function buyerLetter(e: News, now = new Date()): Letter | null {
     case 'return_refunded':
       return letter('order.return_approved', { ...base, amount: formatRub(money) });
     case 'return_rejected': {
-      const back = !gone ? '' : r?.receivedAt ? ' Вещь вернётся к вам: поставщик свяжется с вами и договорится об отправке.' : ' Когда вещь дойдёт до поставщика, он отправит её вам обратно.';
+      // Заблокированный поставщик об отказе не узнает: обратную отправку устраивает поддержка
+      const back = !gone ? '' : s.supplier.status === 'blocked' ? ' Вещь вернётся к вам: поддержка договорится об отправке и напишет вам.' : r?.receivedAt ? ' Вещь вернётся к вам: поставщик свяжется с вами и договорится об отправке.' : ' Когда вещь дойдёт до поставщика, он отправит её вам обратно.';
       const next = e.bySupport ? 'Это решение поддержки. Если появились новые факты, ответьте на это письмо.' : 'Если вы не согласны, нажмите в заказе «Оспорить отказ» или ответьте на это письмо — разберёмся.';
       return letter('order.return_rejected', { ...base, reason: r?.rejectReason ?? e.note ?? '', next: next + back });
     }

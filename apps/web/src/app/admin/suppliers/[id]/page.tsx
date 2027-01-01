@@ -20,31 +20,35 @@ const INVITE = { none: 'почта не подтверждена', sent: 'при
 export default function AdminSupplierPage() {
   const { id } = useParams<{ id: string }>();
   const [card, setCard] = useState<Card | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [said, setSaid] = useState<Said>(null);
   const [edit, setEdit] = useState<'terms' | 'requisites' | null>(null);
   useEffect(() => {
-    api<Card>(`/admin/suppliers/${id}`).then(setCard).catch((e) => setError(isApiError(e) ? (e.status === 400 ? 'Поставщик не найден' : e.message) : 'Ошибка'));
+    api<Card>(`/admin/suppliers/${id}`).then(setCard).catch((e) => setFailed(isApiError(e) ? (e.status === 400 ? 'Поставщик не найден' : e.message) : 'Ошибка'));
   }, [id]);
 
-  /** Сервер отвечает свежей карточкой: показываем её и говорим, что сделано */
-  const saved = (text: string) => (next: Card) => {
+  /** Сервер отвечает свежей карточкой: показываем её и говорим, что сделано, — в той панели, где нажали: карточка длинная */
+  const saved = (at: Place, text: string) => (next: Card) => {
     setCard(next);
     setEdit(null);
-    setError(null);
-    setDone(text);
+    setSaid({ at, tone: 'success', text });
   };
-  const run = async (fn: () => Promise<Card>, text: string) => {
-    setError(null);
-    setDone(null);
+  const run = (at: Place) => async (fn: () => Promise<Card>, text: string) => {
+    setSaid(null);
     try {
-      saved(text)(await fn());
+      saved(at, text)(await fn());
       return true;
     } catch (e) {
-      setError(isApiError(e) ? (e.errors ? Object.values(e.errors)[0]! : e.message) : 'Нет связи с сервером. Обновите страницу.');
+      setSaid({ at, tone: 'error', text: isApiError(e) ? (e.errors ? Object.values(e.errors)[0]! : e.message) : 'Нет связи с сервером. Обновите страницу.' });
       return false;
     }
   };
+  const tell = (at: Place) =>
+    said?.at === at && (
+      <div style={{ marginTop: 16 }}>
+        <Alert tone={said.tone}>{said.text}</Alert>
+      </div>
+    );
 
   return (
     <>
@@ -63,10 +67,9 @@ export default function AdminSupplierPage() {
         </div>
         {card && <Badge status={card.status}>{SUPPLIER_STATUS_LABEL[card.status]}</Badge>}
       </div>
-      {error && <Alert tone="error">{error}</Alert>}
-      {done && <Alert tone="success">{done}</Alert>}
+      {failed && <Alert tone="error">{failed}</Alert>}
       {card && (
-        <div className={s.detail} style={{ marginTop: error || done ? 16 : 0 }}>
+        <div className={s.detail}>
           <div className={s.detailSide}>
             <Now card={card} />
             <section className={s.panel} aria-labelledby="sup-requisites">
@@ -90,9 +93,10 @@ export default function AdminSupplierPage() {
                   ['Email', card.contact.email ? <a href={`mailto:${card.contact.email}`}>{card.contact.email}</a> : 'не указан'],
                 ]}
               />
+              {tell('requisites')}
             </section>
-            {card.payout && <Payout key={card.payout.requestedAt} card={card} payout={card.payout} run={run} />}
-            <Members card={card} run={run} />
+            {card.payout && <Payout key={card.payout.requestedAt} card={card} payout={card.payout} run={run('payout')} said={tell('payout')} />}
+            <Members card={card} run={run('members')} said={tell('members')} />
             {card.history && (
               <section className={s.panel} aria-labelledby="sup-history">
                 <h2 id="sup-history">История</h2>
@@ -115,7 +119,7 @@ export default function AdminSupplierPage() {
             )}
           </div>
           <div className={s.detailSide}>
-            <StatusPanel card={card} onChange={saved('Статус изменён')} />
+            <StatusPanel card={card} onChange={saved('status', 'Статус изменён')} said={tell('status')} />
             <section className={s.panel} aria-labelledby="sup-terms">
               <h2 id="sup-terms">Условия</h2>
               <Rows
@@ -134,6 +138,7 @@ export default function AdminSupplierPage() {
                   Изменить условия
                 </Button>
               )}
+              {tell('terms')}
             </section>
             <section className={s.panel} aria-labelledby="sup-warehouse">
               <h2 id="sup-warehouse">Склад</h2>
@@ -168,8 +173,8 @@ export default function AdminSupplierPage() {
           </div>
         </div>
       )}
-      {card && edit === 'terms' && <TermsModal card={card} onClose={() => setEdit(null)} onDone={saved('Условия сохранены')} />}
-      {card && edit === 'requisites' && <RequisitesModal card={card} onClose={() => setEdit(null)} onDone={saved('Реквизиты сохранены')} />}
+      {card && edit === 'terms' && <TermsModal card={card} onClose={() => setEdit(null)} onDone={saved('terms', 'Условия сохранены')} />}
+      {card && edit === 'requisites' && <RequisitesModal card={card} onClose={() => setEdit(null)} onDone={saved('requisites', 'Реквизиты сохранены')} />}
     </>
   );
 }
@@ -229,9 +234,11 @@ function Now({ card }: { card: Card }) {
   );
 }
 
+type Place = 'requisites' | 'payout' | 'members' | 'status' | 'terms';
+type Said = { at: Place; tone: 'error' | 'success'; text: string } | null;
 type Run = (fn: () => Promise<Card>, text: string) => Promise<boolean>;
 
-function Payout({ card, payout, run }: { card: Card; payout: NonNullable<Card['payout']>; run: Run }) {
+function Payout({ card, payout, run, said }: { card: Card; payout: NonNullable<Card['payout']>; run: Run; said: React.ReactNode }) {
   const [accountId, setAccountId] = useState('');
   const [busy, setBusy] = useState(false);
   const d = payout.details;
@@ -287,11 +294,12 @@ function Payout({ card, payout, run }: { card: Card; payout: NonNullable<Card['p
           </div>
         </form>
       )}
+      {said}
     </section>
   );
 }
 
-function Members({ card, run }: { card: Card; run: Run }) {
+function Members({ card, run, said }: { card: Card; run: Run; said: React.ReactNode }) {
   const [busy, setBusy] = useState<string | null>(null);
   return (
     <section className={s.panel} aria-labelledby="sup-members">
@@ -336,6 +344,7 @@ function Members({ card, run }: { card: Card; run: Run }) {
           </li>
         ))}
       </ul>
+      {said}
     </section>
   );
 }

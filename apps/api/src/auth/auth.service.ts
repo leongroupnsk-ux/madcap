@@ -100,13 +100,38 @@ export class AuthService {
   }
 
   async sendVerification(user: User): Promise<void> {
+    // Тому, кому открыт кабинет или админка, одного перехода по ссылке мало — см. verifyEmail
+    if (user.role === 'admin' || (await this.prisma.supplierMember.count({ where: { userId: user.id } }))) return this.sendPasswordLink(user);
     const token = await this.issueToken(user.id, 'email_verify', config.tokens.emailVerifyHours * 60);
     await this.mail.later('auth.verify_email', user.email, { link: `${config.webOrigin}/verify-email?token=${token}`, hours: config.tokens.emailVerifyHours });
   }
 
   async verifyEmail(token: string): Promise<void> {
     const record = await this.consumeToken(token, 'email_verify');
-    await this.prisma.user.update({ where: { id: record.userId }, data: { emailVerifiedAt: new Date() } });
+    // Доступ к кабинету или админке выдан по адресу почты, а пароль аккаунта мог задать не её владелец: такой аккаунт
+    // подтверждает только новый пароль по ссылке из письма
+    const { count } = await this.prisma.user.updateMany({
+      where: { id: record.userId, OR: [{ emailVerifiedAt: { not: null } }, { role: { not: 'admin' }, supplierMembers: { none: {} } }] },
+      data: { emailVerifiedAt: new Date() },
+    });
+    if (!count) throw new BadRequestException({ message: 'Для этого аккаунта почту подтверждает новый пароль. Запросите ссылку на странице «Забыли пароль?».' });
+  }
+
+  /**
+   * Аккаунт, которому открывают кабинет или админку. Покупателю с этим адресом — только после нового пароля по ссылке из
+   * приглашения: прежний мог задать не владелец почты. Кто уже работает на площадке, этот путь прошёл.
+   */
+  async accountForAccess(tx: Prisma.TransactionClient, email: string, role: 'supplier_staff' | 'admin'): Promise<User> {
+    const user = await tx.user.findUnique({ where: { email }, include: { _count: { select: { supplierMembers: true } } } });
+    // Пароль-заглушку никто не знает: вход только после установки пароля по приглашению
+    if (!user) return tx.user.create({ data: { email, role, passwordHash: await argon2.hash(newToken(), { type: argon2.argon2id }) } });
+    if (user.role !== 'buyer' || (user._count.supplierMembers && role !== 'admin')) return user;
+    return tx.user.update({ where: { id: user.id }, data: { emailVerifiedAt: null } });
+  }
+
+  private async sendPasswordLink(user: User): Promise<void> {
+    const token = await this.issueToken(user.id, 'password_reset', config.tokens.passwordResetMinutes);
+    await this.mail.later('auth.password_reset', user.email, { link: `${config.webOrigin}/reset-password?token=${token}`, minutes: config.tokens.passwordResetMinutes });
   }
 
   /** Ответ одинаковый для существующего и несуществующего email (ТЗ §4.7). */
@@ -115,9 +140,7 @@ export class AuthService {
     await this.limits.hit('forgot-ip', ip, 10, 3600, captcha);
     await this.limits.hit('forgot', email, 3, 3600, captcha);
     const user = await this.prisma.user.findUnique({ where: { email } });
-    if (!user || user.deletedAt) return;
-    const token = await this.issueToken(user.id, 'password_reset', config.tokens.passwordResetMinutes);
-    await this.mail.later('auth.password_reset', user.email, { link: `${config.webOrigin}/reset-password?token=${token}`, minutes: config.tokens.passwordResetMinutes });
+    if (user && !user.deletedAt) await this.sendPasswordLink(user);
   }
 
   /** Новый пароль; все сессии пользователя закрываются. Возвращает пользователя для автовхода. */

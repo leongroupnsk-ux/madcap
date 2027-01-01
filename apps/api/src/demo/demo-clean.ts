@@ -15,11 +15,17 @@ const realMoney = (o: { paymentId: string | null; paymentStatus: string }) => Bo
 const withCopies = (key: string) => [key, ...IMAGE_WIDTHS.map((w) => variantKey(key, w))];
 const imagesIn = (html: string) => [...html.matchAll(/\/api\/files\/(content\/[\w.-]+)/g)].map((m) => `public/${m[1]}`);
 
+const SIGNS: Prisma.SupplierWhereInput[] = [{ inn: { in: INNS } }, { legalName: { contains: '(демо)' } }, { yookassaAccountId: { startsWith: 'demo-' } }];
+/**
+ * Демо-поставщик — любые два признака из трёх. Одного мало: выдуманный ИНН может оказаться у настоящей компании, а на стенде
+ * могли поменять любой из них. Один признак — строка в «Проверьте сами».
+ */
+const DEMO_SUPPLIER: Prisma.SupplierWhereInput = { OR: SIGNS.flatMap((a, i) => SIGNS.slice(i + 1).map((b) => ({ AND: [a, b] }))) };
+
 /** Что из демо-данных есть в базе. Ничего не меняет */
 export async function scanDemo(db: Db) {
   const suppliers = await db.supplier.findMany({
-    // ИНН выдуман, но верен: такой же может оказаться у настоящей компании — поэтому нужен и второй признак
-    where: { inn: { in: INNS }, OR: [{ legalName: { contains: '(демо)' } }, { yookassaAccountId: { startsWith: 'demo-' } }] },
+    where: DEMO_SUPPLIER,
     select: { id: true, inn: true, legalName: true },
   });
   const users = await db.user.findMany({ where: { email: { in: DEMO_EMAILS } }, select: { id: true, email: true, role: true } });
@@ -66,7 +72,7 @@ export async function demoBlockers(db: Db, s: DemoScan, opts: { withTestOrders: 
   const out: string[] = [];
   if (opts.stand) out.push('Это демо-стенд (ALLOW_TEST_PROVIDERS=1): демо-данные здесь нужны. Если стенд становится боевым, сначала уберите эту строку из .env.production и перезапустите API.');
   const owner = await db.user.count({
-    where: { role: 'admin', deletedAt: null, blockedAt: null, totpEnabledAt: { not: null }, email: { notIn: DEMO_EMAILS }, OR: [{ staffRole: null }, { staffRole: 'owner' }] },
+    where: { role: 'admin', deletedAt: null, blockedAt: null, emailVerifiedAt: { not: null }, totpEnabledAt: { not: null }, email: { notIn: DEMO_EMAILS }, OR: [{ staffRole: null }, { staffRole: 'owner' }] },
   });
   if (!owner) out.push('Нет настоящего владельца с кодом входа: без демо-администратора в админку никто не попадёт. Создайте его (npx tsx scripts/create-admin.ts почта@домен), войдите и включите вход по коду.');
   const paid = s.orders.filter(realMoney);
@@ -79,8 +85,12 @@ export async function demoBlockers(db: Db, s: DemoScan, opts: { withTestOrders: 
 /** Что команда не решает сама, но человеку стоит проверить */
 export async function demoNotes(db: Db): Promise<string[]> {
   const out: string[] = [];
-  const same = await db.supplier.findMany({ where: { inn: { in: INNS }, legalName: { not: { contains: '(демо)' } }, OR: [{ yookassaAccountId: null }, { yookassaAccountId: { not: { startsWith: 'demo-' } } }] }, select: { legalName: true, inn: true } });
-  for (const x of same) out.push(`Поставщик «${x.legalName}» с ИНН ${x.inn} из демо-набора, но без других признаков демо — не тронут`);
+  const sure = (await db.supplier.findMany({ where: DEMO_SUPPLIER, select: { id: true } })).map((x) => x.id);
+  const alike = await db.supplier.findMany({ where: { id: { notIn: sure }, OR: SIGNS }, select: { legalName: true, inn: true, yookassaAccountId: true } });
+  for (const x of alike) {
+    const sign = INNS.includes(x.inn) ? `ИНН ${x.inn} — из демо-набора` : x.legalName.includes('(демо)') ? 'в названии — «(демо)»' : `ID получателя ЮKassa — ${x.yookassaAccountId}`;
+    out.push(`Поставщик «${x.legalName}», ИНН ${x.inn}, похож на демо: ${sign}. Других признаков нет, поэтому не тронут`);
+  }
   const staff = await db.user.findMany({ where: { role: 'admin', deletedAt: null, email: { notIn: DEMO_EMAILS } }, select: { email: true, staffRole: true, totpEnabledAt: true }, orderBy: { email: 'asc' } });
   for (const u of staff) out.push(`Сотрудник ${u.email}: ${u.staffRole ?? 'owner'}, код входа ${u.totpEnabledAt ? 'включён' : 'не включён'}`);
   const thin = await db.collection.findMany({ where: { status: 'published' }, select: { title: true, _count: { select: { products: true } } } });
@@ -118,6 +128,16 @@ export async function finishFiles(db: Db, storage: StorageService): Promise<void
   }
 }
 
+/** Стёрты ли файлы прошлых запусков */
+export async function filesLeft(db: Db, storage: StorageService): Promise<boolean> {
+  for (const row of await db.auditLog.findMany({ where: { action: 'demo.clean' }, select: { data: true } })) {
+    const { files } = row.data as unknown as { files: Files };
+    for (const d of files.dirs) if (await storage.hasDir(d)) return true;
+    for (const f of files.keys.flatMap(withCopies)) if (await storage.exists(f)) return true;
+  }
+  return false;
+}
+
 /**
  * Удаляет демо-данные целиком или не удаляет ничего. Порядок задают связи: заказ держит покупателя и поставщика,
  * товар — поставщика и бренд. Файлы — после фиксации: удалённый файл откатом не вернуть.
@@ -127,8 +147,9 @@ export async function cleanDemo(prisma: PrismaClient, stock: StockService, opts:
     prisma.$transaction(
       async (tx) => {
         // Замки в том же порядке, что при оформлении заказа. Заказ, который оформляют прямо сейчас, либо успеет и попадёт в список, либо не найдёт товара
-        await tx.$queryRaw`SELECT id FROM suppliers WHERE inn = ANY(${INNS}) ORDER BY id FOR UPDATE`;
-        await tx.$queryRaw`SELECT v.id FROM product_variants v JOIN products p ON p.id = v."productId" JOIN suppliers s ON s.id = p."supplierId" WHERE s.inn = ANY(${INNS}) ORDER BY v.id FOR UPDATE OF v`;
+        const ids = (await tx.supplier.findMany({ where: DEMO_SUPPLIER, select: { id: true } })).map((x) => x.id);
+        await tx.$queryRaw`SELECT id FROM suppliers WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`;
+        await tx.$queryRaw`SELECT v.id FROM product_variants v JOIN products p ON p.id = v."productId" WHERE p."supplierId" = ANY(${ids}::uuid[]) ORDER BY v.id FOR UPDATE OF v`;
         const s = await scanDemo(tx);
         const blockers = await demoBlockers(tx, s, opts);
         if (blockers.length) return { blockers, notes: [] as string[] };

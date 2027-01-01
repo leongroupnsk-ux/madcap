@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import sh from '@/components/admin/shell.module.css';
+import { ConfirmMailbox } from '@/components/support/ConfirmMailbox';
 import { getSessionUserOrFail } from '@/lib/session';
 import { AdminNav, AdminSection } from './AdminNav';
 
@@ -14,6 +15,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const user = await getSessionUserOrFail();
   if (!user) redirect('/login?next=/admin');
   if (user.role !== 'admin') redirect('/');
+  if (!user.emailVerified) return <ConfirmMailbox email={user.email} />;
   // Обязательная 2FA не включена — вся админка, кроме страницы её настройки, закрыта (сервер отвечает twofa_setup_required)
   const setupOnly = Boolean(user.twofaSetupRequired);
   if (setupOnly && (await headers()).get('x-pathname') !== '/admin/security') redirect('/admin/security');

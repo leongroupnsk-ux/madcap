@@ -178,6 +178,8 @@ describe('Очистка демо-данных (Е7)', () => {
   it('настоящие деньги и чужие тестовые заказы: без решения человека не удаляется ничего', async () => {
     const demo = await run('prisma/demo.ts');
     expect(demo.code, demo.out).toBe(0);
+    // На стенде пробовали форму «Реквизиты»: ИНН другой, но название и счёт остались демо
+    await prisma.supplier.updateMany({ where: { yookassaAccountId: 'demo-formaplus' }, data: { inn: '7736050003' } });
     const v = await demoVariant();
     const paid = await order(real.buyer.id, '2f0a-real', [v.id]);
     const test = await order(real.buyer.id, 'test-2', [v.id, real.variant.id]);
@@ -204,6 +206,13 @@ describe('Очистка демо-данных (Е7)', () => {
 
     const done = await clean('--yes', '--with-test-orders');
     expect(done.code, done.out).toBe(0);
+    expect(await prisma.supplier.findMany({ select: { legalName: true } })).toEqual([{ legalName: 'ООО «Настоящий»' }]);
+    // Один признак — не повод удалять, но человек о нём узнаёт, и после очистки тоже
+    await prisma.supplier.updateMany({ data: { yookassaAccountId: 'demo-medteks' } });
+    const look = await clean();
+    expect(look.code).toBe(0);
+    expect(look.out).toContain('Поставщик «ООО «Настоящий»», ИНН 7707083893, похож на демо: ID получателя ЮKassa — demo-medteks');
+    await prisma.supplier.updateMany({ data: { yookassaAccountId: null } });
     // Неотгруженное вернулось в продажу, а отгруженное уже списано — об этом сказано человеку
     expect(await prisma.productVariant.findUniqueOrThrow({ where: { id: real.variant.id } })).toMatchObject({ reserved: 0, stock: 7 });
     expect(done.out).toContain('артикул R-1, 2 шт.');
@@ -216,7 +225,11 @@ describe('Очистка демо-данных (Е7)', () => {
     await put(`public/products/${id}/a.webp`);
     await put('public/content/c_w640.v1.webp');
     await prisma.auditLog.create({ data: { action: 'demo.clean', entity: 'platform', data: { removed: {}, files: { dirs: [`public/products/${id}`], keys: ['public/content/c.webp'] } } } });
+    // ops/demo-clean.sh сначала проверяет: на ответ «демо-данных нет» он бы остановился
+    const check = await clean();
+    expect([check.code, check.out]).toEqual([1, expect.stringContaining('стёр не все файлы')]);
     expect((await clean('--yes')).code).toBe(0);
+    expect((await clean()).code).toBe(0);
     expect((await files()).sort()).toEqual(['real.webp']);
   }, 60_000);
 

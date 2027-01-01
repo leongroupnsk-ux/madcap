@@ -356,6 +356,20 @@ describe('приостановка и блокировка поставщика'
       expect(await problems()).toEqual([]);
     });
 
+    it('отказали в возврате, а вещь уже у него: вернуть её просим поддержку, покупателю не обещаем звонок поставщика', async () => {
+      const o = await delivered();
+      const rr = await askReturn(o);
+      await post(shop.supA.agent, `/supplier/returns/${rr.id}/approve`, { method: 'cdek', address: 'Тверь, Возвратная 7', note: '' }).expect(200);
+      await post(shop.buyer, `/orders/${o.number}/returns/${rr.id}/sent`, { trackNo: '555' }).expect(200);
+      await setStatus('blocked');
+      const t = await told(() => post(shop.admin, `/admin/orders/${o.number}/returns/${rr.id}/reject`, { reason: 'Вещь носили' }).expect(200));
+      expect(t.support).toEqual([{ subject: `Верните вещь покупателю: заказ ${o.number}-1`, text: expect.stringContaining('он заблокирован и об отказе не узнает') }]);
+      expect([t.notices, t.supplier]).toEqual([[], []]);
+      expect(t.buyer).toHaveLength(1);
+      expect(t.buyer[0]!.text).toContain('поддержка договорится об отправке');
+      expect(t.buyer[0]!.text).not.toMatch(/поставщик[^.]*(свяжется|отправит)/);
+    });
+
     it('накладную удалили в СДЭК: приостановленному — уведомление, вместо заблокированного узнаёт поддержка', async () => {
       const shipping = app.get(ShippingService);
       const packed = async () => {

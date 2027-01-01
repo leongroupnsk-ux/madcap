@@ -4,6 +4,7 @@ import { AccountMenu } from '@/components/supplier/AccountMenu';
 import { Bell } from '@/components/supplier/Bell';
 import c from '@/components/supplier/cabinet.module.css';
 import s from '@/components/supplier/shell.module.css';
+import { ConfirmMailbox } from '@/components/support/ConfirmMailbox';
 import { Sidebar } from '@/components/supplier/Sidebar';
 import { requireSupplier, supplierAccess } from '@/lib/supplier-session';
 
@@ -15,18 +16,14 @@ const sentence = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 export default async function CabinetLayout({ children }: { children: React.ReactNode }) {
   const me = await requireSupplier();
   if (!me) {
-    const { hint } = await supplierAccess();
+    if ((await supplierAccess()).unverified) return <ConfirmMailbox />;
     return (
       <div className="container" style={{ padding: 64 }}>
         <h1 style={{ fontSize: 32 }}>Нет доступа к кабинету поставщика</h1>
-        {hint ? (
-          <p>{hint}</p>
-        ) : (
-          <p>
-            Этот аккаунт не привязан к поставщику. <Link href="/supplier/apply">Оставить заявку на подключение</Link> или{' '}
-            <Link href="/supplier/login">войти под аккаунтом поставщика</Link>.
-          </p>
-        )}
+        <p>
+          Этот аккаунт не привязан к поставщику. <Link href="/supplier/apply">Оставить заявку на подключение</Link> или{' '}
+          <Link href="/supplier/login">войти под аккаунтом поставщика</Link>.
+        </p>
       </div>
     );
   }

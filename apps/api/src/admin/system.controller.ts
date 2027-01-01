@@ -1,8 +1,6 @@
 import { BadRequestException, Body, ConflictException, Controller, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import { STAFF_ROLES, platformSettingsSchema, securitySettingsSchema, staffInviteSchema, supportSettingsSchema, type PlatformSettings, type SecuritySettings, type StaffRoleId, type SupportSettings } from '@aesculap/shared';
 import type { Prisma, User } from '@prisma/client';
-import * as argon2 from 'argon2';
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth.guard';
 import { AuthService } from '../auth/auth.service';
@@ -42,9 +40,10 @@ export class SystemController {
     if (existing && (await this.prisma.order.count({ where: { userId: existing.id } }))) {
       throw new ConflictException({ message: 'У покупателя с этим email есть заказы — для админки заведите отдельный рабочий email', errors: { email: 'Есть заказы' } });
     }
-    const user = existing
-      ? await this.prisma.user.update({ where: { id: existing.id }, data: { role: 'admin', staffRole: body.staffRole } })
-      : await this.prisma.user.create({ data: { email: body.email, role: 'admin', staffRole: body.staffRole, passwordHash: await argon2.hash(randomUUID()) } });
+    const user = await this.prisma.$transaction(async (tx) => {
+      const u = await this.auth.accountForAccess(tx, body.email, 'admin');
+      return tx.user.update({ where: { id: u.id }, data: { role: 'admin', staffRole: body.staffRole } });
+    });
     await this.auth.sendStaffInvite(user, STAFF_ROLES[body.staffRole]);
     await this.audit.log(admin.id, 'staff.invite', 'user', user.id, { email: body.email, staffRole: body.staffRole });
     return this.staff();

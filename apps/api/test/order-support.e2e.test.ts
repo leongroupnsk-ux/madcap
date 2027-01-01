@@ -169,6 +169,21 @@ describe('работа поддержки в заказе', () => {
       expect((await order(o)).recipientEmail).toBe('anna@example.ru');
     });
 
+    it('email исправили до оплаты: оплата создаёт новый платёж, и чек уйдёт на новый адрес', async () => {
+      const created = await shop.buyer.post('/api/orders').set('Origin', ORIGIN).send({ lines: [{ variantId: shop.va, qty: 1 }], recipient: { name: 'Елена Смирнова', phone: '+7 (999) 123-45-67', email: 'opechatka@example.ru' }, delivery: { [shop.supA.supplierId]: shop.pvz } }).expect(201);
+      const { number, confirmationUrl } = created.body;
+      const o = { number, id: '', orderId: (await shop.prisma.order.findUniqueOrThrow({ where: { number } })).id };
+      const again = async () => (await shop.buyer.post(`/api/orders/${number}/pay`).set('Origin', ORIGIN).send({}).expect(200)).body.confirmationUrl;
+      const pays = vi.spyOn(app.get(OrdersService)['payments'], 'createPayment');
+      await recipient(o, { name: 'Анна Петрова' }).expect(200);
+      expect(await again()).toBe(confirmationUrl);
+      await recipient(o, { email: 'anna@example.ru' }).expect(200);
+      const fresh = await again();
+      expect(fresh).not.toBe(confirmationUrl);
+      expect(await again()).toBe(fresh);
+      expect(pays.mock.calls.map(([x]) => x.receipt.customer.email)).toEqual(['anna@example.ru']);
+    });
+
     it('приняли ровно во время правки email: он меняется, а посылка уже «передана»', async () => {
       const o = await withWaybill();
       cdek('RECEIVED_AT_SHIPMENT_WAREHOUSE');

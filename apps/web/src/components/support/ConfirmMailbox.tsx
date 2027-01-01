@@ -1,0 +1,16 @@
+import { ButtonLink } from '@/components/ui';
+import { SupportHint } from './Support';
+
+/** Доступ выдан, а почта не подтверждена: её подтверждает новый пароль по ссылке из письма. Ссылку можно запросить всегда, приглашение могло и не прийти */
+export function ConfirmMailbox({ email }: { email?: string }) {
+  return (
+    <div className="container" style={{ maxWidth: 720, padding: '64px var(--gutter)' }}>
+      <h1 style={{ fontSize: 32, margin: '0 0 16px' }}>Подтвердите почту</h1>
+      <p style={{ overflowWrap: 'anywhere', margin: '0 0 24px' }}>
+        Доступ откроется, когда вы зададите новый пароль по ссылке из письма. Мы отправим её на {email ?? 'почту этого аккаунта'}. Потом вернитесь на эту страницу.
+      </p>
+      <ButtonLink href="/reset-password">Получить ссылку</ButtonLink>
+      <SupportHint style={{ marginTop: 24 }}>Письмо не приходит? Напишите в поддержку.</SupportHint>
+    </div>
+  );
+}

@@ -102,13 +102,14 @@ export function NewPasswordForm({ token }: { token: string }) {
   // Новая ссылка заблокированному не поможет — только поддержка
   const [blocked, setBlocked] = useState(false);
   const { errors, formError, pending, submit } = useForm(resetPasswordSchema, async (data) => {
+    let role = '';
     try {
-      await api('/auth/reset-password', data);
+      role = (await api<{ user: { role: string } }>('/auth/reset-password', data)).user.role;
     } catch (e) {
       setBlocked(isApiError(e) && e.code === 'blocked');
       throw e;
     }
-    router.replace('/account');
+    router.replace(role === 'admin' ? '/admin' : role === 'supplier_staff' ? '/supplier' : '/account');
     router.refresh();
   });
 

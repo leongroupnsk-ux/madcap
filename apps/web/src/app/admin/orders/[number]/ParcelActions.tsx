@@ -14,7 +14,7 @@ const EMPTY: Place = { street: '', flat: '', entrance: '', floor: '', intercom: 
 
 /** Что нового сказал СДЭК */
 const news = (was: Shipment, now: Shipment) => {
-  if (!now.cdekUuid) return 'Накладной в СДЭК больше нет. Поставщик уже знает, что её нужно оформить заново';
+  if (!now.cdekUuid) return `Накладной в СДЭК больше нет${now.supplierContact.status === 'blocked' ? ', а поставщик заблокирован. Отмените отправление или верните поставщику доступ' : '. Поставщик уже знает, что её нужно оформить заново'}`;
   if (now.status !== was.status) return `Статус СДЭК обновлён: ${SHIPMENT_STATUS_LABEL[now.status]}`;
   return now.trackNo !== was.trackNo ? `Появился трек-номер ${now.trackNo}, посылка ещё не сдана` : 'Статус СДЭК не изменился';
 };
@@ -24,7 +24,8 @@ export function ParcelActions({ o, sh, onChange }: { o: Order; sh: Shipment; onC
   const [open, setOpen] = useState(false);
   const { busy, said, errors, act, reset } = useAction(o.number, onChange);
   const path = `/shipments/${sh.no}`;
-  if (!sh.canEditAddress && !sh.cdekUuid) return null;
+  // Пока окно было открыто, отправление могли отменить: причина отказа остаётся на экране
+  if (!sh.canEditAddress && !sh.cdekUuid && !open && !said) return null;
   return (
     <div style={{ display: 'grid', gap: 10, marginTop: 8 }}>
       <div className={s.actions}>

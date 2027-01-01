@@ -66,6 +66,13 @@ export class StorageService {
     );
   }
 
+  async hasDir(key: string): Promise<boolean> {
+    return stat(this.path(key)).then(
+      (s) => s.isDirectory(),
+      () => false,
+    );
+  }
+
   localPath(key: string): string {
     return this.path(key);
   }

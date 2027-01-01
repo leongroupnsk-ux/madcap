@@ -61,21 +61,34 @@ describe('поставщики, товары, модерация', () => {
   });
 
   it('аккаунт с почтой поставщика завёл посторонний: в кабинет и админку он не попадёт, а приглашение откроет их владельцу почты', async () => {
-    for (const [email, path] of [['boss@medteks.ru', '/api/supplier/me'], ['moder@shop.ru', '/api/admin/moderation']] as const) {
+    for (const [email, path, before] of [['boss@medteks.ru', '/api/supplier/me', false], ['moder@shop.ru', '/api/admin/moderation', false], ['boss2@medteks.ru', '/api/supplier/me', true], ['moder2@shop.ru', '/api/admin/moderation', true]] as const) {
       const stranger = agent(app);
       await stranger.post('/api/auth/register').set('Origin', ORIGIN).send({ email, password: PASSWORD, passwordRepeat: PASSWORD, acceptTerms: true }).expect(201);
+      const confirm = tokenFrom(mails(app).filter((m) => m.to === email).at(-1)!.text);
+      const { body: totp } = await stranger.post('/api/auth/totp/setup').set('Origin', ORIGIN).expect((r) => expect(r.status).toBeLessThan(300));
+      await stranger.post('/api/auth/totp/enable').set('Origin', ORIGIN).send({ code: totpCode(totp.secret) }).expect((r) => expect(r.status, JSON.stringify(r.body)).toBeLessThan(300));
+      // Владелец почты нажал «подтвердите почту» ещё до того, как доступ выдали: пароль всё равно чужой
+      if (before) await agent(app).post('/api/auth/verify-email').set('Origin', ORIGIN).send({ token: confirm }).expect(204);
       if (path.includes('supplier')) {
-        const applied = await agent(app).post('/api/supplier-applications').set('Origin', ORIGIN).send({ company: 'ООО Тест', inn: '7707083893', contactName: 'Ирина', phone: '+79991234567', email, assortment: 'топы', acceptPdn: true }).expect(201);
+        const applied = await agent(app).post('/api/supplier-applications').set('Origin', ORIGIN).send({ company: 'ООО Тест', inn: before ? '500100732259' : '7707083893', contactName: 'Ирина', phone: '+79991234567', email, assortment: 'топы', acceptPdn: true }).expect(201);
         await admin.post(`/api/admin/applications/${applied.body.id}/approve`).set('Origin', ORIGIN).expect(200);
       } else await admin.post('/api/admin/system/staff').set('Origin', ORIGIN).send({ email, staffRole: 'moderator' }).expect(201);
       const denied = await stranger.get(path);
       expect([denied.status, denied.body.code]).toEqual([403, 'email_unverified']);
 
       const letter = mails(app).filter((m) => m.to === email).at(-1)!;
+      // Ссылка «подтвердите почту» из прежней регистрации доступ не открывает, а новая приходит сразу как «задайте пароль»
+      expect((await agent(app).post('/api/auth/verify-email').set('Origin', ORIGIN).send({ token: confirm })).status).toBe(400);
+      await stranger.post('/api/auth/resend-verification').set('Origin', ORIGIN).expect(204);
+      expect(mails(app).filter((m) => m.to === email).at(-1)!.text).toContain('/reset-password?token=');
+      expect((await stranger.get(path)).status).toBe(403);
+      // Новая ссылка на пароль отменяет прежнюю (у сотрудника это и есть приглашение), а приглашение поставщика живёт отдельно
+      const open = path.includes('supplier') ? letter : mails(app).filter((m) => m.to === email).at(-1)!;
       const password = 'vladelec-pochty-1';
       const real = agent(app);
-      await real.post(letter.text.includes('/supplier/invite') ? '/api/auth/accept-invite' : '/api/auth/reset-password').set('Origin', ORIGIN).send({ token: tokenFrom(letter.text), password, passwordRepeat: password }).expect(200);
-      if (!path.includes('supplier')) await real.post('/api/auth/login').set('Origin', ORIGIN).send({ email, password });
+      await real.post(open.text.includes('/supplier/invite') ? '/api/auth/accept-invite' : '/api/auth/reset-password').set('Origin', ORIGIN).send({ token: tokenFrom(open.text), password, passwordRepeat: password }).expect(200);
+      // Код входа включал посторонний — владельца почты он не останавливает
+      await real.post('/api/auth/login').set('Origin', ORIGIN).send({ email, password }).expect(200);
       expect((await real.get(path)).status).toBe(200);
       expect((await stranger.get('/api/auth/me')).status).toBe(401);
       expect((await agent(app).post('/api/auth/login').set('Origin', ORIGIN).send({ email, password: PASSWORD })).status).toBe(401);

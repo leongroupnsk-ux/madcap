@@ -10,7 +10,7 @@ import type { PrismaService } from '../src/common/prisma.service';
 import { RedisService } from '../src/common/redis.service';
 import { StockService } from '../src/common/stock.service';
 import { StorageService } from '../src/common/storage.service';
-import { cleanDemo, demoBlockers, demoNotes, demoRows, finishFiles, scanDemo } from '../src/demo/demo-clean';
+import { cleanDemo, demoBlockers, demoNotes, demoRows, filesLeft, finishFiles, scanDemo } from '../src/demo/demo-clean';
 import { catalogChanged } from '../src/storefront/catalog-cache';
 
 const args = process.argv.slice(2);
@@ -34,7 +34,12 @@ async function main(): Promise<number> {
 
   if (!args.includes('--yes')) {
     for (const [name, n] of was) console.log(`  ${name}: ${n}`);
+    if (!found && (await filesLeft(prisma, storage))) {
+      console.log('\nВ базе демо-данных нет, но прошлый запуск стёр не все файлы. Доделать: ops/demo-clean.sh --yes');
+      return 1;
+    }
     if (!found) {
+      list('Проверьте сами:', await demoNotes(prisma));
       console.log('\nДемо-данных нет.');
       return 0;
     }

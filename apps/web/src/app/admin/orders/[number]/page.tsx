@@ -363,7 +363,8 @@ export default function AdminOrderPage() {
             <>
               <p className={s.muted} style={{ marginBottom: 12 }}>
                 {sellerFault(decide.r.kind) ? 'Основание для отказа: брака нет или он появился по вине покупателя.' : 'Основание для отказа: вещь носили или она потеряла товарный вид. Отсутствие бирки основанием не считается.'} Решение поддержки
-                покупатель оспорить на сайте не сможет.{(decide.r.sentAt || decide.r.receivedAt) && ` Вещь ${decide.r.receivedAt ? 'у поставщика' : 'в пути к поставщику'}: мы напишем ему, что её нужно вернуть покупателю.`}
+                покупатель оспорить на сайте не сможет.
+                {(decide.r.sentAt || decide.r.receivedAt) && ` Вещь ${decide.r.receivedAt ? 'у поставщика' : 'в пути к поставщику'}: ${o.shipments.find((x) => x.no === decide.no)!.supplierContact.status === 'blocked' ? 'он заблокирован и об отказе не узнает, договоритесь с ним об отправке покупателю сами.' : 'мы напишем ему, что её нужно вернуть покупателю.'}`}
               </p>
               <Field label="Причина для покупателя" value={decide.reason} onChange={(e) => setDecide({ ...decide, reason: e.target.value })} maxLength={500} />
             </>
