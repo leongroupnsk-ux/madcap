@@ -1,5 +1,6 @@
 import { DEFAULT_STOREFRONT, type StorefrontSettings } from '@aesculap/shared';
 import Link from 'next/link';
+import { Logo } from '@/components/Logo';
 import { ProductGrid } from '@/components/shop/ProductCard';
 import h from '@/components/shop/home.module.css';
 import s from '@/components/shop/shop.module.css';
@@ -106,8 +107,7 @@ export default async function HomePage() {
               loading="lazy"
             />
             <span className={h.mark}>
-              aesculap<span>. </span>
-              <small>premium</small>
+              <Logo size={26} suffix="premium" />
             </span>
             <h2>
               {comma > 0 ? (

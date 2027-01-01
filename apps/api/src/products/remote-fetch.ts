@@ -78,7 +78,7 @@ export async function fetchRemote(url: string, maxBytes: number, accept: RegExp,
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await fetch(parsed, { redirect: 'manual', signal: ctrl.signal, dispatcher, headers: { 'User-Agent': 'aesculap-importer/1.0' } });
+      const res = await fetch(parsed, { redirect: 'manual', signal: ctrl.signal, dispatcher, headers: { 'User-Agent': 'MedKapsula-importer/1.0' } });
       if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
         current = new URL(res.headers.get('location')!, parsed).toString();
         continue;

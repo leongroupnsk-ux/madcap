@@ -36,9 +36,6 @@
   text-decoration: none;
   white-space: nowrap;
 }
-.brandDot {
-  color: var(--c-sale);
-}
 .brandSub {
   padding-top: 8px;
   font: 700 10px/15px var(--font-sans);

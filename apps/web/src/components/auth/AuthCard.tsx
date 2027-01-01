@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
+import { Logo } from '@/components/Logo';
 import { BRAND } from '@/lib/brand';
 import s from './auth.module.css';
 
@@ -22,9 +23,8 @@ export function AuthCard({
     <div className={s.wrap}>
       {above}
       <div className={s.card}>
-        <Link href="/" className={s.logo} aria-label="aesculap — на главную">
-          {BRAND.mark.replace(/\.$/, '')}
-          <span className={s.logoDot}>.</span>
+        <Link href="/" className={s.logo} aria-label={`${BRAND.name} — на главную`}>
+          <Logo size={20} />
         </Link>
         <div className={`eyebrow ${s.eyebrow}`}>{eyebrow}</div>
         <h1 className={s.title}>{title}</h1>

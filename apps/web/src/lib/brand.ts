@@ -1,3 +1,2 @@
-/** Название вынесено в одно место: смена бренда — одна правка (ТЗ §14, вопрос 1). */
-export const BRAND = { name: 'aesculap', mark: 'aesculap.' } as const;
-
+/** Название вынесено в одно место: смена бренда — одна правка здесь и BRAND_NAME у API (ТЗ §14, вопрос 1). */
+export const BRAND = { name: 'МедКапсула' } as const;

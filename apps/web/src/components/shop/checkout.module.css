@@ -278,6 +278,9 @@
 
 /* ── Пустая корзина (32:5160) ── */
 .empty {
+  display: flex;
+  align-items: center;
+  gap: 32px;
   margin-top: 40px;
   padding: 40px;
   border-radius: var(--r-lg);
@@ -1123,19 +1126,15 @@
   flex-direction: column;
   align-items: center;
 }
-.check {
+.checkBad {
   display: grid;
   place-items: center;
   width: 80px;
   height: 80px;
   border-radius: 50%;
-  background: var(--c-primary);
+  background: var(--c-sale);
   font: 400 30px/36px var(--font-sans);
   color: #fff;
-}
-.checkBad {
-  composes: check;
-  background: var(--c-sale);
 }
 .resultEyebrow {
   margin-top: 40px;
@@ -1287,7 +1286,10 @@
     padding: 18px 16px;
   }
   .empty {
+    flex-direction: column;
+    gap: 16px;
     padding: 28px 20px;
+    text-align: center;
   }
   .empty h2 {
     font-size: 26px;

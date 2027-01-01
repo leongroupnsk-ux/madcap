@@ -422,7 +422,7 @@ test('«Назад» во время долгого «Далее»: запозд
   });
   answered = 0;
   await next(page);
-  await page.getByRole('link', { name: 'aesculap — на главную' }).click();
+  await page.getByRole('link', { name: 'МедКапсула — на главную' }).click();
   await expect.poll(() => answered).toBeGreaterThan(0);
   await expect(page).toHaveURL((url) => url.pathname === '/');
   await page.waitForTimeout(500);

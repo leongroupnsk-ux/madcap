@@ -265,7 +265,7 @@ export class PdfDoc {
     }
     objs[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R /Lang ${pdfText('ru-RU')} >>`;
     objs[pagesObj - 1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] /Count ${kids.length} >>`;
-    const info = add(`<< /Title ${pdfText(this.title)} /Producer (aesculap) >>`);
+    const info = add(`<< /Title ${pdfText(this.title)} /Producer (MedKapsula) >>`);
 
     const chunks: Buffer[] = [Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n', 'latin1')];
     let length = chunks[0].length;

@@ -11,11 +11,11 @@ export const config = {
   port: Number(process.env.API_PORT ?? 4100),
   webOrigin: required('WEB_ORIGIN'),
   redisUrl: required('REDIS_URL'),
-  brandName: process.env.BRAND_NAME ?? 'aesculap',
+  brandName: process.env.BRAND_NAME ?? 'МедКапсула',
   mailDriver: process.env.MAIL_DRIVER ?? 'console',
   /** smtp://user:pass@smtp.example.ru:465 — для MAIL_DRIVER=smtp */
   smtpUrl: process.env.SMTP_URL ?? '',
-  mailFrom: process.env.MAIL_FROM ?? 'aesculap <noreply@example.ru>',
+  mailFrom: process.env.MAIL_FROM ?? 'МедКапсула <noreply@example.ru>',
   /** Контакты поддержки по умолчанию: владелец меняет их в «Настройках платформы» (common/settings.service.ts) */
   support: supportEnv(process.env),
   /** Куда слать алерты о сбоях (вебхуки оплаты) */

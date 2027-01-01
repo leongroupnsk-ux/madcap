@@ -19,7 +19,7 @@ import { ORIGIN, PASSWORD, agent, bootApp, mails, makeSupplier, makeUser, resetD
 import { makeShop } from './shop';
 
 const CONTACTS = { email: 'help@shop.test', phone: '+79991234567', hours: 'по будням с 10 до 19 мск' };
-const FOOT = '—\naesculap\nПоддержка: help@shop.test · +7 999 123-45-67 · по будням с 10 до 19 мск\nМожно просто ответить на это письмо.';
+const FOOT = '—\nМедКапсула\nПоддержка: help@shop.test · +7 999 123-45-67 · по будням с 10 до 19 мск\nМожно просто ответить на это письмо.';
 const REPO = path.resolve(__dirname, '../../..');
 
 describe('контакты поддержки', () => {
@@ -189,7 +189,7 @@ describe('контакты поддержки', () => {
       await save({ email: '', phone: CONTACTS.phone, hours: '' }).expect(200);
       await templates(app).later('privacy.photos_deleted', 'x@example.ru', {});
       const m = mails(app).at(-1)!;
-      expect(m.text).toMatch(/\n\n—\naesculap\nПоддержка: \+7 999 123-45-67$/);
+      expect(m.text).toMatch(/\n\n—\nМедКапсула\nПоддержка: \+7 999 123-45-67$/);
       expect(m.replyTo).toBeUndefined();
     });
 

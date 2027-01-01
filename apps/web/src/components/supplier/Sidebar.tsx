@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { SupportContacts } from '@/components/support/Support';
+import { Logo } from '@/components/Logo';
 import { BRAND } from '@/lib/brand';
 import { api } from '@/lib/api';
 import s from './shell.module.css';
@@ -37,8 +38,7 @@ export function Sidebar({ role }: { role: Role }) {
   return (
     <aside className={s.side}>
       <Link href="/supplier" className={s.brand} aria-label={`${BRAND.name} — кабинет поставщика, дашборд`}>
-        {BRAND.mark.replace(/\.$/, '')}
-        <span className={s.brandDot}>.</span>
+        <Logo size={20} />
       </Link>
       <div className={s.brandSub}>Кабинет поставщика</div>
       <nav className={s.nav} aria-label="Кабинет поставщика">

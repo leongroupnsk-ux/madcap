@@ -43,7 +43,7 @@ describe('журнал редакции площадки', () => {
 
     const journal = (await agent(app).get('/api/journal')).body;
     const item = (journal.items ?? journal).find((x: { slug: string }) => x.slug === a.slug);
-    expect(item.author).toBe('aesculap');
+    expect(item.author).toBe('МедКапсула');
     // Правка опубликованной статьи редакции не снимает её с публикации
     await admin.put(`/api/admin/editorial/articles/${a.id}`).set('Origin', ORIGIN).send({ ...body, title: 'Новая редакция', body: `<p>${'Текст '.repeat(60)}</p>` }).expect(200);
     expect((await prisma.article.findUniqueOrThrow({ where: { id: a.id } })).status).toBe('published');

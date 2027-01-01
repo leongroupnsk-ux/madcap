@@ -5,6 +5,7 @@ import { toQuery } from '@/lib/catalog';
 import c from './catalog.module.css';
 import { FiltersPanel, LoadMore, SortSelect } from './CatalogControls';
 import { ProductGrid } from './ProductCard';
+import { EmptyArt } from '@/components/EmptyArt';
 
 type Props = {
   data: CatalogList;
@@ -61,6 +62,7 @@ export function CatalogView({ data, basePath, params, title, crumbs, chips }: Pr
 
       {data.items.length === 0 ? (
         <div className={c.empty}>
+          <EmptyArt name="search" />
           {data.didYouMean ? (
             <p>
               Ничего не нашли. Возможно, вы искали{' '}

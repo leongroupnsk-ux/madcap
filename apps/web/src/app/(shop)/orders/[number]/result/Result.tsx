@@ -7,6 +7,7 @@ import { SupportHint } from '@/components/support/Support';
 import { Alert } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 import c from '@/components/shop/checkout.module.css';
+import { EmptyArt } from '@/components/EmptyArt';
 
 type Order = { number: string; status: string; paymentStatus: string; eta: string | null; recipient: { email: string }; shipments: { deliveryType: 'pvz' | 'courier' }[] };
 
@@ -96,9 +97,7 @@ export function Result({ number }: { number: string }) {
     return (
       <section className={c.result}>
         <div className={c.resultBox}>
-          <div className={c.check} aria-hidden>
-            ✓
-          </div>
+          <EmptyArt name="order-success" size={200} />
           <div className={c.resultEyebrow}>Заказ № {order.number}</div>
           <h1 className={c.resultTitle}>
             Заказ <span>оформлен.</span>

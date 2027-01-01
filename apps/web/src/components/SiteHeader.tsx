@@ -4,10 +4,12 @@ import { DEFAULT_STOREFRONT, type MenuItem } from '@aesculap/shared';
 import { serverApi } from '@/lib/server-api';
 import { getSessionUser } from '@/lib/session';
 import { within } from '@/lib/within';
+import { BRAND } from '@/lib/brand';
 import { CartCount } from './CartCount';
 import { FavoritesCount } from './FavoritesCount';
 import { CatalogMenu, type MegaMenuData } from './CatalogMenu';
 import { CartSync } from './CartSync';
+import { BagIcon, HeartIcon, UserIcon } from './icons';
 import { Logo } from './Logo';
 import { SearchBox } from './shop/SearchBox';
 import s from './site.module.css';
@@ -46,7 +48,7 @@ export async function SiteHeader() {
     <header className={s.header}>
       <CartSync userId={user?.id ?? null} />
       <div className={`container ${s.top}`}>
-        <Link href="/" className={s.logo} aria-label="aesculap — на главную">
+        <Link href="/" className={s.logo} aria-label={`${BRAND.name} — на главную`}>
           <Logo />
         </Link>
         {mega.categories.length > 0 ? (
@@ -62,29 +64,24 @@ export async function SiteHeader() {
         </Suspense>
         <nav className={s.actions} aria-label="Аккаунт">
           {user ? (
-            <Link href="/account" className={s.navLink}>
-              Профиль
+            <Link href="/account" className={`${s.navLink} ${s.iconLink}`}>
+              <UserIcon className={s.navIcon} />
+              <span className={s.navText}>Профиль</span>
             </Link>
           ) : (
-            <Link href="/login" className={s.navLink}>
-              Войти
+            <Link href="/login" className={`${s.navLink} ${s.iconLink}`}>
+              <UserIcon className={s.navIcon} />
+              <span className={s.navText}>Войти</span>
             </Link>
           )}
-          <Link href="/account/favorites" className={`${s.navLink} ${s.favLink}`}>
-            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden focusable="false" className={s.navIcon}>
-              <path
-                d="M12 20.5s-7.5-4.6-9.3-9.2C1.6 8.4 3.4 5 6.8 5c2 0 3.6 1.1 4.4 2.6h1.6C13.6 6.1 15.2 5 17.2 5c3.4 0 5.2 3.4 4.1 6.3-1.8 4.6-9.3 9.2-9.3 9.2z"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.7"
-                strokeLinejoin="round"
-              />
-            </svg>
+          <Link href="/account/favorites" className={`${s.navLink} ${s.iconLink}`}>
+            <HeartIcon className={s.navIcon} />
             <span className={s.navText}>Избранное</span>
             <FavoritesCount />
           </Link>
-          <Link href="/cart" className={s.navLink}>
-            Корзина
+          <Link href="/cart" className={`${s.navLink} ${s.iconLink}`}>
+            <BagIcon className={s.navIcon} />
+            <span className={s.navText}>Корзина</span>
             <CartCount />
           </Link>
           <Link href={user?.hasCapsule ? '/capsule' : '/quiz/1'} className={s.cta}>

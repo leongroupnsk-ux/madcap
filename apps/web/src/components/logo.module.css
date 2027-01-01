@@ -1,0 +1,22 @@
+/* Логотип: знак слева, название шрифтом заголовков */
+.logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38em;
+  font-family: var(--font-serif);
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: -0.035em;
+  white-space: nowrap;
+}
+.logo small {
+  margin-left: -0.05em;
+  font-size: 0.62em;
+  color: #f3ae79;
+}
+.mark {
+  flex: none;
+  display: block;
+  width: auto;
+  height: 1.32em;
+}

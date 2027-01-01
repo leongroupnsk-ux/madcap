@@ -36,7 +36,7 @@ export class ImportController {
 
   @Get('template.xlsx')
   @Header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-  @Header('Content-Disposition', 'attachment; filename="aesculap-template.xlsx"')
+  @Header('Content-Disposition', 'attachment; filename="medkapsula-template.xlsx"')
   async template() {
     return new StreamableFile(await buildTemplate());
   }

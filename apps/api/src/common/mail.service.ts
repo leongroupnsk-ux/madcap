@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { createTransport, type Transporter } from 'nodemailer';
 import { config } from '../config';
 import { ExternalRefused, ExternalUnavailable } from './external';
+import { mailHtml } from './mail-html';
 
 export interface Mail {
   to: string;
@@ -52,7 +53,7 @@ export class MailService {
     // Автоответчики («я в отпуске») на письма с такой пометкой не отвечают: иначе ответы завалили бы ящик поддержки
     const headers = mail.replyTo ? { 'Auto-Submitted': 'auto-generated', ...mail.headers } : mail.headers;
     try {
-      await this.transport.sendMail({ from: config.mailFrom, to: mail.to, replyTo: mail.replyTo, subject: mail.subject, text: mail.text, headers });
+      await this.transport.sendMail({ from: config.mailFrom, to: mail.to, replyTo: mail.replyTo, subject: mail.subject, text: mail.text, html: mailHtml(mail.text, { brand: config.brandName, site: config.webOrigin }), headers });
     } catch (e) {
       throw mailError(e as SmtpError);
     }

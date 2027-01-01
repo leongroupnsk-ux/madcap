@@ -13,6 +13,7 @@
 
 /* ── Шапка анкеты (компонент header-quiz) ── */
 .logo {
+  color: var(--c-primary);
   display: inline-block;
   height: 28px;
   text-decoration: none;
@@ -784,23 +785,21 @@
   flex-direction: column;
   align-items: center;
 }
-.check96 {
+/* Контуры рисунка тёмные — на тёмном фоне ему нужен светлый круг */
+.doneArt {
   display: grid;
   place-items: center;
-  width: 96px;
-  height: 96px;
+  width: 224px;
+  height: 224px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: var(--c-sale);
-  font: 400 36px/40px var(--font-serif);
-  color: #fff;
+  background: #f7f4ed;
 }
 .doneEyebrow {
   margin-top: 40px;
   font: 500 10px/15px var(--font-mono);
   letter-spacing: 0.15em;
   text-transform: uppercase;
-  color: var(--c-text-label);
+  color: #9fbdb0;
 }
 .done h1 {
   margin: 16px 0 0;

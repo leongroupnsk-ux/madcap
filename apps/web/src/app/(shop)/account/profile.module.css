@@ -349,7 +349,9 @@
   line-height: 20px;
 }
 .orderEmpty {
-  display: block;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 20px;
   color: var(--c-text-muted);
 }
 .orderMain {

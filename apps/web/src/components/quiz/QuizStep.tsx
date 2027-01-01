@@ -4,6 +4,7 @@ import { BUDGETS, COLOR_TYPES, MAX_PROFILE_PHOTOS, PHOTO_ANGLES, QUIZ_STEPS, SHO
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { BRAND } from '@/lib/brand';
 import { Logo } from '@/components/Logo';
 import { Button, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
@@ -38,7 +39,7 @@ export function QuizStep({ step, groups, colors }: { step: number; groups: Dicti
 
   return (
     <div className={s.wrap}>
-      <Link href="/" onNavigate={leave} className={s.logo} aria-label="aesculap — на главную">
+      <Link href="/" onNavigate={leave} className={s.logo} aria-label={`${BRAND.name} — на главную`}>
         <Logo size={20} />
       </Link>
       {/* Счётчик «N из 6» идёт по шагу: в макете он застыл на «1 из 6» — ошибка макета (ТЗ §12 п.12). */}

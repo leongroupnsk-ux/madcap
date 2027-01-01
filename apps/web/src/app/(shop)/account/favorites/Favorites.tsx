@@ -9,6 +9,7 @@ import { api } from '@/lib/api';
 import { onFavoritesChange, readFavorites, toggleFavorite } from '@/lib/favorites';
 import { CARD_SIZES, imgSet, type ImageSet } from '@/lib/image';
 import p from '../profile.module.css';
+import { EmptyArt } from '@/components/EmptyArt';
 
 type Item = { id: string; slug: string; title: string; brand: string; image: string | null; imageSet: ImageSet | null; price: number; oldPrice: number | null; color: string; available: boolean };
 type Sub = { id: string; variantId: string; product: { title: string; slug: string }; variant: string; createdAt: string };
@@ -64,11 +65,14 @@ export function Favorites({ signedIn }: { signedIn: boolean }) {
       {items === null ? (
         <p className={p.note}>Загружаем…</p>
       ) : items.length === 0 ? (
-        <div className={r.empty} style={{ marginTop: 24 }}>
-          В избранном пока пусто. Нажмите ♡ на карточке товара, чтобы вернуться к нему позже.{' '}
-          <Link href="/catalog" className={p.saleLink}>
-            Перейти в каталог →
-          </Link>
+        <div className={`${r.empty} ${r.emptyArt}`} style={{ marginTop: 24 }}>
+          <EmptyArt name="favorites" size={140} />
+          <div>
+            В избранном пока пусто. Нажмите ♡ на карточке товара, чтобы вернуться к нему позже.{' '}
+            <Link href="/catalog" className={p.saleLink}>
+              Перейти в каталог →
+            </Link>
+          </div>
         </div>
       ) : (
         <ul className={r.favGrid} style={{ listStyle: 'none', padding: 0 }}>

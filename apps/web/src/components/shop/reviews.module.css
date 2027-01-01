@@ -271,6 +271,19 @@
   font: 400 14px/22px var(--font-sans);
   color: var(--c-text-muted);
 }
+/* Пустой экран с рисунком: рядом с текстом, на телефоне — над ним */
+.emptyArt {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+}
+@media (max-width: 600px) {
+  .emptyArt {
+    flex-direction: column;
+    gap: 12px;
+    text-align: center;
+  }
+}
 .item {
   padding: 20px 24px;
   border-radius: var(--r-lg);

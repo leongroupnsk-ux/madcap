@@ -1,5 +1,1 @@
-<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
-<g id="arrow-left">
-<path id="Vector" d="M10 4.166L4.166 10L10 15.834M4.166 10H15.834" stroke-width="2" stroke-linecap="round" stroke="#CDBBAD"/>
-</g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" fill-rule="evenodd" viewBox="0 0 24 24"><path fill="none" stroke="#CDBBAD" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M19.5 12h-15M11 5.5 4.5 12l6.5 6.5"/></svg>

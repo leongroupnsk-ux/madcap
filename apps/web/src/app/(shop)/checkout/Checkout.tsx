@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SupportHint } from '@/components/support/Support';
 import { Alert } from '@/components/ui';
+import { BRAND } from '@/lib/brand';
 import { api, isApiError } from '@/lib/api';
 import { onCartChange, readCart, resetCart, type CartLine } from '@/lib/cart';
 import c from '@/components/shop/checkout.module.css';
@@ -12,6 +13,7 @@ import { imgSet } from '@/lib/image';
 import type { CheckedItem } from '../cart/CartView';
 import { AddressDrawer, addressText, type DeliveryFeatures, type Quote, type SavedAddress } from './AddressDrawer';
 import { GOALS, reachGoal } from '@/lib/metrika';
+import { EmptyArt } from '@/components/EmptyArt';
 
 /** Тарифы города по поставщикам; null — СДЭК не ответил, и это не «не доставляет» */
 type Rates = Record<string, Quote[] | null>;
@@ -252,11 +254,14 @@ export function Checkout({
         </div>
         <h1 className={c.title}>Оформление заказа.</h1>
         <div className={c.empty}>
-          <h2>{groups.length ? 'Корзина изменилась.' : 'В корзине пока пусто.'}</h2>
-          {groups.length > 0 && <p>Некоторых товаров уже нет в нужном количестве — проверьте корзину.</p>}
-          <Link href={groups.length ? '/cart' : '/catalog'} className={c.emptyLink}>
-            {groups.length ? 'Вернуться в корзину →' : 'Вернуться к покупкам →'}
-          </Link>
+          <EmptyArt name="cart" />
+          <div>
+            <h2>{groups.length ? 'Корзина изменилась.' : 'В корзине пока пусто.'}</h2>
+            {groups.length > 0 && <p>Некоторых товаров уже нет в нужном количестве — проверьте корзину.</p>}
+            <Link href={groups.length ? '/cart' : '/catalog'} className={c.emptyLink}>
+              {groups.length ? 'Вернуться в корзину →' : 'Вернуться к покупкам →'}
+            </Link>
+          </div>
         </div>
       </section>
     );
@@ -273,7 +278,7 @@ export function Checkout({
           <div className={c.payCard}>
             <h1 className={c.payTitle}>Оплата</h1>
             <div className={c.payMeta}>
-              Магазин: aesculap · {groups.length} {plural(groups.length, 'отправление', 'отправления', 'отправлений')}
+              Магазин: {BRAND.name} · {groups.length} {plural(groups.length, 'отправление', 'отправления', 'отправлений')}
             </div>
             <div className={c.payList}>
               {groups.map((g, idx) => {

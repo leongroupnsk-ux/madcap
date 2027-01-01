@@ -28,12 +28,12 @@ export function AuthField({ label, error, type, ...rest }: Props) {
         {isPassword && (
           <button
             type="button"
-            className={`${s.eye} ${shown ? s.eyeShown : ''}`}
+            className={s.eye}
             onClick={() => setShown((v) => !v)}
             aria-label={shown ? 'Скрыть пароль' : 'Показать пароль'}
             aria-pressed={shown}
           >
-            <img src="/design/icons/password-eye.svg" alt="" width={20} height={20} />
+            <img src={shown ? '/design/icons/password-eye-on.svg' : '/design/icons/password-eye.svg'} alt="" width={20} height={20} />
           </button>
         )}
       </div>

@@ -10,6 +10,7 @@ import { QuizConflict } from '@/components/quiz/parts';
 import { readChoice, usePremiumQuiz, writeChoice, type CapsuleChoice } from '@/components/premium/usePremiumQuiz';
 import { SupportContacts } from '@/components/support/Support';
 import { useEscape } from '@/components/ui';
+import { BRAND } from '@/lib/brand';
 import { api, isApiError } from '@/lib/api';
 import x from './capsule.module.css';
 import { LeadModal } from './LeadModal';
@@ -101,7 +102,7 @@ export function CapsuleView() {
     <footer className={`${s.container} ${s.capFooter}`}>
       <span>Медицинская одежда для светлого будущего</span>
       <SupportContacts className={s.capSupport} />
-      <span>- AESCULAP</span>
+      <span>— {BRAND.name}</span>
     </footer>
   );
 

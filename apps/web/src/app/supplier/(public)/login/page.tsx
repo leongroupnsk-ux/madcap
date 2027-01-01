@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { RoleSwitch } from '@/components/auth/AuthCard';
 import s from '@/components/supplier/public.module.css';
+import { Logo } from '@/components/Logo';
 import { BRAND } from '@/lib/brand';
 import { serverApi } from '@/lib/server-api';
 import { SupplierLoginForm } from './SupplierLoginForm';
@@ -55,9 +56,8 @@ export default async function SupplierLoginPage() {
           </div>
         </section>
         <section className={s.form}>
-          <Link href="/" className={s.logo} aria-label="aesculap — на главную">
-            {BRAND.mark.replace(/\.$/, '')}
-            <span className={s.logoDot}>.</span>
+          <Link href="/" className={s.logo} aria-label={`${BRAND.name} — на главную`}>
+            <Logo size={20} />
           </Link>
           <h2 className={s.title}>Вход для поставщиков</h2>
           <SupplierLoginForm />

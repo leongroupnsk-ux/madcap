@@ -99,19 +99,7 @@
   position: relative;
 }
 .mark {
-  font-family: var(--font-serif);
-  font-size: 23px;
-  letter-spacing: -0.055em;
   color: #fff;
-  white-space: nowrap;
-}
-.mark span {
-  color: var(--c-premium-accent);
-}
-.mark small {
-  font-size: 16px;
-  letter-spacing: -0.02em;
-  color: var(--c-premium-accent);
 }
 .premium h2 {
   margin-top: 46px;

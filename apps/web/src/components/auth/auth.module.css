@@ -60,9 +60,6 @@ a.role:hover {
   text-decoration: none;
   white-space: nowrap;
 }
-.logoDot {
-  color: var(--c-sale);
-}
 .eyebrow {
   margin-top: 48px;
   color: var(--c-text-label);
@@ -149,10 +146,6 @@ a.role:hover {
   display: block;
   opacity: 1;
   transition: opacity 0.15s;
-}
-/* Пароль показан — иконка бледнее (в макете есть только перечёркнутый глаз) */
-.eyeShown img {
-  opacity: 0.45;
 }
 .eye:focus-visible {
   outline: 2px solid var(--c-primary);

@@ -16,6 +16,7 @@ import { orderLabel } from './orders/[number]/OrderView';
 import p from './profile.module.css';
 import { ReviewInvitesToggle } from '@/components/account/ReviewInvitesToggle';
 import { Stylist } from './Stylist';
+import { EmptyArt } from '@/components/EmptyArt';
 
 export type ProfileData = {
   gender: string | null; name: string | null; age: number | null; heightCm: number | null; weightKg: number | null;
@@ -292,10 +293,13 @@ export function Profile(props: { email: string; emailVerified: boolean; welcome:
         <div className={p.eyebrow}>История заказов</div>
         {props.orders.length === 0 ? (
           <div className={p.orderEmpty}>
-            Заказов пока нет.{' '}
-            <Link href="/catalog" className={p.saleLink}>
-              Перейти в каталог →
-            </Link>
+            <EmptyArt name="orders" size={112} />
+            <div>
+              Заказов пока нет.{' '}
+              <Link href="/catalog" className={p.saleLink}>
+                Перейти в каталог →
+              </Link>
+            </div>
           </div>
         ) : (
           props.orders.map((r) => {

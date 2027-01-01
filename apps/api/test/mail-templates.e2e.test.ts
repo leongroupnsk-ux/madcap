@@ -79,18 +79,18 @@ describe('шаблоны писем: реестр, переопределени�
 
     await agent(app).post('/api/auth/forgot-password').set('Origin', ORIGIN).send({ email: 'buyer@example.ru' }).expect((res) => expect(res.status).toBeLessThan(300));
     const letter = mails(app).filter((m) => m.to === 'buyer@example.ru').at(-1)!;
-    expect(letter.subject).toBe('Новый пароль для aesculap');
+    expect(letter.subject).toBe('Новый пароль для МедКапсула');
     expect(letter.text).toMatch(/^Здравствуйте!\nСсылка для нового пароля: http:\/\/localhost:4000\/reset-password\?token=[\w-]+\nДействует \d+ мин\.$/);
 
     const test = await owner.post('/api/admin/system/mail-templates/auth.password_reset/test').set('Origin', ORIGIN).send(body).expect(200);
     expect(test.body.to).toBe('owner@example.ru');
-    expect(mails(app).at(-1)).toMatchObject({ to: 'owner@example.ru', subject: '[Тест] Новый пароль для aesculap' });
+    expect(mails(app).at(-1)).toMatchObject({ to: 'owner@example.ru', subject: '[Тест] Новый пароль для МедКапсула' });
 
     const reset = await owner.delete('/api/admin/system/mail-templates/auth.password_reset').set('Origin', ORIGIN).expect(200);
     expect(reset.body.customized).toBe(false);
     expect(reset.body.subject).toBe(MAIL_TEMPLATES['auth.password_reset'].subject);
     await agent(app).post('/api/auth/forgot-password').set('Origin', ORIGIN).send({ email: 'buyer@example.ru' });
-    expect(mails(app).filter((m) => m.to === 'buyer@example.ru').at(-1)!.subject).toBe('Восстановление пароля — aesculap');
+    expect(mails(app).filter((m) => m.to === 'buyer@example.ru').at(-1)!.subject).toBe('Восстановление пароля — МедКапсула');
 
     const actions = (await prisma.auditLog.findMany({ where: { entity: 'mail_template' }, orderBy: { at: 'asc' } })).map((a) => a.action);
     expect(actions).toEqual(['mail_template.update', 'mail_template.test', 'mail_template.reset']);

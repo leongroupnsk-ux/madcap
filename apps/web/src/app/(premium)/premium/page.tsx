@@ -9,9 +9,9 @@ export const metadata: Metadata = {
 };
 
 const FEATURES = [
-  { icon: 'leaf', w: 32, h: 32, text: ['премиум', 'материалы'] },
-  { icon: 'wave', w: 48, h: 31, text: ['комфорт', 'на весь день'] },
-  { icon: 'diamond', w: 32, h: 32, text: ['современные', 'силуэты'] },
+  { icon: 'leaf', w: 34, h: 34, text: ['премиум', 'материалы'] },
+  { icon: 'fabric', w: 38, h: 38, text: ['комфорт', 'на весь день'] },
+  { icon: 'diamond', w: 34, h: 34, text: ['современные', 'силуэты'] },
 ];
 
 /** Лендинг премиум-коллекции (кадр .Premium 212:2806) */
@@ -45,7 +45,7 @@ export default function PremiumLanding() {
         <div className={s.features}>
           {FEATURES.map((f) => (
             <div key={f.icon} className={s.feature}>
-              <img src={`/design/premium/${f.icon}.webp`} width={f.w} height={f.h} alt="" />
+              <img src={`/design/premium/${f.icon}.svg`} width={f.w} height={f.h} alt="" />
               <span>
                 {f.text[0]}
                 <br />

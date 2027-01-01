@@ -7,6 +7,7 @@ import { api } from '@/lib/api';
 import { MAX_LINE_QTY, onCartChange, readCart, rememberPrices, setQty, writeCart, type CartLine } from '@/lib/cart';
 import c from '@/components/shop/checkout.module.css';
 import { imgSet, type ImageSet } from '@/lib/image';
+import { EmptyArt } from '@/components/EmptyArt';
 
 export type CheckedItem = {
   variantId: string;
@@ -129,10 +130,13 @@ export function CartView({ signedIn }: { signedIn: boolean }) {
       <h1 className={c.title}>Почти у вас.</h1>
       {!lines.length ? (
         <div className={c.empty}>
-          <h2>В корзине пока пусто.</h2>
-          <Link href="/catalog" className={c.emptyLink}>
-            Вернуться к покупкам →
-          </Link>
+          <EmptyArt name="cart" />
+          <div>
+            <h2>В корзине пока пусто.</h2>
+            <Link href="/catalog" className={c.emptyLink}>
+              Вернуться к покупкам →
+            </Link>
+          </div>
         </div>
       ) : (
         <div className={c.layout}>

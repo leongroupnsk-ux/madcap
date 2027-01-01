@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import s from '@/components/admin/shell.module.css';
 import { ADMIN_DONE, ADMIN_MENU, api } from '@/lib/api';
+import { Logo } from '@/components/Logo';
 import { BRAND } from '@/lib/brand';
 
 /** Пункт меню; badge — какой счётчик рядом с названием, waiting — куда ведёт пункт, пока счётчик не пуст */
@@ -100,8 +101,7 @@ export function AdminNav({ items }: { items: AdminNavItem[] }) {
       <div className={s.sideHead}>
         <div>
           <Link href="/admin" className={s.brand} aria-label={`${BRAND.name} — админка, стартовая страница`}>
-            {BRAND.mark.replace(/\.$/, '')}
-            <span className={s.brandDot}>.</span>
+            <Logo size={20} />
           </Link>
           <div className={s.brandSub}>Админка</div>
         </div>
