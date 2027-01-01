@@ -40,6 +40,7 @@ export const SYNONYMS: string[][] = [
   ['футболка', 'майка', 'медицинская футболка'],
   ['бейдж', 'бэйдж', 'бейджик'],
   ['маска', 'медицинская маска'],
+  ['жилет', 'жилетка'],
 ];
 
 /** Слова, которые сами по себе ничего не уточняют: в условии «все слова» не участвуют, если есть другие. */
@@ -91,7 +92,7 @@ export const genderOf = (w: string): Gender | null => (/^жен(?:ск|щ|с?\.?
 const MADE_OF = '(?:[ое]в|[ая]н)';
 const ADJECTIVE = '(?:[ыио]й|[ая]я|[ое]е|[ыи]е|[ое]го|[ое]му|[ыи]ми?|[ыи]х|[ую]ю)$';
 const MATERIAL = new RegExp(MADE_OF + ADJECTIVE);
-const RELATED = new RegExp(`(?:ическ|инск|ск|н)${ADJECTIVE}`);
+const RELATED = new RegExp(`(?:ическ|ческ|инск|ск|аторн|ированн|н)${ADJECTIVE}`);
 /**
  * Чем однокоренные слова похожи в названии: «хлопковый» — «из хлопка», «из кожи» — «кожаный», «хирургический» — «хирург», «женский» —
  * «для женщин». Просто общее начало — ещё не корень: «кардиолог» — не «кардиган», «ПрофиМед» — не «Профи». Поэтому отбрасываем только
@@ -103,7 +104,7 @@ export function rootOf(w: string): string | null {
   if (!/^[а-я]{4,}$/.test(w) || isCommon(w)) return null;
   const base = stem(w);
   const strip = (from: string, suffix: RegExp, min: number) => [from.replace(suffix, '')].filter((x) => x !== from && x.length >= min);
-  const [root = base] = [...strip(w, MATERIAL, 3), ...strip(w, RELATED, 5), ...strip(base, /ик?$/, 5)];
+  const [root = base] = [...strip(w, MATERIAL, 3), ...strip(w, RELATED, 5), ...strip(base, /(?:аци|ик?)$/, 5)];
   if (root.length < 5) return root === w ? null : `${anyVowel(root)}${MADE_OF}?${ENDING}`;
   return root === base ? null : anyVowel(root);
 }
