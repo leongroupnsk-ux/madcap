@@ -511,6 +511,13 @@ enum MediaType {
   video
 }
 
+/// Готовность ролика: processing — преобразуется, ready — откроется на любом телефоне, failed — преобразовать не вышло
+enum VideoState {
+  processing
+  ready
+  failed
+}
+
 model ProductMedia {
   id         String    @id @default(uuid()) @db.Uuid
   productId  String    @db.Uuid
@@ -529,6 +536,8 @@ model ProductMedia {
   height     Int?
   durationS  Float?
   sizeBytes  Int?
+  /// Только у видео. null — загружено до проверки роликов, её сделает фоновая задача
+  videoState VideoState?
   createdAt  DateTime  @default(now())
 
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)

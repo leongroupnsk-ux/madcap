@@ -10,7 +10,7 @@ import { effective, shown } from '../promotions/price';
 import { config } from '../config';
 import { DeliveryService, parcelOf } from '../delivery/delivery.service';
 import { cleanQuery, int, type CatalogQuery, type CleanQuery } from './catalog-query';
-import { PHOTOS, photosFor, thumbKey } from './media-pick';
+import { PHOTOS, PLAYABLE, photosFor, thumbKey } from './media-pick';
 import { corrections, expandSynonyms, looksPersonal, normalizeQuery, significant, swapLayout, typoBudget, vocabWords, words } from './search-text';
 
 /** Сколько слов запроса участвует в поиске и исправляется по словарю */
@@ -47,15 +47,21 @@ function tally(rows: { value: string; count: number }[], split: (v: string) => s
 export { swapLayout } from './search-text';
 
 /**
- * Что видит покупатель (ТЗ §4.3, §7): опубликован, поставщик активен (и с выплатами — в проде),
- * есть хотя бы один вариант в наличии. status — другой статус поставщика: что появилось бы на витрине, если вернуть ему продажи.
+ * У товара есть своя страница: опубликован, поставщик активен (и с выплатами — в проде). Раскупленный тоже: на его странице
+ * ждут поступления. Карточка совсем без вариантов ничего не продаёт и не ждёт — страницы у неё нет.
+ * status — другой статус поставщика: что появилось бы на витрине, если вернуть ему продажи.
  */
-export function visibleWhere(status: SupplierStatus = 'active'): Prisma.ProductWhereInput {
+export function listedWhere(status: SupplierStatus = 'active') {
   return {
     moderationStatus: 'published',
     supplier: { status, ...(config.storefrontRequirePayouts ? { payoutStatus: 'active' as const } : {}) },
-    variants: { some: { available: { gt: 0 } } },
-  };
+    variants: { some: {} },
+  } satisfies Prisma.ProductWhereInput;
+}
+
+/** Что видит покупатель в каталоге, поиске и подборках (ТЗ §4.3, §7): то же и хотя бы один вариант в наличии */
+export function visibleWhere(status: SupplierStatus = 'active'): Prisma.ProductWhereInput {
+  return { ...listedWhere(status), variants: { some: { available: { gt: 0 } } } };
 }
 
 /** Опубликованный материал виден: статья или подборка редакции либо незаблокированного поставщика. Статьи приостановленного остаются */
@@ -437,7 +443,7 @@ export class CatalogService {
 
   /** Одобренные отзывы товара на витрине: по 10, свежие сверху; с фото и ответом продавца */
   async reviews(slug: string, pageParam?: string) {
-    const p = await this.prisma.product.findFirst({ where: { AND: [{ slug }, visibleWhere()] }, select: { id: true, supplier: { select: { legalName: true } } } });
+    const p = await this.prisma.product.findFirst({ where: { AND: [{ slug }, listedWhere()] }, select: { id: true, supplier: { select: { legalName: true } } } });
     if (!p) throw new NotFoundException({ message: 'Товар не найден или снят с продажи' });
     const perPage = 10;
     const summary = await this.reviewSummary(p.id);
@@ -502,15 +508,16 @@ export class CatalogService {
     };
   }
 
+  /** Страница товара. Раскупленный отдаётся целиком, с пометкой soldOut: купить его нельзя, подписаться на поступление — можно */
   async product(slug: string, fit: FitContext | null = null) {
     const p = await this.prisma.product.findFirst({
-      where: { AND: [{ slug }, visibleWhere()] },
+      where: { AND: [{ slug }, listedWhere()] },
       include: {
         brand: true,
         category: { include: { parent: true } },
         supplier: true,
         specialties: { include: { specialty: true } },
-        media: { where: { approved: true }, orderBy: [{ isMain: 'desc' }, { position: 'asc' }] },
+        media: { where: { approved: true, ...PLAYABLE }, orderBy: [{ isMain: 'desc' }, { position: 'asc' }] },
         variants: { include: { color: true, salePromotion: true } },
         articles: { where: { article: visibleContent }, include: { article: true }, take: 3 },
         collections: { where: { collection: visibleContent }, include: { collection: { include: { _count: { select: { products: { where: { product: visibleWhere() } } } } } } }, take: 3 },
@@ -525,6 +532,8 @@ export class CatalogService {
       reviews,
       fits: fit ? fitsProduct(p, fit) : false,
       recommended,
+      /** Опубликован, но ни одного варианта в наличии */
+      soldOut: !variants.some((v) => v.available > 0),
       id: p.id,
       slug: p.slug,
       title: p.title,

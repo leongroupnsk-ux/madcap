@@ -17,7 +17,7 @@ RUN pnpm --filter @aesculap/shared build \
  && cd /out && npx prisma generate
 
 FROM node:22-bookworm-slim
-# ffmpeg — постеры видео; openssl — движок Prisma
+# ffmpeg — видео товаров: проверка, преобразование для телефонов, постеры; openssl — движок Prisma
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg openssl ca-certificates && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --home /app app && mkdir -p /data/storage && chown app /data/storage
 WORKDIR /app

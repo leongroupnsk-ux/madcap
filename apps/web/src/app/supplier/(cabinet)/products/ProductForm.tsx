@@ -9,7 +9,7 @@ import { ProductPromotions } from './ProductPromotions';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert, Button, Drawer, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
-import { PHOTO_ACCEPT, isHeic, preparePhoto } from '@/lib/photo';
+import { PHOTO_ACCEPT, VIDEO_ACCEPT, isHeic, isVideo, preparePhoto } from '@/lib/photo';
 import type { Dictionaries, Media, Product, Variant } from '@/lib/types';
 import f from './form.module.css';
 
@@ -83,6 +83,22 @@ export function ProductForm({ dict, initial }: Props) {
   const live = status ? LIVE.has(status) : false;
   const photos = media.filter((m) => m.type === 'photo');
   const videos = media.filter((m) => m.type === 'video');
+
+  // Ролик преобразуется на сервере: спрашиваем, готов ли он, и меняем только его — несохранённые правки остаются
+  const productId = product?.id;
+  const preparing = videos.some((m) => m.videoState === 'processing');
+  useEffect(() => {
+    if (!productId || !preparing) return;
+    const timer = setInterval(() => {
+      api<Product>(`/supplier/products/${productId}`)
+        .then((p) => setMedia((list) => list.map((m) => {
+          const now = m.type === 'video' && p.media.find((x) => x.id === m.id);
+          return now ? { ...m, url: now.url, thumbUrl: now.thumbUrl, posterUrl: now.posterUrl, durationS: now.durationS, videoState: now.videoState } : m;
+        })))
+        .catch(() => undefined);
+    }, 10_000);
+    return () => clearInterval(timer);
+  }, [productId, preparing]);
 
   const payload = (items = variants, list = media, main = mainId) => ({
     ...text,
@@ -203,12 +219,12 @@ export function ProductForm({ dict, initial }: Props) {
       let list = media;
       let main = mainId;
       for (const [n, original] of picked.entries()) {
-        const isVideo = original.type === 'video/mp4';
-        if (product && picked.length > 1) setProgress(`Загружаем ${isVideo ? 'видео' : 'фото'}: ${n + 1} из ${picked.length}`);
-        const file = isVideo ? original : await preparePhoto(original, 3000);
-        const max = isVideo ? MAX_VIDEO_MB : MAX_PHOTO_MB;
+        const video = isVideo(original);
+        if (product && picked.length > 1) setProgress(`Загружаем ${video ? 'видео' : 'фото'}: ${n + 1} из ${picked.length}`);
+        const file = video ? original : await preparePhoto(original, 3000);
+        const max = video ? MAX_VIDEO_MB : MAX_PHOTO_MB;
         if (file.size > max * 1048576) throw { status: 400, message: `«${file.name}» больше ${max} МБ` };
-        if (list.filter((m) => m.type === (isVideo ? 'video' : 'photo')).length >= (isVideo ? MAX_VIDEOS : MAX_PHOTOS)) throw { status: 400, message: isVideo ? `Не больше ${MAX_VIDEOS} видео` : `Не больше ${MAX_PHOTOS} фото` };
+        if (list.filter((m) => m.type === (video ? 'video' : 'photo')).length >= (video ? MAX_VIDEOS : MAX_PHOTOS)) throw { status: 400, message: video ? `Не больше ${MAX_VIDEOS} видео` : `Не больше ${MAX_PHOTOS} фото` };
         let added: Media[];
         if (product) {
           const p = await sendFile(product.id, file);
@@ -219,8 +235,8 @@ export function ProductForm({ dict, initial }: Props) {
           const url = URL.createObjectURL(file);
           files.current.set(`local-${url}`, file);
           // HEIC, который браузер не смог преобразовать, он и не покажет, видео — без постера: вместо картинки имя файла
-          const shown = !isVideo && !isHeic(file) && file.type !== '';
-          added = [{ id: `local-${url}`, type: isVideo ? 'video' : 'photo', url, thumbUrl: shown ? url : null, posterUrl: null, isMain: false, approved: false, durationS: null, name: file.name }];
+          const shown = !video && !isHeic(file) && file.type !== '';
+          added = [{ id: `local-${url}`, type: video ? 'video' : 'photo', url, thumbUrl: shown ? url : null, posterUrl: null, isMain: false, approved: false, durationS: null, name: file.name }];
         }
         list = [...list, ...added];
         if (!main && added[0]?.type === 'photo') main = added[0].id;
@@ -450,7 +466,7 @@ export function ProductForm({ dict, initial }: Props) {
                   Видео<span> · {videos.length}</span>
                 </span>
                 <span className={f.boxHint}>
-                  mp4, до {MAX_VIDEO_MB} МБ, до {MAX_VIDEO_SECONDS} секунд
+                  mp4 или mov, до {MAX_VIDEO_MB} МБ, до {MAX_VIDEO_SECONDS} секунд
                 </span>
               </div>
               <MediaGrid
@@ -462,11 +478,17 @@ export function ProductForm({ dict, initial }: Props) {
                 onDragStart={(id) => (dragId.current = id)}
                 onDrop={move}
                 addLabel="+ Видео"
-                accept="video/mp4"
+                accept={VIDEO_ACCEPT}
                 canAdd={videos.length < MAX_VIDEOS}
                 onFiles={upload}
                 busy={busy === 'upload'}
               />
+              <p className={f.boxHint} role="status">
+                {[
+                  preparing && 'Готовим видео, чтобы оно открывалось на любом телефоне. Это занимает несколько минут — товар можно сохранять и отправлять на модерацию.',
+                  videos.some((m) => m.videoState === 'failed') && 'Видео не удалось обработать, покупатели его не видят. Уберите его и загрузите другой файл.',
+                ].filter(Boolean).join(' ')}
+              </p>
             </section>
           </div>
 
@@ -770,6 +792,9 @@ function VariantModal(props: {
   );
 }
 
+/** Вместо кадра, пока его нет */
+const VIDEO_TEXT = { processing: 'Готовим видео…', ready: 'Готовим постер…', failed: 'Не удалось обработать' };
+
 function MediaGrid(props: {
   live: boolean;
   items: Media[]; mainId: string | null; disabled: boolean; onMain?: (id: string) => void; onRemove: (id: string) => void;
@@ -790,7 +815,7 @@ function MediaGrid(props: {
             onClick={() => !props.disabled && props.onMain?.(m.id)}
             title={[m.name, props.onMain ? 'Нажмите, чтобы сделать главным; перетащите, чтобы изменить порядок' : 'Перетащите, чтобы изменить порядок'].filter(Boolean).join('. ')}
           >
-            {m.thumbUrl ? <img src={m.thumbUrl} alt="" /> : <span className={f.processing}>{m.name ?? (m.type === 'video' ? 'Готовим постер…' : '')}</span>}
+            {m.thumbUrl && m.videoState !== 'failed' ? <img src={m.thumbUrl} alt="" /> : <span className={f.processing}>{m.name ?? (m.type === 'video' ? VIDEO_TEXT[m.videoState ?? 'ready'] : '')}</span>}
             {m.type === 'video' && <span className={f.play}>▶ {m.durationS ? `${Math.round(m.durationS)} с` : ''}</span>}
             {m.id === props.mainId && <span className={f.mainTag}>Главное</span>}
             {props.live && !m.approved && <span className={f.pendingTag}>на модерации</span>}

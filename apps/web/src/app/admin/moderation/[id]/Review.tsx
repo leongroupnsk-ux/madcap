@@ -25,6 +25,10 @@ const FIELDS: [keyof Version, string][] = [
 ];
 const GENDER: Record<string, string> = { female: 'Женский', male: 'Мужской', unisex: 'Унисекс' };
 
+const TILE = { width: 120, height: 160, objectFit: 'cover', borderRadius: 8 } as const;
+const NEW = '3px solid var(--c-accent)';
+const VIDEO_NOTE = { processing: ', готовится', ready: '', failed: ', не обработано' };
+
 const TITLE = { draft: 'Черновик', pending: 'Новый товар', published: 'Товар на витрине', hidden: 'Товар скрыт с витрины', rejected: 'Товар отклонён' };
 
 export function Review({ d }: { d: Details }) {
@@ -151,14 +155,21 @@ export function Review({ d }: { d: Details }) {
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
           {proposed.media.map((m, n) => (
             <a key={m.id} href={m.url} target="_blank" rel="noreferrer" style={{ position: 'relative' }}>
-              <img src={m.thumbUrl ?? m.posterUrl ?? ''} alt={`${m.type === 'video' ? 'Видео' : 'Фото'} ${n + 1}`} style={{ width: 120, height: 160, objectFit: 'cover', borderRadius: 8, outline: m.approved ? undefined : '3px solid var(--c-accent)' }} />
-              {m.type === 'video' && <span style={{ position: 'absolute', left: 6, bottom: 6, background: '#fff', borderRadius: 6, padding: '2px 6px', fontSize: 11 }}>▶ видео</span>}
+              {m.thumbUrl ? (
+                <img src={m.thumbUrl} alt={`${m.type === 'video' ? 'Видео' : 'Фото'} ${n + 1}`} style={{ ...TILE, outline: m.approved ? undefined : NEW }} />
+              ) : (
+                // У ролика, который ещё готовится, кадра нет
+                <span style={{ ...TILE, display: 'block', background: 'var(--c-surface-mint)', outline: m.approved ? undefined : NEW }} />
+              )}
+              {m.type === 'video' && <span style={{ position: 'absolute', left: 6, bottom: 6, background: '#fff', borderRadius: 6, padding: '2px 6px', fontSize: 11 }}>▶ видео{VIDEO_NOTE[m.videoState ?? 'ready']}</span>}
               {m.isMain && <span style={{ position: 'absolute', left: 6, top: 6, background: '#fff', borderRadius: 6, padding: '2px 6px', fontSize: 11 }}>главное</span>}
             </a>
           ))}
         </div>
         {d.revision && d.revision.removedMedia.length > 0 && <p className={s.muted}>Будут удалены: {d.revision.removedMedia.length} шт.</p>}
         <p className={s.muted}>Оранжевая рамка — новые файлы, ещё не проверенные.</p>
+        {proposed.media.some((m) => m.videoState === 'processing') && <p className={s.muted}>Видео ещё готовится для телефонов. По нажатию откроется исходный файл — его уже можно проверить.</p>}
+        {proposed.media.some((m) => m.videoState === 'failed') && <p className={s.muted}>Видео не удалось обработать: покупатели его не увидят, даже если товар одобрен.</p>}
       </section>
 
       <section className={s.panel} style={{ marginTop: 16 }}>

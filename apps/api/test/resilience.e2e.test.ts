@@ -133,7 +133,7 @@ describe('устойчивость: провайдеры, очередь, Redis,
   });
 
   describe('очередь', () => {
-    const names = ['aesculap', 'aesculap-orders', 'aesculap-mail', 'aesculap-telegram', 'aesculap-photos'];
+    const names = ['aesculap', 'aesculap-orders', 'aesculap-mail', 'aesculap-telegram', 'aesculap-photos', 'aesculap-video'];
     const made: JobsService[] = [];
     const create = (redis: RedisService) => {
       process.env.JOBS_INLINE = '0';

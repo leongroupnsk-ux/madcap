@@ -112,7 +112,19 @@
   height: 100%;
   object-fit: cover;
   display: block;
+}
+.stage img {
   cursor: zoom-in;
+}
+.videoError {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  margin: 0;
+  padding: 24px;
+  font: 600 14px/20px var(--font-sans);
+  text-align: center;
+  color: var(--c-primary);
 }
 .zoom {
   position: fixed;
@@ -173,6 +185,35 @@
 }
 .price {
   font: 600 24px/32px var(--font-sans);
+  color: var(--c-primary);
+}
+.priceOff {
+  color: var(--c-text-muted);
+}
+.soldOut {
+  align-self: center;
+  padding: 3px 10px;
+  border-radius: var(--r-pill);
+  background: #f8eae5;
+  font: 700 12px/16px var(--font-sans);
+  color: var(--c-sale);
+}
+.soldOutNote {
+  max-width: 484px;
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  background: var(--c-surface-mint);
+  font: 400 14px/20px var(--font-sans);
+  color: var(--c-text-body);
+}
+.soldOutNote p {
+  margin: 0;
+}
+.soldOutNote a {
+  display: inline-block;
+  margin-top: 8px;
+  font-weight: 700;
   color: var(--c-primary);
 }
 .old {

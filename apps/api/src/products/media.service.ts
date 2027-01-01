@@ -8,18 +8,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
-import { JobsService } from '../common/jobs.service';
+import { JobsService, type JobRun } from '../common/jobs.service';
 import { retryDeadlock } from '../common/deadlock';
 import { PrismaService } from '../common/prisma.service';
 import { photoVariantKeys, thumbOf } from '../common/image-keys';
 import { withImage } from '../common/images';
-import { cleanUploads } from '../common/upload';
+import { cleanUploads, uploadDir } from '../common/upload';
 import { StorageService } from '../common/storage.service';
 import { ThumbsService } from '../common/thumbs.service';
 import { fetchRemote } from './remote-fetch';
+import { MAX_VIDEO_PIXELS, UnplayableVideo, convertVideo, planOf, readVideo } from './video';
 
 const run = promisify(execFile);
-
+const VIDEO_JOB = 'media:video';
+const VIDEO_SWEEP = 'media:video-sweep';
 
 const thumbKey = thumbOf;
 
@@ -36,7 +38,9 @@ export class MediaService implements OnModuleInit {
 
   async onModuleInit() {
     await cleanUploads().catch((e: Error) => this.logger.warn(`временные загрузки: ${e.message}`));
-    this.jobs.register('media:poster', (d: { mediaId: string }) => this.makePoster(d.mediaId));
+    this.jobs.register(VIDEO_JOB, (d: { mediaId: string }, job: JobRun) => this.prepareVideo(d.mediaId, job.last), { lane: 'video' });
+    this.jobs.register(VIDEO_SWEEP, () => this.sweepVideos());
+    await this.jobs.repeat(VIDEO_SWEEP, 10 * 60_000);
   }
 
   view(m: ProductMedia) {
@@ -53,6 +57,7 @@ export class MediaService implements OnModuleInit {
       width: m.width,
       height: m.height,
       durationS: m.durationS,
+      videoState: m.videoState,
     };
   }
 
@@ -137,49 +142,134 @@ export class MediaService implements OnModuleInit {
     return this.addPhoto(productId, data, { url, index });
   }
 
-  /** Видео mp4 ≤ 100 МБ и ≤ 60 с, без перекодирования; постер — фоновой задачей (ТЗ §7.3). */
+  /**
+   * Видео mp4 или mov ≤ 100 МБ и ≤ 60 с (ТЗ §7.3). Ролик, который откроет любой телефон, готов сразу; остальные преобразует
+   * фоновая задача, и до этого покупатели их не видят. Постер — тоже в ней.
+   */
   async addVideo(productId: string, file: string): Promise<ProductMedia> {
     const { size } = await stat(file);
     if (size > MAX_VIDEO_MB * 1048576) throw new BadRequestException({ message: `Видео больше ${MAX_VIDEO_MB} МБ` });
     const counts = await this.countMedia(productId);
     if (counts.video >= MAX_VIDEOS) throw new BadRequestException({ message: `Не больше ${MAX_VIDEOS} видео` });
-    let probe: { format?: { duration?: string; format_name?: string }; streams?: { codec_type: string; width?: number; height?: number }[] };
-    try {
-      const { stdout } = await run('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { timeout: 20_000 });
-      probe = JSON.parse(stdout);
-    } catch {
-      throw new BadRequestException({ message: 'Не удалось прочитать видео. Нужен файл mp4.' });
-    }
-    const duration = Number(probe.format?.duration ?? 0);
-    const video = probe.streams?.find((s) => s.codec_type === 'video');
-    if (!probe.format?.format_name?.includes('mp4') || !video) throw new BadRequestException({ message: 'Нужен файл mp4 с видеодорожкой' });
-    if (duration > MAX_VIDEO_SECONDS + 0.5) throw new BadRequestException({ message: `Видео длиннее ${MAX_VIDEO_SECONDS} секунд` });
+    const info = await readVideo(file).catch(() => {
+      throw new BadRequestException({ message: 'Не удалось прочитать видео. Нужен файл mp4 или mov.' });
+    });
+    if (!info) throw new BadRequestException({ message: 'В файле нет видео. Нужен mp4 или mov с видеодорожкой.' });
+    if (info.durationS > MAX_VIDEO_SECONDS + 0.5) throw new BadRequestException({ message: `Видео длиннее ${MAX_VIDEO_SECONDS} секунд` });
+    const { width, height } = info.video;
+    if (width * height > MAX_VIDEO_PIXELS) throw new BadRequestException({ message: `Слишком большое разрешение: ${width}×${height}, можно до 4K (3840×2160)` });
     const id = randomUUID();
-    const key = `public/products/${productId}/${id}.mp4`;
+    const key = `public/products/${productId}/${id}.${info.mov ? 'mov' : 'mp4'}`;
     await this.storage.putFile(key, file);
     const media = await this.prisma.productMedia.create({
-      data: { id, productId, type: 'video', storageKey: key, position: 200 + counts.video, durationS: duration, width: video.width, height: video.height, sizeBytes: size },
+      data: {
+        id, productId, type: 'video', storageKey: key, position: 200 + counts.video, durationS: info.durationS, width, height, sizeBytes: size,
+        videoState: planOf(info).ready ? 'ready' : 'processing',
+      },
     });
-    // Видео уже сохранено: без постера оно работает, а ошибка здесь заставила бы загружать его второй раз
-    await this.jobs.enqueue('media:poster', { mediaId: id }).catch((e: Error) => this.logger.error(`Постер для ${id}: ${e.message}`));
+    // Видео уже сохранено: ошибка здесь заставила бы загружать его второй раз. Непоставленную задачу найдёт sweepVideos
+    await this.queueVideo(id);
     return media;
   }
 
-  private async makePoster(mediaId: string) {
-    const media = await this.prisma.productMedia.findUnique({ where: { id: mediaId } });
-    if (!media || media.type !== 'video' || media.posterKey) return;
-    const dir = await mkdtemp(join(tmpdir(), 'aesc-'));
+  /** Повтор — через пять минут: если памяти не хватило из-за большого импорта, к этому времени она освободится */
+  private queueVideo(mediaId: string) {
+    return this.jobs.enqueue(VIDEO_JOB, { mediaId }, { once: mediaId, backoffMs: 5 * 60_000 }).catch((e: Error) => this.logger.error(`Видео ${mediaId}: ${e.message}`));
+  }
+
+  /**
+   * Ролики, которые ещё не готовы: загруженные до появления проверки, и те, чья задача потерялась. Понемногу и от новых к старым —
+   * свежая загрузка не ждёт, пока преобразуются все прежние.
+   */
+  async sweepVideos() {
+    const rows = await this.prisma.productMedia.findMany({
+      where: { type: 'video', OR: [{ videoState: null }, { videoState: 'processing' }] },
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+      select: { id: true },
+    });
+    for (const m of rows) await this.queueVideo(m.id);
+  }
+
+  private async prepareVideo(mediaId: string, last: boolean) {
+    const found = await this.prisma.productMedia.findUnique({ where: { id: mediaId } });
+    if (found?.type !== 'video' || found.videoState === 'failed') return;
+    const media = found.videoState === 'ready' ? found : await this.makePlayable(found, last);
+    if (!media || media.posterKey) return;
     try {
-      const out = join(dir, 'poster.png');
-      const at = Math.min(1, (media.durationS ?? 1) / 2).toFixed(2);
-      await run('ffmpeg', ['-v', 'error', '-ss', at, '-i', this.storage.localPath(media.storageKey), '-frames:v', '1', '-y', out], { timeout: 30_000 });
-      const poster = await sharp(await readFile(out)).resize({ width: 1200, height: 1200, fit: 'inside' }).webp({ quality: 80 }).toBuffer();
-      const posterKey = media.storageKey.replace(/\.mp4$/, '_poster.webp');
-      await this.storage.put(posterKey, poster);
-      await this.prisma.productMedia.update({ where: { id: mediaId }, data: { posterKey } });
+      const posterKey = await this.makePoster(this.storage.localPath(media.storageKey), media);
+      await this.prisma.productMedia.updateMany({ where: { id: mediaId }, data: { posterKey } });
     } catch (e) {
       this.logger.error(`Постер для ${mediaId}: ${(e as Error).message}`);
       throw e;
+    }
+  }
+
+  /**
+   * Проверить ролик и, если нужно, преобразовать. Исходный файл остаётся на месте, пока не готов новый: у нового свой адрес, потому что
+   * прежний браузеры запомнили навсегда. null — ролика больше нет или преобразовать его не вышло.
+   */
+  private async makePlayable(media: ProductMedia, last: boolean): Promise<ProductMedia | null> {
+    const source = this.storage.localPath(media.storageKey);
+    // В папке загрузок: недоделанное перезапуском уберёт cleanUploads
+    const out = join(uploadDir, `${randomUUID()}.mp4`);
+    const written: string[] = [];
+    try {
+      const info = await readVideo(source);
+      if (!info) throw new UnplayableVideo('нет видеодорожки');
+      if (planOf(info).ready) return await this.switchVideo(media, { videoState: 'ready' });
+      if (info.video.width * info.video.height > MAX_VIDEO_PIXELS) throw new UnplayableVideo('слишком большое разрешение');
+      await convertVideo(source, out, info);
+      const made = await readVideo(out);
+      if (!made || !planOf(made).ready) throw new UnplayableVideo('преобразованный файл всё равно не подходит');
+
+      const storageKey = `public/products/${media.productId}/${randomUUID()}.mp4`;
+      written.push(storageKey);
+      await this.storage.putFile(storageKey, out);
+      // Без постера ролик работает: его сделает prepareVideo следом
+      const posterKey = media.posterKey ?? (await this.makePoster(out, { storageKey, durationS: made.durationS }).catch(() => null));
+      if (posterKey && !media.posterKey) written.push(posterKey);
+      const next = await this.switchVideo(media, {
+        storageKey, posterKey, videoState: 'ready', durationS: made.durationS, width: made.video.width, height: made.video.height, sizeBytes: (await stat(out)).size,
+      });
+      if (!next) return null;
+      written.length = 0;
+      await this.storage.remove(media.storageKey).catch((e: Error) => this.logger.warn(`прежний файл ${media.storageKey} не удалён: ${e.message}`));
+      return next;
+    } catch (e) {
+      if (!(e instanceof UnplayableVideo) || (e.retry && !last)) throw e;
+      this.logger.warn(`Видео ${media.id} не преобразовано: ${e.message}`);
+      await this.switchVideo(media, { videoState: 'failed' });
+      return null;
+    } finally {
+      await rm(out, { force: true });
+      // Ролик убрали, пока он преобразовывался, или запись не удалась: новый файл никому не принадлежит
+      for (const key of written) await this.storage.remove(key);
+    }
+  }
+
+  /**
+   * Замок — общий с сохранением карточки и решениями модератора: файлы на удаление они читают под ним, и новый файл не останется
+   * без записи. null — ролик за это время убрали
+   */
+  private async switchVideo(media: ProductMedia, data: Partial<ProductMedia>): Promise<ProductMedia | null> {
+    const [next] = await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM products WHERE id = ${media.productId}::uuid FOR NO KEY UPDATE`;
+      return tx.productMedia.updateManyAndReturn({ where: { id: media.id, storageKey: media.storageKey }, data });
+    }));
+    return next ?? null;
+  }
+
+  /** Кадр из начала ролика. Ответ — ключ постера */
+  private async makePoster(file: string, { storageKey, durationS }: Pick<ProductMedia, 'storageKey' | 'durationS'>): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), 'aesc-'));
+    try {
+      const out = join(dir, 'poster.png');
+      const at = Math.min(1, (durationS ?? 1) / 2).toFixed(2);
+      await run('ffmpeg', ['-v', 'error', '-ss', at, '-i', file, '-frames:v', '1', '-y', out], { timeout: 30_000 });
+      const posterKey = storageKey.replace(/\.\w+$/, '_poster.webp');
+      await this.storage.put(posterKey, await sharp(await readFile(out)).resize({ width: 1200, height: 1200, fit: 'inside' }).webp({ quality: 80 }).toBuffer());
+      return posterKey;
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

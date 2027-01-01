@@ -51,7 +51,7 @@ describe('формат файла по содержимому', () => {
     const ftyp = (...brands: string[]) => Buffer.concat([Buffer.from([0, 0, 0, 12 + brands.length * 4]), Buffer.from(`ftyp${brands[0]}\0\0\0\0${brands.slice(1).join('')}`)]);
     expect(formatOf(ftyp('isom', 'iso2', 'avc1', 'mp41'))).toBe('mp4');
     expect(formatOf(ftyp('mp42', 'hvc1'))).toBe('mp4');
-    expect(formatOf(ftyp('qt  '))).toBeNull();
+    expect(formatOf(ftyp('qt  '))).toBe('mov');
     // Начала файла достаточно, чтобы не принять снимок за видео
     expect(formatOf(file('p3').subarray(0, 64))).not.toBe('mp4');
     for (const junk of ['', 'текст', '<svg xmlns="http://www.w3.org/2000/svg"/>', '%PDF-1.7']) expect(formatOf(Buffer.from(junk)), junk).toBeNull();
@@ -268,7 +268,7 @@ describe('HEIC через API', () => {
       expect(ok.body.media).toEqual([expect.objectContaining({ type: 'photo', width: 640, height: 480 })]);
       expect((await post(sup, path, file('turned'), 'video/mp4')).status).toBe(201);
       const text = await post(sup, path, Buffer.from('текст'), 'image/heic');
-      expect([text.status, text.body.message]).toEqual([400, 'Поддерживаются фото JPG, PNG, WebP, HEIC и видео mp4']);
+      expect([text.status, text.body.message]).toEqual([400, 'Поддерживаются фото JPG, PNG, WebP, HEIC и видео mp4, mov']);
       // Снимок без типа тяжелее 8 МБ не читается в память
       const big = await post(sup, path, Buffer.concat([file('p3'), Buffer.alloc(8 * 1048576)]));
       expect([big.status, big.body.message]).toEqual([400, 'Фото больше 8 МБ']);

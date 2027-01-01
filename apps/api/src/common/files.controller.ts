@@ -3,7 +3,7 @@ import type { Response } from 'express';
 import { StorageService } from './storage.service';
 import { ThumbsService } from './thumbs.service';
 
-const TYPES: Record<string, string> = { webp: 'image/webp', jpg: 'image/jpeg', png: 'image/png', mp4: 'video/mp4', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+const TYPES: Record<string, string> = { webp: 'image/webp', jpg: 'image/jpeg', png: 'image/png', mp4: 'video/mp4', mov: 'video/quicktime', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
 
 /** Ошибка пакета send: status — 404, 412, 416…, headers — что добавить в ответ (Content-Range при 416) */
 type SendError = Error & { status?: number; code?: string; headers?: Record<string, string> };

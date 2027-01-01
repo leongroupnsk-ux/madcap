@@ -47,7 +47,8 @@ describe('витрина и журнал', () => {
     const zero = await product('Костюм без остатка', { variants: [{ size: 'M', color: 'Белый', price: 4590, stock: 0 }] });
     let list = (await anon().get('/api/catalog/products')).body;
     expect(list.items.map((i: { title: string }) => i.title)).toEqual(['Костюм видимый']);
-    expect((await anon().get(`/api/catalog/products/${zero.slug}`)).status).toBe(404);
+    // В списках его нет, а страница открывается: на ней ждут поступления (sold-out.e2e.test.ts)
+    expect((await anon().get(`/api/catalog/products/${zero.slug}`)).body).toMatchObject({ soldOut: true });
 
     await prisma.supplier.update({ where: { id: supplierId }, data: { payoutStatus: 'not_connected' } });
     list = (await anon().get('/api/catalog/products')).body;
