@@ -4,7 +4,7 @@ import { ActionOrders } from './ActionOrders';
 import s from '@/components/supplier/cabinet.module.css';
 import { FileIcon } from '@/components/supplier/FileIcon';
 import { ButtonLink } from '@/components/ui';
-import { serverApi } from '@/lib/server-api';
+import { pageData } from '@/lib/server-api';
 import { requireSupplier } from '@/lib/supplier-session';
 
 type Summary = {
@@ -25,8 +25,8 @@ export default async function DashboardPage() {
   const canCatalog = me.role !== 'warehouse';
   const canOrders = me.role !== 'catalog';
   const [summary, counters] = await Promise.all([
-    canCatalog ? serverApi<Summary>('/supplier/products/summary').then((r) => r.data) : null,
-    serverApi<Counters>('/supplier/orders/counters').then((r) => r.data),
+    canCatalog ? pageData<Summary>('/supplier/products/summary') : null,
+    pageData<Counters>('/supplier/orders/counters'),
   ]);
   const setupNeeded = !me.supplier.warehouseAddress || !me.supplier.cdekCityCode;
   const month = new Date().toLocaleString('ru-RU', { month: 'long', timeZone: 'Europe/Moscow' });

@@ -3,9 +3,10 @@
 import { plural } from '@aesculap/shared/format';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useEscape } from '@/components/ui';
 import type { Card, CatalogList, Facets } from '@/lib/catalog';
+import { catalogParams } from '@/lib/catalog-params';
 import c from './catalog.module.css';
 import { ProductCard } from './ProductCard';
 import s from './shop.module.css';
@@ -13,10 +14,16 @@ import s from './shop.module.css';
 const GENDER = { male: 'Мужской', female: 'Женский', unisex: 'Унисекс' } as const;
 const GENDER_ORDER = ['male', 'female', 'unisex'] as const;
 
+/** Фильтры из адреса, без рекламных меток */
+function useCatalogParams() {
+  const all = useSearchParams();
+  return useMemo(() => catalogParams(all), [all]);
+}
+
 function useParamsNav() {
   const router = useRouter();
   const path = usePathname();
-  const params = useSearchParams();
+  const params = useCatalogParams();
   const go = (next: URLSearchParams) => {
     next.delete('page');
     const q = next.toString();
@@ -266,7 +273,7 @@ function FilterSheet({ onClose, children }: { onClose: () => void; children: Rea
 
 /** «Показать ещё»: догружает следующую страницу под текущей; SSR-страницы остаются для поисковиков. */
 export function LoadMore({ initial, page, pages }: { initial: Card[]; page: number; pages: number }) {
-  const params = useSearchParams();
+  const params = useCatalogParams();
   const path = usePathname();
   const [items, setItems] = useState(initial);
   const [last, setLast] = useState(page);

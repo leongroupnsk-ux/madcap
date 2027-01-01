@@ -4,7 +4,7 @@ import { CAPSULE_PLACES, CAPSULE_SLOTS, COLOR_FAMILIES, DEFAULT_SIZE_CHART, PACK
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip, Field, Modal } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 
 type PackField = (typeof PACK_FIELDS)[number];
 const PACK_LABEL: Record<PackField, string> = { weightG: 'Вес, г', lengthMm: 'Длина, мм', widthMm: 'Ширина, мм', heightMm: 'Высота, мм' };
@@ -39,7 +39,7 @@ export default function AdminDictionariesPage() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(() => api<Data>('/admin/dictionaries').then(setData).catch((e) => setError(isApiError(e) ? e.message : 'Ошибка')), []);
+  const load = useCallback(() => api<Data>('/admin/dictionaries').then((d) => (setData(d), setError(null))).catch((e) => setError(errorText(e))), []);
   useEffect(() => void load(), [load]);
 
   const run = async (fn: () => Promise<Data>) => {
@@ -69,7 +69,7 @@ export default function AdminDictionariesPage() {
     return req('brands', { name: edit.name, sizeChart: clothes && shoes ? { clothes, shoes } : null }, edit.id);
   };
 
-  if (!data) return error ? <Alert tone="error">{error}</Alert> : null;
+  if (!data) return error ? <Alert tone="error" onRetry={load}>{error}</Alert> : null;
   const roots = data.categories.filter((c) => !c.parentId);
   const set = (patch: Partial<Edit>) => setEdit((e) => (e ? ({ ...e, ...patch } as Edit) : e));
 

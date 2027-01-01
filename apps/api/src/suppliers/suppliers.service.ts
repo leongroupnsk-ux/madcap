@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { SUPPLIER_STATUS_LABEL, type SupplierApplicationInput, type SupplierSettingsInput } from '@aesculap/shared';
-import type { Supplier, SupplierMemberRole, User } from '@prisma/client';
+import { ApplicationStatus, type Supplier, type SupplierMemberRole, type User } from '@prisma/client';
 import { accessOpen } from '../auth/access';
 import { AuthService } from '../auth/auth.service';
 import { LegalService } from '../common/legal.service';
@@ -10,6 +10,7 @@ import { MailTemplatesService } from '../common/mail-templates.service';
 import { PrismaService } from '../common/prisma.service';
 import { CaptchaService } from '../common/captcha.service';
 import { RateLimitService } from '../common/rate-limit.service';
+import { known } from '../common/known';
 import { config } from '../config';
 
 @Injectable()
@@ -42,8 +43,8 @@ export class SuppliersService {
     return { id: app.id };
   }
 
-  listApplications(status?: 'new' | 'approved' | 'rejected') {
-    return this.prisma.supplierApplication.findMany({ where: status ? { status } : {}, omit: { ip: true }, orderBy: { createdAt: 'desc' }, take: 200 });
+  listApplications(status?: string) {
+    return this.prisma.supplierApplication.findMany({ where: { status: known(ApplicationStatus, status) }, omit: { ip: true }, orderBy: { createdAt: 'desc' }, take: 200 });
   }
 
   /** Одобрение: поставщик + владелец-пользователь + письмо-приглашение. */

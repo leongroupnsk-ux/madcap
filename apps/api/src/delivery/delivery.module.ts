@@ -1,3 +1,4 @@
+import { cut } from '@aesculap/shared';
 import { BadRequestException, Controller, Get, Module, ParseIntPipe, Query, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { RateLimitService } from '../common/rate-limit.service';
@@ -37,7 +38,7 @@ class DeliveryController {
   @Get('cities')
   async cities(@Query('q') q: unknown, @Req() req: Request) {
     await this.limits.hit('delivery-cities', req.ip ?? 'unknown', 120, 60);
-    return this.delivery.cities(typeof q === 'string' ? q.slice(0, 60) : '');
+    return this.delivery.cities(typeof q === 'string' ? cut(q, 60) : '');
   }
 
   @Get('points')

@@ -4,7 +4,7 @@ import { formatRub, percentRu, plural, promotionSchema, dateRu, fromMskInput, ms
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field, Modal } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 
 type Promo = {
   id: string; name: string; description: string; badge: string; minDiscountPct: number; commissionBp: number; applyFrom: string; applyTo: string;
@@ -48,9 +48,8 @@ export default function AdminPromotionsPage() {
     setList(p);
     setApps(a);
   }, []);
-  useEffect(() => {
-    load().catch((e) => setError(isApiError(e) ? e.message : 'Ошибка'));
-  }, [load]);
+  const first = useCallback(() => load().then(() => setError(null), (e) => setError(errorText(e))), [load]);
+  useEffect(() => void first(), [first]);
 
   const run = async (fn: () => Promise<unknown>) => {
     setError(null);
@@ -121,7 +120,7 @@ export default function AdminPromotionsPage() {
         </div>
         <Button onClick={() => setEdit({ form: empty() })}>Создать акцию</Button>
       </div>
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && <Alert tone="error" onRetry={list ? undefined : first}>{error}</Alert>}
 
       <section className={`${s.panel} ${s.scroll}`} style={{ marginBottom: 16 }}>
         <h2>Заявки на модерации · {apps.length}</h2>

@@ -4,7 +4,7 @@ import { supportPhoneText, supportSettingsSchema, type SupportSettings as Values
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 
 type Data = { value: Values; defaults: Values };
 
@@ -20,11 +20,8 @@ export function SupportSettings() {
     setData(d);
     setForm({ ...d.value, phone: supportPhoneText(d.value.phone) });
   };
-  useEffect(() => {
-    api<Data>('/admin/system/settings/support')
-      .then(apply)
-      .catch((e) => setMsg({ tone: 'error', text: isApiError(e) ? e.message : 'Нет связи с сервером' }));
-  }, []);
+  const load = () => api<Data>('/admin/system/settings/support').then((d) => (apply(d), setMsg(null))).catch((e) => setMsg({ tone: 'error', text: errorText(e) }));
+  useEffect(() => void load(), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = async () => {
     setMsg(null);
@@ -67,7 +64,7 @@ export function SupportSettings() {
       )}
       {msg && (
         <div style={{ marginTop: 12 }}>
-          <Alert tone={msg.tone}>{msg.text}</Alert>
+          <Alert tone={msg.tone} onRetry={data ? undefined : load}>{msg.text}</Alert>
         </div>
       )}
     </section>

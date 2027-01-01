@@ -19,11 +19,8 @@ export function ApiKeys() {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    api<Key[]>('/supplier/api-keys')
-      .then(setKeys)
-      .catch(() => setError('Не удалось загрузить ключи'));
-  }, []);
+  const load = () => api<Key[]>('/supplier/api-keys').then((k) => (setKeys(k), setError(null))).catch(() => setError('Не удалось загрузить ключи'));
+  useEffect(() => void load(), []);
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -49,7 +46,7 @@ export function ApiKeys() {
         </Link>
       </div>
       <p className={s.setNote}>Остатки, цены и заказы из вашей учётной системы. Ключ даёт доступ только к вашему кабинету.</p>
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && <Alert tone="error" onRetry={keys ? undefined : load}>{error}</Alert>}
       {fresh && (
         <div className={s.apiKeyFresh} role="status">
           <b>Ключ «{fresh.name}» создан.</b> Скопируйте его сейчас — после закрытия он больше не будет показан.

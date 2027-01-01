@@ -30,15 +30,15 @@ export function ProductsTable() {
   const [outcome, setOutcome] = useState<(BatchResult & { verb: string }) | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(() => {
-    api<ListResponse>(`/supplier/products?${params.toString()}`)
-      .then((d) => {
-        setData(d);
-        setError(null);
-      })
-      .catch((e) => setError(isApiError(e) ? e.message : 'Не удалось загрузить товары'));
-  }, [params]);
-  useEffect(load, [load]);
+  const load = useCallback(
+    () =>
+      api<ListResponse>(`/supplier/products?${params.toString()}`)
+        .then((d) => (setData(d), setError(null)))
+        // Прежние строки — не про этот фильтр
+        .catch((e) => (setData(null), setError(errorText(e)))),
+    [params],
+  );
+  useEffect(() => void load(), [load]);
 
   const bulk = async (run: (ids: string[]) => Promise<typeof outcome>) => {
     setBusy(true);
@@ -111,7 +111,7 @@ export function ProductsTable() {
         )}
       </div>
 
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && <Alert tone="error" onRetry={data ? undefined : load}>{error}</Alert>}
       {outcome && (
         <div style={{ marginBottom: 16 }}>
           <BatchOutcome {...outcome} />

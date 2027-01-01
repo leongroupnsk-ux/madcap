@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SupportHint } from '@/components/support/Support';
+import { Alert } from '@/components/ui';
 import { api } from '@/lib/api';
 import s from './shell.module.css';
 
@@ -44,7 +45,8 @@ export function Bell() {
   const [data, setData] = useState<Data | null>(null);
   const { open, setOpen, box } = usePopover();
 
-  const load = useCallback(() => api<Data>('/supplier/notifications').then(setData).catch(() => undefined), []);
+  const [failed, setFailed] = useState(false);
+  const load = useCallback(() => api<Data>('/supplier/notifications').then((d) => (setData(d), setFailed(false))).catch(() => setFailed(true)), []);
   useEffect(() => {
     void load();
     const t = setInterval(load, 60000);
@@ -79,7 +81,8 @@ export function Bell() {
               </button>
             )}
           </div>
-          {!data?.items.length && <p className={s.empty}>Пока ничего нет.</p>}
+          {failed && !data && <Alert tone="error" onRetry={load}>Не удалось загрузить уведомления</Alert>}
+          {data?.items.length === 0 && <p className={s.empty}>Пока ничего нет.</p>}
           {!!data?.items.length && (
             <div className={s.list}>
               {data.items.map((n) => {

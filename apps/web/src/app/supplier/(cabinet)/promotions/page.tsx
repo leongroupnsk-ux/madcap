@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import s from '@/components/supplier/cabinet.module.css';
-import { serverApi } from '@/lib/server-api';
+import { pageData } from '@/lib/server-api';
 import { requireSupplier } from '@/lib/supplier-session';
 import { PromotionProducts } from './[id]/PromotionProducts';
 import { PhaseBadge, conditionsText, type Promo } from './shared';
@@ -12,7 +12,7 @@ export const metadata: Metadata = { title: 'Акции' };
 export default async function PromotionsPage() {
   const me = await requireSupplier();
   if (!me) return null;
-  const list = (await serverApi<Promo[]>('/supplier/promotions')).data ?? [];
+  const list = await pageData<Promo[]>('/supplier/promotions');
   // Главная акция — идущая с открытым приёмом заявок, иначе любая с открытым приёмом, иначе идущая: её карточка тёмная, её товары — таблицей ниже
   const featured =
     list.find((p) => p.phase === 'running' && p.acceptsApplications) ?? list.find((p) => p.acceptsApplications) ?? list.find((p) => p.phase === 'running') ?? null;

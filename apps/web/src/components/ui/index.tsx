@@ -86,11 +86,35 @@ export function Card({ children, className }: { children: ReactNode; className?:
   return <div className={cx(s.card, className)}>{children}</div>;
 }
 
-/** Сообщение. Тексты приходят и от API: «напишите в поддержку» в любом из них сразу со ссылкой */
-export function Alert({ tone, children }: { tone: 'error' | 'success'; children: ReactNode }) {
+/** Кнопка остаётся на месте и во время запроса: фокус не теряется, а новый ответ скринридер читает вместе с сообщением */
+function Retry({ run }: { run: () => unknown }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      className={s.retry}
+      onClick={async () => {
+        if (busy) return;
+        setBusy(true);
+        await run();
+        setBusy(false);
+      }}
+    >
+      {busy ? 'Загружаем…' : 'Повторить'}
+    </Button>
+  );
+}
+
+/**
+ * Сообщение. Тексты приходят и от API: «напишите в поддержку» в любом из них сразу со ссылкой. onRetry — данные не загрузились:
+ * без кнопки пришлось бы обновлять страницу, а пустое место выглядело бы как «здесь ничего нет»
+ */
+export function Alert({ tone, children, onRetry }: { tone: 'error' | 'success'; children: ReactNode; onRetry?: () => unknown }) {
   return (
     <div role={tone === 'error' ? 'alert' : 'status'} className={cx(s.alert, tone === 'error' ? s.alertError : s.alertSuccess)}>
       {Children.map(children, (c) => (typeof c === 'string' ? <SupportText>{c}</SupportText> : c))}
+      {onRetry && <Retry run={onRetry} />}
     </div>
   );
 }

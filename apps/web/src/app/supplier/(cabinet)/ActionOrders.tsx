@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert, Button } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 import { StatusBadge, nextAction, type OrderRow } from './orders/OrdersTable';
 
 /** Дашборд: «Заказы, требующие действий» с кнопкой следующего шага (ТЗ §7.2). */
@@ -13,19 +13,15 @@ export function ActionOrders() {
   const [rows, setRows] = useState<OrderRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const load = useCallback(() => {
-    api<{ items: OrderRow[] }>('/supplier/orders?status=action')
-      .then((r) => setRows(r.items))
-      .catch(() => setRows([]));
-  }, []);
-  useEffect(load, [load]);
+  const load = useCallback(() => api<{ items: OrderRow[] }>('/supplier/orders?status=action').then((r) => (setRows(r.items), setError(null))).catch((e) => setError(errorText(e))), []);
+  useEffect(() => void load(), [load]);
 
   const act = async (r: OrderRow, action: string) => {
     setBusy(r.id);
     setError(null);
     try {
       await api(`/supplier/orders/${r.id}/${action}`, {});
-      load();
+      await load();
     } catch (e) {
       setError(isApiError(e) ? e.message : 'Нет связи с сервером');
     } finally {
@@ -43,7 +39,9 @@ export function ActionOrders() {
       </div>
       {error && (
         <div style={{ marginBottom: 16 }}>
-          <Alert tone="error">{error}</Alert>
+          <Alert tone="error" onRetry={rows ? undefined : load}>
+            {error}
+          </Alert>
         </div>
       )}
       {rows && rows.length === 0 && <p className={s.muted}>Сейчас всё обработано.</p>}

@@ -6,7 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import { Fragment, Suspense, useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field, Modal } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 
 type Row = {
   id: string; email: string; phone: string | null; role: string; createdAt: string; lastActiveAt: string; orders: number;
@@ -26,16 +26,18 @@ export default function AdminUsersPage() {
 function Users() {
   // Из карточки поставщика сюда ведут ссылки на его сотрудников
   const [q, setQ] = useState(useSearchParams().get('q') ?? '');
-  const [rows, setRows] = useState<Row[]>([]);
+  const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [block, setBlock] = useState<{ id: string; email: string; reason: string } | null>(null);
   const [remove, setRemove] = useState<Row | null>(null);
 
-  const load = useCallback(() => {
-    api<Row[]>(`/admin/users?q=${encodeURIComponent(q)}`)
-      .then(setRows)
-      .catch((e) => setError(isApiError(e) ? e.message : 'Ошибка'));
-  }, [q]);
+  const load = useCallback(
+    () =>
+      api<Row[]>(`/admin/users?q=${encodeURIComponent(q)}`)
+        .then((r) => (setRows(r), setError(null)))
+        .catch((e) => (setRows(null), setError(errorText(e)))),
+    [q],
+  );
   useEffect(() => {
     const t = setTimeout(load, 300);
     return () => clearTimeout(t);
@@ -67,7 +69,7 @@ function Users() {
       <div className={s.filters}>
         <input className={s.input} style={{ flex: '1 1 260px', maxWidth: 360 }} placeholder="Email или телефон" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Поиск" />
       </div>
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && <Alert tone="error" onRetry={rows ? undefined : load}>{error}</Alert>}
       <div className={s.tableCard}>
         <table className={s.table}>
           <thead>
@@ -81,7 +83,7 @@ function Users() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((u) => (
+            {rows?.map((u) => (
               <tr key={u.id}>
                 <td>
                   <b>{u.email}</b>
@@ -131,7 +133,7 @@ function Users() {
             ))}
           </tbody>
         </table>
-        {rows.length === 0 && <p className={s.empty}>Никого не нашли.</p>}
+        {rows?.length === 0 && <p className={s.empty}>Никого не нашли.</p>}
       </div>
 
       {block && (

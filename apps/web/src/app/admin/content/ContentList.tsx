@@ -26,20 +26,21 @@ export function ContentList() {
   const status = TABS.find(([id]) => id === params.get('status'))?.[0] ?? 'pending';
   const [data, setData] = useState<(List & { query: string }) | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [again, setAgain] = useState(0);
 
   useEffect(() => {
     let stale = false;
+    setError(null);
     api<List>(`/admin/content?${query}`)
       .then((d) => {
         if (stale) return;
         setData({ ...d, query });
-        setError(null);
       })
       .catch((e) => !stale && setError(errorText(e)));
     return () => {
       stale = true;
     };
-  }, [query]);
+  }, [query, again]);
   const items = data?.query === query ? data.items : null;
 
   return (
@@ -61,7 +62,7 @@ export function ContentList() {
       <div className={s.filters}>
         <input className={s.input} style={{ flex: '0 1 420px' }} type="search" placeholder="Название или ссылка на материал" aria-label="Поиск: название или ссылка на материал" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && <Alert tone="error" onRetry={() => setAgain((n) => n + 1)}>{error}</Alert>}
       {!items && !error && <p className={s.muted}>Загружаем…</p>}
       {items && !items.length && <div className={`${s.tableCard} ${s.empty}`}>{params.get('q') ? 'Ничего не нашлось.' : status === 'pending' ? 'Очередь пуста.' : 'Опубликованных материалов нет.'}</div>}
       {items && items.length > 0 && (

@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Param, Pa
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { User } from '@prisma/client';
 import type { Request } from 'express';
-import { articleSaveSchema, collectionSaveSchema, contentQuerySchema, rejectSchema, type ArticleSaveInput, type CollectionSaveInput, type ContentQuery } from '@aesculap/shared';
+import { articleSaveSchema, collectionSaveSchema, contentQuerySchema, cut, rejectSchema, type ArticleSaveInput, type CollectionSaveInput, type ContentQuery } from '@aesculap/shared';
 import { ProductStatsService } from '../analytics/product-stats.service';
 import { CurrentUser } from '../auth/auth.guard';
 import { Area, Roles } from '../auth/roles.guard';
@@ -87,7 +87,7 @@ export class StorefrontController {
   ) {
     await this.limits.hit('pdp-delivery', req.ip ?? 'unknown', 120, 600);
     const code = /^\d{1,7}$/.test(cityCode ?? '') && Number(cityCode) > 0 ? Number(cityCode) : null;
-    const name = typeof cityName === 'string' && cityName.trim() ? cityName.trim().slice(0, 60) : null;
+    const name = typeof cityName === 'string' && cityName.trim() ? cut(cityName.trim(), 60) : null;
     let city: { code: number; name: string; source: 'picked' | 'address' | 'stored' | 'default' } | null = code && name && picked === '1' ? { code, name, source: 'picked' } : null;
     if (!city) {
       const s = await this.sessions.resolve(req).catch(() => null);
@@ -108,7 +108,7 @@ export class StorefrontController {
   @Get('catalog/suggest')
   async suggest(@Query('q') q: unknown, @Req() req: Request) {
     await this.searchLimit(req);
-    return this.catalog.suggest(typeof q === 'string' ? q.slice(0, 100) : '');
+    return this.catalog.suggest(typeof q === 'string' ? cut(q, 100) : '');
   }
 
   /**

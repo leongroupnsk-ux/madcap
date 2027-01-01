@@ -143,17 +143,8 @@ function CapsuleTable({ rows, caption, zero }: { rows: CapsuleRow[]; caption: st
 }
 
 /** Экран «Аналитика»: метрики периода, график по дням, воронка, топ товаров, капсулы */
-export function Analytics({ data, days }: { data: AnalyticsData | null; days: 30 | 90 }) {
+export function Analytics({ data, days }: { data: AnalyticsData; days: 30 | 90 }) {
   const [metric, setMetric] = useState<Metric>('revenue');
-  if (!data)
-    return (
-      <div className={s.head}>
-        <div>
-          <h1>Аналитика продаж</h1>
-          <p className={s.lead}>Не удалось загрузить данные — обновите страницу.</p>
-        </div>
-      </div>
-    );
   const t = data.totals;
   const f = data.funnel;
   const steps = [

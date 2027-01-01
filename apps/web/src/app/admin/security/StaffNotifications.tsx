@@ -18,9 +18,8 @@ export function StaffNotifications() {
   const queue = useRef<Promise<unknown>>(Promise.resolve());
 
   const load = () => api<Settings>(PATH).then(setSt);
-  useEffect(() => {
-    load().catch(() => setError('Не удалось загрузить настройки уведомлений — обновите страницу'));
-  }, []);
+  const first = () => load().then(() => setError(null), () => setError('Не удалось загрузить настройки уведомлений'));
+  useEffect(() => void first(), []);
 
   const toggle = (id: StaffEvent, on: boolean) => {
     const mutedEvents = on ? st!.mutedEvents.filter((x) => x !== id) : [...st!.mutedEvents, id];
@@ -43,7 +42,7 @@ export function StaffNotifications() {
       <h2 id="notifications-title" style={{ margin: 0 }}>
         Уведомления
       </h2>
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && <Alert tone="error" onRetry={st ? undefined : first}>{error}</Alert>}
       {st && (
         <>
           <p className={s.muted} style={{ margin: 0, overflowWrap: 'anywhere' }}>

@@ -49,12 +49,19 @@ const MISSING = new Set([400, 403, 404, 410]);
 
 /**
  * Данных для страницы нет: 404 — только если API так и ответил. Сбой API (5xx, недоступен, 429) — ошибка страницы
- * с кодом 500 и экраном «Не получилось загрузить» (app/(shop)/error.tsx). Раньше любой сбой становился 404: при
+ * с кодом 500 и экраном «Не получилось загрузить» (components/ErrorScreen.tsx). Раньше любой сбой становился 404: при
  * перегрузке или перезапуске API поисковик видел «страницы нет» и мог убрать её из выдачи (docs/LOAD.md).
  */
 export function pageMissing(status: number): never {
   if (MISSING.has(status) || (status >= 200 && status < 300)) notFound();
   throw new ApiUnavailableError(status);
+}
+
+/** Данные, без которых страницу не показать. Нет их — 404 или экран ошибки с повтором, а не «здесь пока пусто» */
+export async function pageData<T>(path: string): Promise<T> {
+  const { data, status } = await serverApi<T>(path);
+  if (data === null) pageMissing(status);
+  return data;
 }
 
 /** API не ответил странице. instrumentation.ts не сообщает о 5xx: о своём сбое API сообщил сам, а недоступный API — ops/health-alert.sh */

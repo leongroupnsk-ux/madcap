@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 import type { SessionUser } from '@/lib/session';
 import { Registry } from './Registry';
 
@@ -20,7 +20,7 @@ export default function AdminPayoutsPage() {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [ids, setIds] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
-  const load = () => api<Row[]>('/admin/payouts').then(setRows).catch((e) => setError(isApiError(e) ? e.message : 'Ошибка'));
+  const load = () => api<Row[]>('/admin/payouts').then((r) => (setRows(r), setError(null))).catch((e) => setError(errorText(e)));
   // ID получателя — куда уходят деньги поставщика: вносит его только владелец площадки
   const [owner, setOwner] = useState(false);
   useEffect(() => {
@@ -39,7 +39,7 @@ export default function AdminPayoutsPage() {
       <p className={s.muted} style={{ marginBottom: 16 }}>
         Поставщик заполняет реквизиты в кабинете, проходит проверку в ЮKassa и получает ID получателя (account_id). Владелец площадки вносит его здесь — выплаты включатся, и товары появятся на витрине, если поставщик не приостановлен и не заблокирован.
       </p>
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && <Alert tone="error" onRetry={rows ? undefined : load}>{error}</Alert>}
       <div className={s.tableCard}>
         <table className={s.table}>
           <thead>

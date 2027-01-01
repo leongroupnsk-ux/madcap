@@ -25,13 +25,15 @@ export function SupplierReviews({ productId }: { productId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    api<Data>(`/supplier/products/${productId}/reviews`)
-      .then(setData)
-      .catch(() => undefined);
-  }, [productId]);
+  const load = () => api<Data>(`/supplier/products/${productId}/reviews`).then((d) => (setData(d), setError(null))).catch(() => setError('Не удалось загрузить отзывы'));
+  useEffect(() => void load(), [productId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!data) return null;
+  if (!data)
+    return error ? (
+      <div style={{ marginTop: 16 }}>
+        <Alert tone="error" onRetry={load}>{error}</Alert>
+      </div>
+    ) : null;
   return (
     <section className={s.panel} style={{ marginTop: 16 }} aria-labelledby={`${id}-h`}>
       <h2 id={`${id}-h`}>

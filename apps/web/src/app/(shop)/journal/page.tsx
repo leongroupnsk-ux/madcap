@@ -4,7 +4,7 @@ import Link from 'next/link';
 import j from '@/components/shop/journal.module.css';
 import { SITE_URL, pubDate, type JournalItem } from '@/lib/catalog';
 import { JOURNAL_SIZES, imgSet } from '@/lib/image';
-import { serverApi } from '@/lib/server-api';
+import { pageData } from '@/lib/server-api';
 
 export const metadata: Metadata = {
   title: 'Журнал',
@@ -15,7 +15,7 @@ export const revalidate = 300;
 
 /** Лента журнала — кадр .Articles: статьи и подборки (подборки — на мятном фоне). */
 export default async function JournalPage() {
-  const items = (await serverApi<JournalItem[]>('/journal')).data ?? [];
+  const items = await pageData<JournalItem[]>('/journal');
   return (
     <section className={j.page}>
       <div className="eyebrow">Полезное</div>

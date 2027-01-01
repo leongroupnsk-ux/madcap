@@ -1,3 +1,5 @@
+import { cut } from '@aesculap/shared';
+
 /**
  * Разбор поисковой строки каталога: нормализация, синонимы, исправление опечаток по словарю витрины.
  * Сам поиск (SQL) — в CatalogService.searchIds; здесь только чистые функции, их удобно тестировать.
@@ -21,7 +23,7 @@ export function swapLayout(text: string): string {
 
 /** Нижний регистр, ё → е, одиночные пробелы, не длиннее 100 символов. */
 export function normalizeQuery(q: string): string {
-  return q.toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim().slice(0, 100);
+  return cut(q.toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim(), 100);
 }
 
 /**

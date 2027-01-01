@@ -3,11 +3,11 @@
 import { LEGAL_DOCS, OPERATOR_TOKENS, type LegalSlug, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import e from '@/app/supplier/(cabinet)/content/editor.module.css';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 
 type Version = { version: number; label: string; title: string; html: string; note: string; publishedAt: string; by: string };
 
@@ -25,7 +25,8 @@ const TOOLS: [string, string, string?][] = [
 async function codeDraft(slug: string): Promise<string> {
   const html = await fetch(`/legal/${slug}`, { cache: 'no-store' }).then((r) => r.text());
   const body = new DOMParser().parseFromString(html, 'text/html').querySelector('[data-legal-body]');
-  if (!body) return '';
+  // Пустой редактор читался бы как «текста нет», и его можно было бы опубликовать
+  if (!body) throw new Error('на странице документа нет его текста');
   body.querySelectorAll('mark').forEach((m) => m.replaceWith(m.textContent ?? ''));
   return body.innerHTML;
 }
@@ -40,19 +41,19 @@ export default function AdminLegalDocPage() {
   const [viewing, setViewing] = useState<Version | null>(null);
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
 
-  useEffect(() => {
-    void (async () => {
-      try {
-        const h = await api<Version[]>(`/admin/legal/${slug}`);
-        setVersions(h);
-        setTitle(h[0]?.title ?? LEGAL_DOCS[slug]);
-        const html = h[0]?.html ?? (await codeDraft(slug));
-        if (editor.current) editor.current.innerHTML = html;
-      } catch (err) {
-        setMsg({ tone: 'error', text: isApiError(err) ? err.message : 'Ошибка' });
-      }
-    })();
+  const load = useCallback(async () => {
+    try {
+      const h = await api<Version[]>(`/admin/legal/${slug}`);
+      const html = h[0]?.html ?? (await codeDraft(slug));
+      setVersions(h);
+      setTitle(h[0]?.title ?? LEGAL_DOCS[slug]);
+      if (editor.current) editor.current.innerHTML = html;
+      setMsg(null);
+    } catch (err) {
+      setMsg({ tone: 'error', text: errorText(err) });
+    }
   }, [slug]);
+  useEffect(() => void load(), [load]);
 
   const publish = async () => {
     setMsg(null);
@@ -80,10 +81,12 @@ export default function AdminLegalDocPage() {
           <a className={s.link} href={`/legal/${slug}`} target="_blank" rel="noreferrer" style={{ alignSelf: 'center' }}>
             Открыть на сайте ↗
           </a>
-          <Button onClick={publish}>Опубликовать версию</Button>
+          <Button onClick={publish} disabled={!versions}>
+            Опубликовать версию
+          </Button>
         </div>
       </div>
-      {msg && <Alert tone={msg.tone}>{msg.text}</Alert>}
+      {msg && <Alert tone={msg.tone} onRetry={versions ? undefined : load}>{msg.text}</Alert>}
       <div className={s.detail} style={{ marginTop: 16 }}>
         <section className={s.panel} style={{ minWidth: 0 }}>
           <div style={{ display: 'grid', gap: 12 }}>

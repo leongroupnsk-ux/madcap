@@ -6,7 +6,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert, Button } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 
 export type OrderRow = {
   id: string; number: string; createdAt: string; paidAt: string | null; status: string; overdue: boolean; shipBy: string | null; returnAction: boolean;
@@ -42,12 +42,15 @@ export function OrdersTable() {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [printing, setPrinting] = useState<string | null>(null);
 
-  const load = useCallback(() => {
-    api<{ items: OrderRow[] }>(`/supplier/orders?status=${status}&q=${encodeURIComponent(params.get('q') ?? '')}`)
-      .then((r) => setRows(r.items))
-      .catch((e) => setError(isApiError(e) ? e.message : 'Не удалось загрузить заказы'));
-  }, [status, params]);
-  useEffect(load, [load]);
+  const load = useCallback(
+    () =>
+      api<{ items: OrderRow[] }>(`/supplier/orders?status=${status}&q=${encodeURIComponent(params.get('q') ?? '')}`)
+        .then((r) => (setRows(r.items), setError(null)))
+        // Прежние строки — не про этот фильтр
+        .catch((e) => (setRows(null), setError(errorText(e)))),
+    [status, params],
+  );
+  useEffect(() => void load(), [load]);
   // Выбор — только среди видимых строк с накладной
   const printable = (rows ?? []).filter((r) => r.hasWaybill);
   const selected = printable.filter((r) => picked.has(r.id));
@@ -135,7 +138,7 @@ export function OrdersTable() {
           ))}
         </select>
       </div>
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && <Alert tone="error" onRetry={rows ? undefined : load}>{error}</Alert>}
       {/* Массовая печать: накладные/этикетки СДЭК одним PDF и акт приёма-передачи для курьера */}
       <div className={s.printBar} role="group" aria-label="Массовая печать">
         <label className={s.printAll}>

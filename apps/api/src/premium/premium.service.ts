@@ -187,7 +187,7 @@ export class PremiumService {
 
   async list(status?: string) {
     // «Ждут ответа» — то же условие, что у счётчика в меню: новые и те, где клиент написал
-    const where = status === 'waiting' ? WAITING.lead : status && status in PREMIUM_LEAD_STATUSES ? { status: status as PremiumLeadStatus } : {};
+    const where = status === 'waiting' ? WAITING.lead : status && Object.hasOwn(PREMIUM_LEAD_STATUSES, status) ? { status: status as PremiumLeadStatus } : {};
     const [rows, counts, unreadTotal, waiting] = await Promise.all([
       this.prisma.premiumLead.findMany({ where, orderBy: { createdAt: 'desc' }, take: 200 }),
       this.prisma.premiumLead.groupBy({ by: ['status'], _count: true }),

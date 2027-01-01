@@ -4,7 +4,7 @@ import { formatRub, dateTimeRu } from '@aesculap/shared/format';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 
 type Overview = {
   mode: { mode: 'split' | 'registry'; reason: string | null; since: string | null };
@@ -21,10 +21,9 @@ export function Registry() {
   const [ov, setOv] = useState<Overview | null>(null);
   const [reason, setReason] = useState('');
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
-  useEffect(() => {
-    api<Overview>('/admin/payouts/registry').then(setOv).catch((e) => setMsg({ tone: 'error', text: isApiError(e) ? e.message : 'Ошибка' }));
-  }, []);
-  if (!ov) return msg ? <Alert tone="error">{msg.text}</Alert> : null;
+  const load = () => api<Overview>('/admin/payouts/registry').then((x) => (setOv(x), setMsg(null))).catch((e) => setMsg({ tone: 'error', text: errorText(e) }));
+  useEffect(() => void load(), []);
+  if (!ov) return msg ? <Alert tone="error" onRetry={load}>{msg.text}</Alert> : null;
 
   const run = async (fn: () => Promise<Overview>, ok: string) => {
     setMsg(null);

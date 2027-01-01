@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import s from '@/components/supplier/cabinet.module.css';
-import { serverApi } from '@/lib/server-api';
+import { pageData } from '@/lib/server-api';
 import { requireSupplier } from '@/lib/supplier-session';
 import { Analytics, type AnalyticsData } from './Analytics';
 
@@ -24,6 +24,5 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
       </div>
     );
   const days = (await searchParams).days === '90' ? 90 : 30;
-  const res = await serverApi<AnalyticsData>(`/supplier/analytics?days=${days}`);
-  return <Analytics data={res.data} days={days} />;
+  return <Analytics data={await pageData<AnalyticsData>(`/supplier/analytics?days=${days}`)} days={days} />;
 }

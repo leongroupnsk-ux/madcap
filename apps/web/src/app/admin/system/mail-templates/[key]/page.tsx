@@ -6,7 +6,7 @@ import { useParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 
 type View = {
   key: string; group: string; title: string; description: string;
@@ -35,9 +35,8 @@ export default function MailTemplatePage() {
     setSubject(x.subject);
     setText(x.text);
   };
-  useEffect(() => {
-    api<View>(`/admin/system/mail-templates/${key}`).then(apply).catch((e) => setMsg({ tone: 'error', text: isApiError(e) ? e.message : 'Ошибка' }));
-  }, [key]);
+  const load = () => api<View>(`/admin/system/mail-templates/${key}`).then((x) => (apply(x), setMsg(null))).catch((e) => setMsg({ tone: 'error', text: errorText(e) }));
+  useEffect(() => void load(), [key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async <T,>(fn: () => Promise<T>, ok?: string) => {
     setBusy(true);
@@ -72,7 +71,7 @@ export default function MailTemplatePage() {
     });
   };
 
-  if (!v) return msg ? <Alert tone={msg.tone}>{msg.text}</Alert> : null;
+  if (!v) return msg ? <Alert tone={msg.tone} onRetry={load}>{msg.text}</Alert> : null;
   const draft = { subject, text };
   const dirty = subject !== v.subject || text !== v.text;
 

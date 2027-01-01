@@ -1,6 +1,8 @@
+import { cut } from '@aesculap/shared/format';
 import type { Metadata } from 'next';
 import { CatalogView } from '@/components/shop/CatalogView';
 import { fetchCatalog } from '@/lib/catalog';
+import { one } from '@/lib/params';
 import { pageMissing } from '@/lib/server-api';
 
 type SP = Promise<Record<string, string | string[] | undefined>>;
@@ -9,7 +11,8 @@ export const metadata: Metadata = { title: 'Поиск', robots: { index: false,
 
 export default async function SearchPage({ searchParams }: { searchParams: SP }) {
   const sp = await searchParams;
-  const q = typeof sp.q === 'string' ? sp.q.trim() : '';
+  // Длиннее ста знаков каталог не ищет — столько и показываем
+  const q = cut(one(sp.q)?.trim() ?? '', 100);
   const res = await fetchCatalog(sp);
   if (!res.data) pageMissing(res.status);
   return (

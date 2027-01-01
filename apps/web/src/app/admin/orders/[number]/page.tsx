@@ -5,11 +5,11 @@ import {
 } from '@aesculap/shared';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useEffect, useState, useRef } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { ApproveReturn } from '@/components/returns/ApproveReturn';
 import { Alert, Button, Field, Modal } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 import { ParcelActions } from './ParcelActions';
 import { Recipient } from './Recipient';
 import { Journal, Letters, Notes } from './SupportPanels';
@@ -50,9 +50,8 @@ export default function AdminOrderPage() {
   // Номер формы возврата держим, пока сервер не подтвердил итог: если ответ потерялся, та же форма не вернёт деньги дважды
   const forms = useRef(new Map<number, string>());
 
-  useEffect(() => {
-    api<Order>(`/admin/orders/${number}`).then(setO).catch((e) => setError(isApiError(e) ? e.message : 'Ошибка'));
-  }, [number]);
+  const load = useCallback(() => api<Order>(`/admin/orders/${number}`).then((d) => (setO(d), setError(null))).catch((e) => setError(errorText(e))), [number]);
+  useEffect(() => void load(), [load]);
 
   /** money — итог может быть в блоке «Деньги», даже если ответ не дошёл; form — номер формы возврата */
   const run = async (fn: () => Promise<Order>, { money = false, form }: { money?: boolean; form?: number } = {}) => {
@@ -86,7 +85,7 @@ export default function AdminOrderPage() {
   };
   const refunding = refund && o?.shipments.find((x) => x.no === refund.no);
 
-  if (!o) return error ? <Alert tone="error">{error}</Alert> : null;
+  if (!o) return error ? <Alert tone="error" onRetry={load}>{error}</Alert> : null;
   return (
     <>
       <Link href="/admin/orders" className={s.link}>

@@ -6,7 +6,7 @@ import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 import { CreateOrder } from './CreateOrder';
 import { Thread, type TelegramInfo, type ThreadMessage } from './Thread';
 
@@ -36,10 +36,9 @@ export default function AdminPremiumLeadPage() {
     setComment(x.managerComment ?? '');
   };
   const reload = () => api<View>(`/admin/premium/${id}`).then(apply);
-  useEffect(() => {
-    api<View>(`/admin/premium/${id}`).then(apply).catch((e) => setMsg({ tone: 'error', text: isApiError(e) ? e.message : 'Ошибка' }));
-  }, [id]);
-  if (!d) return msg ? <Alert tone="error">{msg.text}</Alert> : null;
+  const load = () => reload().then(() => setMsg(null), (e) => setMsg({ tone: 'error', text: errorText(e) }));
+  useEffect(() => void load(), [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!d) return msg ? <Alert tone="error" onRetry={load}>{msg.text}</Alert> : null;
   const a = d.answers;
   const ct = colorTypeOf(a.skinTone, a.hair);
   const rows: [string, string][] = [

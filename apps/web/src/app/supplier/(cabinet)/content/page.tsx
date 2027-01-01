@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Badge } from '@/components/supplier/Badge';
 import s from '@/components/supplier/cabinet.module.css';
-import { serverApi } from '@/lib/server-api';
+import { pageData } from '@/lib/server-api';
 import { requireSupplier } from '@/lib/supplier-session';
 
 export const metadata: Metadata = { title: 'Контент' };
@@ -12,7 +12,7 @@ const STATUS: Record<string, string> = { draft: 'Черновик', pending: 'Н
 
 export default async function ContentPage() {
   if (!(await requireSupplier())) return null;
-  const rows = (await serverApi<Row[]>('/supplier/content')).data ?? [];
+  const rows = await pageData<Row[]>('/supplier/content');
   return (
     <>
       <div className={s.head}>

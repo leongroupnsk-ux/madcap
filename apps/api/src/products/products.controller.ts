@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { CurrentUser } from '../auth/auth.guard';
 import { ZodPipe } from '../common/zod.pipe';
 import { CurrentSupplier, SupplierAccess, type SupplierContext } from '../suppliers/supplier.guard';
-import { ProductsService, type ListQuery } from './products.service';
+import { ProductsService } from './products.service';
 
 const idsSchema = z.object({ ids: z.array(z.string().uuid()).min(1).max(500) });
 
@@ -19,8 +19,8 @@ export class ProductsController {
   constructor(private readonly products: ProductsService) {}
 
   @Get()
-  list(@CurrentSupplier() ctx: SupplierContext, @Query() query: ListQuery) {
-    return this.products.list(ctx.supplier.id, query);
+  list(@CurrentSupplier() ctx: SupplierContext, @Query('q') q?: string, @Query('status') status?: string, @Query('sort') sort?: string, @Query('page') page?: string) {
+    return this.products.list(ctx.supplier.id, { q, status, sort, page });
   }
 
   @Get('summary')

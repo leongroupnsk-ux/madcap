@@ -2,6 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
 import type { NextFunction, Request, Response } from 'express';
+import { QueryTextPipe } from './common/query.pipe';
 
 /** Общая настройка приложения — для main.ts и e2e-тестов. */
 export function setupApp(app: INestApplication): void {
@@ -20,5 +21,6 @@ export function setupApp(app: INestApplication): void {
     else next();
   });
   app.use(cookieParser());
+  app.useGlobalPipes(new QueryTextPipe());
   app.setGlobalPrefix('api');
 }

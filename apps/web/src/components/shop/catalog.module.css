@@ -26,6 +26,8 @@
   line-height: 48px;
   letter-spacing: -0.06em;
   white-space: pre-line;
+  /* В заголовке поиска — запрос целиком, в том числе сто знаков без пробела */
+  overflow-wrap: anywhere;
 }
 /* Строка чипов и сортировки между двумя тонкими линиями */
 .toolbar {

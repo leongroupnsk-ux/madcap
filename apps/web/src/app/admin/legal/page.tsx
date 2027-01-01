@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText } from '@/lib/api';
 
 type Doc = { slug: string; title: string; version: string | null; publishedAt: string | null };
 
@@ -12,9 +12,8 @@ type Doc = { slug: string; title: string; version: string | null; publishedAt: s
 export default function AdminLegalPage() {
   const [docs, setDocs] = useState<Doc[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    api<Doc[]>('/admin/legal').then(setDocs).catch((e) => setError(isApiError(e) ? e.message : 'Ошибка'));
-  }, []);
+  const load = () => api<Doc[]>('/admin/legal').then((d) => (setDocs(d), setError(null))).catch((e) => setError(errorText(e)));
+  useEffect(() => void load(), []);
   return (
     <>
       <div className={s.head}>
@@ -26,7 +25,7 @@ export default function AdminLegalPage() {
       <p className={s.muted} style={{ marginBottom: 16 }}>
         Пока документ не опубликован здесь, сайт показывает черновик из кода. Версия политики, оферты и согласия на фото записывается вместе с согласием пользователя.
       </p>
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && <Alert tone="error" onRetry={load}>{error}</Alert>}
       <section className={s.tableCard}>
         <table className={s.table}>
           <thead>

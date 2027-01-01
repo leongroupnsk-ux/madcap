@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip, Field } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 import { SupportSettings } from './SupportSettings';
 
 type Staff = { id: string; email: string; staffRole: StaffRoleId; activated: boolean; lastActiveAt: string; blocked: boolean; twoFactor: boolean };
@@ -23,9 +23,9 @@ const roleAreas = (r: StaffRoleId) =>
 /** Сотрудники, журнал действий и настройки платформы (ТЗ §8) — раздел владельца. */
 export default function AdminSystemPage() {
   const [tab, setTab] = useState<Tab>('staff');
-  const [staff, setStaff] = useState<Staff[]>([]);
+  const [staff, setStaff] = useState<Staff[] | null>(null);
   const [invite, setInvite] = useState<{ email: string; staffRole: StaffRoleId }>({ email: '', staffRole: 'support' });
-  const [log, setLog] = useState<Log[]>([]);
+  const [log, setLog] = useState<Log[] | null>(null);
   const [filter, setFilter] = useState({ action: '', actor: '' });
   const [settings, setSettings] = useState<Record<keyof PlatformSettings, string> | null>(null);
   const [security, setSecurity] = useState<StaffRoleId[] | null>(null);
@@ -33,6 +33,8 @@ export default function AdminSystemPage() {
   const [ownerExempt, setOwnerExempt] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
+  /** Не загрузилось: страница — для всех вкладок, журнал — только для своей */
+  const [failed, setFailed] = useState<{ page?: string; log?: string }>({});
 
   const run = async <T,>(fn: () => Promise<T>, ok?: string) => {
     setMsg(null);
@@ -50,20 +52,38 @@ export default function AdminSystemPage() {
     }
   };
 
-  useEffect(() => {
-    void api<Staff[]>('/admin/system/staff').then(setStaff);
-    void api<SecuritySettings>('/admin/system/settings/security').then((v) => {
-      setOwnerExempt(!v.require2faRoles.includes('owner'));
-      setSecurity([...new Set<StaffRoleId>(['owner', ...v.require2faRoles])]);
-    });
-    void api<PlatformSettings>('/admin/system/settings').then((v) => setSettings({ defaultCommissionPct: String(v.defaultCommissionPct), confirmHours: String(v.confirmHours), payMinutes: String(v.payMinutes) }));
-  }, []);
-  const loadLog = useCallback(() => {
-    void api<Log[]>(`/admin/system/audit?action=${encodeURIComponent(filter.action)}&actor=${encodeURIComponent(filter.actor)}`).then(setLog);
-  }, [filter]);
+  const load = useCallback(
+    () =>
+      Promise.all([api<Staff[]>('/admin/system/staff'), api<SecuritySettings>('/admin/system/settings/security'), api<PlatformSettings>('/admin/system/settings')]).then(
+        ([people, sec, v]) => {
+          setStaff(people);
+          setOwnerExempt(!sec.require2faRoles.includes('owner'));
+          setSecurity([...new Set<StaffRoleId>(['owner', ...sec.require2faRoles])]);
+          setSettings({ defaultCommissionPct: String(v.defaultCommissionPct), confirmHours: String(v.confirmHours), payMinutes: String(v.payMinutes) });
+          setFailed((f) => ({ ...f, page: undefined }));
+        },
+        (e) => setFailed((f) => ({ ...f, page: errorText(e) })),
+      ),
+    [],
+  );
+  useEffect(() => void load(), [load]);
+  const loadLog = useCallback(
+    () =>
+      api<Log[]>(`/admin/system/audit?action=${encodeURIComponent(filter.action)}&actor=${encodeURIComponent(filter.actor)}`).then(
+        (rows) => {
+          setLog(rows);
+          setFailed((f) => ({ ...f, log: undefined }));
+        },
+        (e) => {
+          setLog(null);
+          setFailed((f) => ({ ...f, log: errorText(e) }));
+        },
+      ),
+    [filter],
+  );
   useEffect(() => {
     if (tab !== 'audit') return;
-    const t = setTimeout(loadLog, 300);
+    const t = setTimeout(() => void loadLog(), 300);
     return () => clearTimeout(t);
   }, [tab, loadLog]);
 
@@ -92,6 +112,8 @@ export default function AdminSystemPage() {
         ))}
       </div>
       {msg && <Alert tone={msg.tone}>{msg.text}</Alert>}
+      {tab !== 'audit' && failed.page && <Alert tone="error" onRetry={load}>{failed.page}</Alert>}
+      {tab === 'audit' && failed.log && <Alert tone="error" onRetry={loadLog}>{failed.log}</Alert>}
 
       {tab === 'staff' && (
         <>
@@ -133,7 +155,7 @@ export default function AdminSystemPage() {
                 </tr>
               </thead>
               <tbody>
-                {staff.map((u) => (
+                {staff?.map((u) => (
                   <tr key={u.id}>
                     <td>
                       <b>{u.email}</b>
@@ -202,7 +224,7 @@ export default function AdminSystemPage() {
                 </tr>
               </thead>
               <tbody>
-                {log.map((r) => (
+                {log?.map((r) => (
                   <tr key={r.id}>
                     <td className={s.muted} style={{ whiteSpace: 'nowrap' }}>
                       {dateTimeRu(r.at, { dateStyle: 'short', timeStyle: 'medium' })}
@@ -222,7 +244,7 @@ export default function AdminSystemPage() {
                 ))}
               </tbody>
             </table>
-            {log.length === 0 && <p className={s.empty}>Записей не найдено.</p>}
+            {log?.length === 0 && <p className={s.empty}>Записей не найдено.</p>}
           </section>
         </>
       )}
@@ -248,7 +270,7 @@ export default function AdminSystemPage() {
 
       {tab === 'settings' && <SupportSettings />}
 
-      {tab === 'settings' && security && (
+      {tab === 'settings' && security && staff && (
         <section className={s.panel} style={{ marginTop: 16, maxWidth: 560 }}>
           <h2>Безопасность</h2>
           <p className={s.muted}>

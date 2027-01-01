@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert, Button } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 import { PhaseBadge, conditionsText, type Promo } from '../shared';
 
 type Item = { productId: string; title: string; sku: string; thumbUrl: string | null; price: number; discountPct: number | null; salePrice: number | null; status: string; rejectReason: string | null };
@@ -25,13 +25,10 @@ export function PromotionProducts({ id, baseBp, embedded }: { id: string; baseBp
     setData(d);
     setDraft(Object.fromEntries(d.items.map((i) => [i.productId, { on: i.status !== 'none', pct: String(i.discountPct ?? d.promotion.minDiscountPct) }])));
   };
-  useEffect(() => {
-    api<Data>(`/supplier/promotions/${id}`)
-      .then(apply)
-      .catch((e) => setError(isApiError(e) ? e.message : 'Не удалось загрузить акцию'));
-  }, [id]);
+  const load = () => api<Data>(`/supplier/promotions/${id}`).then((d) => (apply(d), setError(null))).catch((e) => setError(errorText(e)));
+  useEffect(() => void load(), [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!data) return error ? <Alert tone="error">{error}</Alert> : null;
+  if (!data) return error ? <Alert tone="error" onRetry={load}>{error}</Alert> : null;
   const p = data.promotion;
   const open = p.acceptsApplications;
 

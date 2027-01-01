@@ -2,7 +2,7 @@ import { canAccess, formatRub, plural, type StaffArea } from '@aesculap/shared';
 import Link from 'next/link';
 import s from '@/components/admin/admin.module.css';
 import { Alert } from '@/components/ui';
-import { serverApi } from '@/lib/server-api';
+import { pageMissing, serverApi } from '@/lib/server-api';
 import { getSessionUserOrFail } from '@/lib/session';
 import d from './dashboard.module.css';
 import { RefreshButton } from './RefreshButton';
@@ -127,12 +127,13 @@ function PeriodTile({ label, p }: { label: string; p: Period }) {
 export default async function AdminDashboardPage() {
   const { data, status } = await serverApi<Dashboard>('/admin/dashboard');
   if (!data) {
+    if (status !== 403) pageMissing(status);
     return (
       <>
         <div className={s.head}>
           <h1>Дашборд платформы</h1>
         </div>
-        <Alert tone="error">{status === 403 ? 'Раздел недоступен для вашей роли' : 'Не удалось загрузить данные — обновите страницу'}</Alert>
+        <Alert tone="error">Раздел недоступен для вашей роли</Alert>
       </>
     );
   }

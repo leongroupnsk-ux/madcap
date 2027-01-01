@@ -1,5 +1,6 @@
 import { dateRu } from '@aesculap/shared/format';
 import 'server-only';
+import { CATALOG_PARAMS } from './catalog-params';
 import type { ImageSet } from './image';
 import { serverApi } from './server-api';
 
@@ -84,20 +85,19 @@ export type ProductDetails = {
 
 export type JournalItem = { kind: 'article' | 'collection'; slug: string; title: string; lead: string | null; author: string; publishedAt: string; coverUrl: string | null; cover?: ImageSet | null; count: number };
 
+/** Строка запроса каталога: только то, что он понимает */
 export function toQuery(params: Record<string, string | string[] | undefined>) {
   const q = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
+  for (const k of CATALOG_PARAMS) {
+    const v = params[k];
     if (v === undefined || v === '') continue;
     (Array.isArray(v) ? v : [v]).forEach((x) => q.append(k, x));
   }
   return q;
 }
 
-/** Параметры, которые понимает каталог: метки рекламы и прочее из адреса страницы в API не передаются */
-const CATALOG_PARAMS = ['category', 'q', 'gender', 'size', 'color', 'brand', 'specialty', 'height', 'priceFrom', 'priceTo', 'sale', 'fit', 'sort', 'page', 'perPage'];
-
 export async function fetchCatalog(params: Record<string, string | string[] | undefined>) {
-  return serverApi<CatalogList>(`/catalog/products?${toQuery(Object.fromEntries(CATALOG_PARAMS.map((k) => [k, params[k]])))}`);
+  return serverApi<CatalogList>(`/catalog/products?${toQuery(params)}`);
 }
 
 /** Абсолютный адрес сайта для canonical, sitemap и разметки. */
