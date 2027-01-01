@@ -1,9 +1,10 @@
 import { cut } from '@aesculap/shared';
 import type { INestApplication } from '@nestjs/common';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RedisService } from '../src/common/redis.service';
-import { bootApp, type Agent } from './helpers';
+import { PartnerApiService } from '../src/partner/partner-api.service';
+import { ORIGIN, agent, bootApp, type Agent } from './helpers';
 import { makeShop, type Shop } from './shop';
 
 const EMOJI = encodeURIComponent('🩺');
@@ -132,11 +133,60 @@ describe('неверные параметры в адресе', () => {
     expect(bad).toEqual([]);
   }, 120_000);
 
+  it('сверка с платёжкой: дата, которой нет в календаре магазина, — 400', async () => {
+    const day = async (q: string) => (await shop.admin.get(`/api/admin/orders/reconcile?${q}`)).status;
+    for (const v of ['0000-01', '0001-01-01', '-271822-01-01', '%2B275760-01-01', '%2B012000-01-01', '3', 'вчера']) {
+      const d = v === 'вчера' ? encodeURIComponent(v) : v;
+      expect([await day(`to=${d}`), await day(`from=${d}`)], v).toEqual([400, 400]);
+    }
+    expect([await day(''), await day('from=2026-12-01&to=2027-01-01')]).toEqual([200, 200]);
+  });
+
+  it('повтор параметра со значением по умолчанию — тоже первое значение', async () => {
+    const body = async (a: Agent, path: string) => (await a.get(`/api/${path}`).expect(200)).body;
+    const emails = (rows: { email: string }[]) => rows.map((u) => u.email);
+    expect(emails(await body(shop.admin, 'admin/users?q=buyer&q=zzz'))).toEqual(['buyer@example.ru']);
+    expect((await body(shop.admin, 'admin/storefront/products?q=костюм&q=zzz')).map((p: { title: string }) => p.title)).toEqual(['Костюм']);
+    const { id: productId } = await shop.prisma.product.findUniqueOrThrow({ where: { slug } });
+    const { id: userId } = await shop.prisma.user.findUniqueOrThrow({ where: { email: 'buyer@example.ru' } });
+    await shop.prisma.review.create({ data: { productId, userId, authorName: 'Елена', rating: 5, fit: 'true_to_size', text: 'Хороший костюм', status: 'approved' } });
+    expect((await body(shop.admin, 'admin/reviews?status=approved&status=pending')).items).toHaveLength(1);
+    expect((await body(shop.buyer, `catalog/favorites?ids=${productId}&ids=x`)).items).toHaveLength(1);
+
+    const { key } = (await shop.supA.agent.post('/api/supplier/api-keys').set('Origin', ORIGIN).send({ name: 'склад' }).expect(201)).body as { key: string };
+    await shop.paid();
+    const orders = (q: string) => agent(app).get(`/api/partner/v1/orders?${q}`).set('Authorization', `Bearer ${key}`);
+    expect((await orders('status=new&status=x').expect(200)).body).toEqual((await orders('status=new').expect(200)).body);
+    // Сколько строк просить у базы: целое от 1 до 100, что бы ни написали
+    const asked = vi.spyOn(app.get(PartnerApiService), 'listOrders');
+    for (const limit of ['1.5', '0.5', '1&limit=x', '0', '-1', '1e999', 'x']) expect((await orders(`limit=${limit}`)).status, limit).toBe(200);
+    expect(asked.mock.calls.map(([, , n]) => n)).toEqual([1, 1, 1, 100, 1, 100, 100]);
+    asked.mockRestore();
+  });
+
   it('обрезка не оставляет половину эмодзи', () => {
     expect(cut('a🩺', 2)).toBe('a');
     expect(cut('a🩺', 3)).toBe('a🩺');
     expect(cut('🩺🩺', 3)).toBe('🩺');
     expect(cut('обычный текст', 7)).toBe('обычный');
+  });
+
+  it('половина эмодзи и нулевой символ в теле запроса — 400, а целый эмодзи сохраняется', async () => {
+    const save = (name: string) => shop.buyer.put('/api/me/profile').set('Origin', ORIGIN).send({ name });
+    for (const bad of ['Анна \ud83d', '\ude42 Анна', 'Анна\0']) {
+      const res = await save(bad);
+      expect([res.status, res.body.message], JSON.stringify(bad)).toEqual([400, 'Недопустимый символ в тексте']);
+    }
+    expect((await save('Анна 🩺')).body.name).toBe('Анна 🩺');
+    // Уведомление платёжки проверяет тело само. Остальное в нём как прежде: незнакомый платёж принимаем и записываем
+    const hook = async (event: unknown, object: unknown) => (await agent(app).post('/api/payments/webhook').send({ type: 'notification', event, object })).status;
+    for (const bad of ['x\0', 'x\ud83d']) {
+      expect([await hook(`payment.${bad}`, { id: 'p-1' }), await hook('payment.succeeded', { id: bad }), await hook('payment.succeeded', { id: 'p-1', payment_id: bad }), await hook('refund.succeeded', { id: bad })], JSON.stringify(bad)).toEqual([400, 400, 400, 400]);
+    }
+    expect([await hook(5, { id: 'p-1' }), await hook('', { id: 'p-1' }), await hook('payment.succeeded', null), await hook('payment.succeeded', { id: 5 })]).toEqual([400, 400, 400, 400]);
+    expect(await shop.prisma.webhookEvent.count({ where: { objectId: { startsWith: 'p-1' } } })).toBe(0);
+    expect(await hook('deal.closed', { id: 'd-1' })).toBe(200);
+    expect(await shop.prisma.webhookEvent.count({ where: { objectId: 'd-1' } })).toBe(1);
   });
 
   it('десятки значений, длинный запрос и огромный номер страницы — без секунд ожидания', async () => {

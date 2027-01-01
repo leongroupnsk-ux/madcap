@@ -9,7 +9,7 @@ import { PrismaService } from '../common/prisma.service';
 import { SettingsService } from '../common/settings.service';
 import { StorageService } from '../common/storage.service';
 import { effective, shown } from '../promotions/price';
-import { visibleWhere } from '../storefront/catalog.service';
+import { openPages, visibleWhere } from '../storefront/catalog.service';
 import { PHOTOS, photosFor, thumbKey } from '../storefront/media-pick';
 import { covers, isBody, looks, notesOf, put, reasons, refill, scoreOf, type Ask, type Buyer, type Cand, type Kind, type Look, type Pools } from './capsule-engine';
 
@@ -370,7 +370,7 @@ export class CapsuleService {
     const [p, all] = await Promise.all([this.profile(user.id), this.saved(user.id)]);
     const capsule = this.pick(all, variantNo);
     const { ask, buyer } = await this.ask(p!, await this.settings.capsuleWeights());
-    const live = await this.live(capsule.items, p!);
+    const [live, open] = await Promise.all([this.live(capsule.items, p!), openPages(this.prisma, capsule.items.map((i) => i.product?.slug))]);
     const empty: string[] = capsule.items.filter((i) => !i.variantId).flatMap((i) => covers(i.slot as CapsuleSlotId));
     const items = await Promise.all(
       capsule.items.map(async (it) => {
@@ -381,7 +381,7 @@ export class CapsuleService {
           notes: c ? notesOf(c, buyer, fitsSize) : [],
           // Пустое место: почему и не появилась ли вещь с тех пор. deleted — вещь была, но её убрали из каталога
           gap: it.variantId ? null : { reason: it.gap ?? 'deleted', appeared: it.gap === 'budget' || it.gap === 'shoe_size' ? false : await this.exists(p!, covers(it.slot as CapsuleSlotId)[0], isWhole(it.slot, empty)) },
-          product: it.product && { id: it.product.id, slug: it.product.slug, title: it.product.title, brand: it.product.brand.name, image: this.storage.publicUrl(thumbKey(photo ?? undefined)), imageSet: this.storage.cardSet(photo?.storageKey) },
+          product: it.product && { id: it.product.id, slug: it.product.slug, onSite: open.has(it.product.slug), title: it.product.title, brand: it.product.brand.name, image: this.storage.publicUrl(thumbKey(photo ?? undefined)), imageSet: this.storage.cardSet(photo?.storageKey) },
           variant: it.variant && { id: it.variant.id, size: it.variant.size, heightRange: it.variant.heightRange, color: it.variant.color.name, colorHex: it.variant.color.hex, ...shown(it.variant), stock: it.variant.available },
         };
       }),

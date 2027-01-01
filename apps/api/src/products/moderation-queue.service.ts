@@ -24,8 +24,8 @@ const ROW = {
 } satisfies Prisma.ProductInclude;
 type Row = Prisma.ProductGetPayload<{ include: typeof ROW }>;
 
-/** Есть ли у товара страница на сайте. Остаток не важен: раскупленный товар покупатель тоже может открыть */
-const onSite = (p: { moderationStatus: string; supplier: Row['supplier'] }) => p.moderationStatus === 'published' && !notShown('Товар', { supplier: p.supplier, stocked: true });
+/** Есть ли у товара страница на сайте (правило — listedWhere). Остаток не важен: раскупленный товар покупатель тоже может открыть, а совсем без вариантов — нет */
+const onSite = (p: { moderationStatus: string; supplier: Row['supplier']; variants: unknown[] }) => p.moderationStatus === 'published' && p.variants.length > 0 && !notShown('Товар', { supplier: p.supplier, stocked: true });
 
 type Names = { brands: Map<string, string>; categories: Map<string, string>; specialties: Map<string, string> };
 type Past = { takedown: boolean; reason: string; at: Date };

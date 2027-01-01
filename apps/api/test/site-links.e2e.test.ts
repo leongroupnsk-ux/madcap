@@ -28,7 +28,10 @@ describe('ссылки на товар, которого может уже не 
     ({ number } = await shop.paid());
     await prisma.review.create({ data: { productId: variant.productId, userId: buyer.id, authorName: 'Елена', rating: 5, fit: 'true_to_size', text: 'Хороший костюм', status: 'pending' } });
     await prisma.restockSubscription.create({ data: { variantId: va, userId: buyer.id, email: buyer.email } });
-    await prisma.capsule.create({ data: { userId: buyer.id, variantNo: 1, total: 400000, items: { create: { slot: 'top', productId: variant.productId, variantId: va } } } });
+    // Капсула собрана по нынешним правилам и после анкеты: иначе её пересоберут при открытии, и снятой вещи в ней уже не будет
+    await prisma.buyerProfile.create({ data: { userId: buyer.id, gender: 'female', heightCm: 172, sizeTop: 'M', sizeBottom: 'M', budgetRange: '10_15', quizCompletedAt: new Date() } });
+    await prisma.category.update({ where: { slug: 'kostyumy' }, data: { slot: 'suit' } });
+    await prisma.capsule.create({ data: { userId: buyer.id, variantNo: 1, engine: 2, total: 400000, items: { create: { slot: 'suit', productId: variant.productId, variantId: va } } } });
     stylistId = (await prisma.stylistRequest.create({ data: { userId: buyer.id, question: 'Подойдёт ли мне костюм?', sharePhotos: false } })).id;
     const item = { slot: 'top', slotLabel: 'Верх', variantId: va, slug: variant.product.slug, title: 'Костюм', brand: 'МедТекс', color: 'Белый', size: 'M', price: 400000, oldPrice: null };
     leadId = (await prisma.premiumLead.create({ data: { name: 'Анна', phone: '+79990000000', contact: 'phone', capsule: { variantNo: 1, title: 'Капсула', size: 'M', total: 400000, budget: null, items: [item] } as Prisma.InputJsonValue, answers: {} } })).id;
@@ -53,9 +56,10 @@ describe('ссылки на товар, которого может уже не 
       moderationCard: (await get(`/admin/moderation/products/${productId}`, admin)).onSite,
       stylist: stylist.find((i) => i.title === 'Костюм')?.slug === product.slug,
       premium: (await get(`/admin/premium/${leadId}`, admin)).capsule.items[0].onSite,
+      capsule: (await get('/me/capsule', buyer)).items.find((i: { product: { title: string } | null }) => i.product?.title === 'Костюм')?.product.onSite,
     };
   };
-  const every = (value: boolean) => Object.fromEntries(['page', 'order', 'cart', 'review', 'restock', 'reviewQueue', 'moderationList', 'moderationCard', 'stylist', 'premium'].map((k) => [k, value]));
+  const every = (value: boolean) => Object.fromEntries(['page', 'order', 'cart', 'review', 'restock', 'reviewQueue', 'moderationList', 'moderationCard', 'stylist', 'premium', 'capsule'].map((k) => [k, value]));
   const product = (data: Prisma.ProductUpdateManyMutationInput) => shop.prisma.product.updateMany({ where: { supplierId: shop.supA.supplierId }, data });
   const supplier = (data: Prisma.SupplierUpdateInput) => shop.prisma.supplier.update({ where: { id: shop.supA.supplierId }, data });
 
@@ -73,8 +77,23 @@ describe('ссылки на товар, которого может уже не 
     expect(await links()).toEqual(every(false));
   });
 
+  it('раскупленный — страница есть, и ссылка остаётся везде', async () => {
+    await shop.prisma.productVariant.updateMany({ data: { stock: 0 } });
+    expect(await links()).toEqual(every(true));
+    expect((await get('/me/capsule', shop.buyer)).items[0]).toMatchObject({ unavailable: true, product: { onSite: true } });
+  });
+
+  it('у опубликованного товара не осталось вариантов — страницы нет, модератору ссылку не предлагаем', async () => {
+    const { productId, product: p } = await shop.prisma.productVariant.findUniqueOrThrow({ where: { id: shop.va }, include: { product: true } });
+    await shop.prisma.productVariant.deleteMany({ where: { productId } });
+    expect((await agent(app).get(`/api/catalog/products/${p.slug}`)).status).toBe(404);
+    const row = ((await get('/admin/moderation?tab=live', shop.admin)).items as { productId: string; onSite: boolean }[]).find((i) => i.productId === productId);
+    expect([row?.onSite, (await get(`/admin/moderation/products/${productId}`, shop.admin)).onSite]).toEqual([false, false]);
+  });
+
   it('название товара без ссылки остаётся', async () => {
     await product({ moderationStatus: 'hidden' });
+    expect((await get('/me/capsule', shop.buyer)).items[0]).toMatchObject({ unavailable: true, product: { title: 'Костюм', onSite: false } });
     expect((await get(`/admin/stylist/${stylistId}`, shop.admin)).capsule[0]).toMatchObject({ title: 'Костюм', slug: null });
     expect((await get(`/orders/${number}`, shop.buyer)).shipments[0].items[0].title).toBe('Костюм');
   });

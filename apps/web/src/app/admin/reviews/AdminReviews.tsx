@@ -26,14 +26,18 @@ const when = (d: string) => dateTimeRu(d, { day: 'numeric', month: 'short', hour
 /** Отзывы в разделе модерации: одобрение публикует отзыв и сбрасывает кэш каталога, отказ — с причиной (уходит покупателю письмом) */
 export function AdminReviews() {
   const [tab, setTab] = useState<Status>('pending');
-  const [data, setData] = useState<Queue | null>(null);
+  const [items, setItems] = useState<Item[] | null>(null);
+  /** Счётчики от вкладки не зависят и при сбое списка остаются. null — ещё не загрузились: «· 0» было бы неправдой */
+  const [counts, setCounts] = useState<Queue['counts'] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reject, setReject] = useState<{ id: string; reason: string } | null>(null);
 
   const load = useCallback(async () => {
-    setData(await api<Queue>(`/admin/reviews?status=${tab}`));
+    const r = await api<Queue>(`/admin/reviews?status=${tab}`);
+    setItems(r.items);
+    setCounts(r.counts);
   }, [tab]);
-  const first = useCallback(() => load().then(() => setError(null), (e) => (setData(null), setError(errorText(e)))), [load]);
+  const first = useCallback(() => load().then(() => setError(null), (e) => (setItems(null), setError(errorText(e)))), [load]);
   useEffect(() => void first(), [first]);
 
   const run = async (fn: () => Promise<unknown>) => {
@@ -53,19 +57,20 @@ export function AdminReviews() {
       <div className={s.head}>
         <div>
           <div className="eyebrow">Админка</div>
-          <h1>Модерация отзывов · {data?.counts.pending ?? 0}</h1>
+          <h1>Модерация отзывов{counts && ` · ${counts.pending ?? 0}`}</h1>
         </div>
       </div>
       <div className={s.chips} role="group" aria-label="Статус отзывов">
         {TABS.map(([st, label]) => (
           <Chip key={st} active={tab === st} onClick={() => setTab(st)}>
-            {label} · {data?.counts[st] ?? 0}
+            {label}
+            {counts && ` · ${counts[st] ?? 0}`}
           </Chip>
         ))}
       </div>
-      {error && <Alert tone="error" onRetry={data ? undefined : first}>{error}</Alert>}
+      {error && <Alert tone="error" onRetry={items ? undefined : first}>{error}</Alert>}
       <div style={{ display: 'grid', gap: 12 }}>
-        {data?.items.map((r) => (
+        {items?.map((r) => (
           <section key={r.id} className={s.panel} aria-label={`Отзыв ${r.author} о товаре ${r.product.title}`}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
               <div>
@@ -112,7 +117,7 @@ export function AdminReviews() {
             </div>
           </section>
         ))}
-        {data && !data.items.length && (
+        {items && !items.length && (
           <div className={`${s.tableCard} ${s.empty}`}>
             {tab === 'pending' ? 'Очередь пуста.' : 'Здесь пока ничего нет.'}
           </div>

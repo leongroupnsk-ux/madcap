@@ -51,7 +51,7 @@ export class PartnerApiController {
   @Get('orders')
   orders(@CurrentPartner() p: PartnerContext, @Query('status') status = 'action', @Query('limit') limit = '100') {
     if (!(PARTNER_ORDER_FILTERS as readonly string[]).includes(status)) throw new BadRequestException({ message: `status — одно из: ${PARTNER_ORDER_FILTERS.join(', ')}` });
-    const n = Math.min(100, Math.max(1, Number(limit) || 100));
+    const n = Math.floor(Math.min(100, Math.max(1, Number(limit) || 100)));
     return this.api.listOrders(p, status as (typeof PARTNER_ORDER_FILTERS)[number], n);
   }
 

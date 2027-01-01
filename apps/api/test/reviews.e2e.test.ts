@@ -103,6 +103,15 @@ describe('отзывы: право на отзыв, модерация, витр
     expect((await prisma.review.findUniqueOrThrow({ where: { id: created.body.id } })).text).toBe('Отличный костюм, ткань плотная.');
   });
 
+  it('длинное имя в отзыве обрезается, не оставляя половину эмодзи', async () => {
+    const p = await product('Костюм эмодзи');
+    await order('buyer@example.ru', p);
+    await buyer.put('/api/me/profile').set('Origin', ORIGIN).send({ name: `${'а'.repeat(39)}🩺` }).expect(200);
+    const res = await buyer.post('/api/me/reviews').set('Origin', ORIGIN).send(review(p.id));
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    expect((await prisma.review.findUniqueOrThrow({ where: { id: res.body.id } })).authorName).toBe('а'.repeat(39));
+  });
+
   it('модерация: очередь только для модерации, одобрение и отказ с причиной, аудит, статус в профиле', async () => {
     const p = await product('Костюм модерация');
     await order('buyer@example.ru', p);

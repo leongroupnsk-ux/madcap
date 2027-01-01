@@ -7,7 +7,7 @@ import { AuthGuard, CurrentUser } from '../auth/auth.guard';
 import { PrismaService } from '../common/prisma.service';
 import { AlertService } from '../common/alert.service';
 import { RateLimitService } from '../common/rate-limit.service';
-import { ZodPipe } from '../common/zod.pipe';
+import { ZodPipe, unstorable } from '../common/zod.pipe';
 import { config } from '../config';
 import { FakePaymentsProvider } from '../payments/fake.provider';
 import { CartService } from './cart.service';
@@ -166,22 +166,23 @@ export class OrdersController {
   async paymentWebhook(@Req() req: Request, @Body() body: { event?: string; object?: { id?: string; payment_id?: string } }) {
     if (this.orders.payments.name === 'yookassa' && config.isProd && !fromYooKassa(req.ip ?? '')) throw new ForbiddenException();
     // У refund.* нужен id самого возврата: по одному платежу их бывает несколько
-    const id = body?.event?.startsWith('refund.') ? body.object?.id : (body?.object?.payment_id ?? body?.object?.id);
-    if (typeof id !== 'string' || !body.event) throw new BadRequestException();
+    const event = typeof body?.event === 'string' ? body.event : '';
+    const id = event.startsWith('refund.') ? body.object?.id : (body?.object?.payment_id ?? body?.object?.id);
+    if (typeof id !== 'string' || !event || unstorable([event, id])) throw new BadRequestException();
     await this.prisma.webhookEvent.upsert({
-      where: { source_objectId_event: { source: 'yookassa', objectId: id, event: body.event } },
+      where: { source_objectId_event: { source: 'yookassa', objectId: id, event } },
       update: {},
-      create: { source: 'yookassa', objectId: id, event: body.event, payload: body as object },
+      create: { source: 'yookassa', objectId: id, event, payload: body as object },
     });
-    if (body.event.startsWith('payment.')) {
+    if (event.startsWith('payment.')) {
       try {
         await this.orders.handlePayment(id);
       } catch (e) {
         // Алерт на падение вебхука оплаты (ТЗ §11); 500 — ЮKassa повторит уведомление
-        await this.alerts.send(`Вебхук ЮKassa не обработан: ${id}`, `${body.event}\n${(e as Error).stack ?? e}`);
+        await this.alerts.send(`Вебхук ЮKassa не обработан: ${id}`, `${event}\n${(e as Error).stack ?? e}`);
         throw e;
       }
-    } else if (body.event.startsWith('refund.')) await this.refunds.onWebhook(id);
+    } else if (event.startsWith('refund.')) await this.refunds.onWebhook(id);
     return { ok: true };
   }
 

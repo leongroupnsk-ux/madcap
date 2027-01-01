@@ -1,4 +1,4 @@
-import { normalizeHeight, normalizeVariant, type SizeOptions } from '@aesculap/shared';
+import { cut, normalizeHeight, normalizeVariant, type SizeOptions } from '@aesculap/shared';
 import { PATH } from './parse';
 
 /**
@@ -7,7 +7,7 @@ import { PATH } from './parse';
  */
 export const lower = (s: string | null | undefined) => (s ?? '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
 /** Ключ соответствия: по нему значение ищется в supplier_mappings */
-export const mappingKey = (s: string | null | undefined) => lower(s).slice(0, 200);
+export const mappingKey = (s: string | null | undefined) => cut(lower(s), 200);
 /** Вещи, у которых то же число — другой размер: «38» у обуви и у халата. Входит в ключ соответствия размера */
 export type SizeOf = 'shoes' | 'accessory' | 'kids' | null;
 export const sizeOf = (o: SizeOptions): SizeOf => (o.shoes ? 'shoes' : o.accessory ? 'accessory' : o.kids ? 'kids' : null);
@@ -200,7 +200,7 @@ export class Matcher {
     const ms = this.mappings.get(`size:${sizeMappingKey(rawSize, sizeOf(opts))}`);
     const mh = this.mapped('height', rawHeight);
     const height = mh ? (mh.value ?? '') : (rawHeight ?? '');
-    const written = [rawSize, height ? rawHeight : null].map((x) => x?.trim()).filter(Boolean).join(' / ').slice(0, 60) || null;
+    const written = cut([rawSize, height ? rawHeight : null].map((x) => x?.trim()).filter(Boolean).join(' / '), 60) || null;
     if (!ms?.value) {
       const v = normalizeVariant(rawSize ?? '', height, opts);
       return mh && !('error' in v) ? { ...v, supplierSize: written } : v;

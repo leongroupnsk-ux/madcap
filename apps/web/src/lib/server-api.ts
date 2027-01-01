@@ -57,6 +57,9 @@ export function pageMissing(status: number): never {
   throw new ApiUnavailableError(status);
 }
 
+/** Заголовок вкладки, когда данных нет. «Не найден» — только если API так и ответил: при сбое на экране «Не получилось загрузить» */
+export const missingTitle = (status: number, notFound: string) => (MISSING.has(status) ? notFound : 'Не получилось загрузить страницу');
+
 /** Вход с возвратом туда, где человек был. Адрес страницы известен только в админке (middleware.ts) */
 export async function loginPath(): Promise<string> {
   const h = await headers();

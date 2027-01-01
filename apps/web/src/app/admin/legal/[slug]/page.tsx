@@ -75,7 +75,8 @@ export default function AdminLegalDocPage() {
           <div className="eyebrow">
             <Link href="/admin/legal">Юридические страницы</Link>
           </div>
-          <h1>{LEGAL_DOCS[slug] ?? 'Документ'}</h1>
+          {/* Адрес пишут и руками: /admin/legal/__proto__ — не документ, хотя такое свойство есть у любого объекта */}
+          <h1>{Object.hasOwn(LEGAL_DOCS, slug) ? LEGAL_DOCS[slug] : 'Документ'}</h1>
         </div>
         <div className={s.actions}>
           <a className={s.link} href={`/legal/${slug}`} target="_blank" rel="noreferrer" style={{ alignSelf: 'center' }}>

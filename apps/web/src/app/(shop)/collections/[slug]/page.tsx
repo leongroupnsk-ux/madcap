@@ -5,15 +5,15 @@ import j from '@/components/shop/journal.module.css';
 import { ProductGrid } from '@/components/shop/ProductCard';
 import { SITE_URL, type Card } from '@/lib/catalog';
 import { ARTICLE_COVER_SIZES, imgSet, type ImageSet } from '@/lib/image';
-import { pageMissing, serverApi } from '@/lib/server-api';
+import { missingTitle, pageMissing, serverApi } from '@/lib/server-api';
 
 type Collection = { slug: string; title: string; description: string | null; author: string; coverUrl: string | null; cover?: ImageSet | null; products: Card[] };
 type P = Promise<{ slug: string }>;
 const load = (slug: string) => serverApi<Collection>(`/journal/collections/${encodeURIComponent(slug)}`);
 
 export async function generateMetadata({ params }: { params: P }): Promise<Metadata> {
-  const c = (await load((await params).slug)).data;
-  if (!c) return { title: 'Подборка не найдена' };
+  const { data: c, status } = await load((await params).slug);
+  if (!c) return { title: missingTitle(status, 'Подборка не найдена') };
   return { title: c.title, description: c.description ?? undefined, alternates: { canonical: `${SITE_URL}/collections/${c.slug}` } };
 }
 
