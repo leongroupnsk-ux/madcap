@@ -7,8 +7,24 @@ const API = process.env.API_INTERNAL_URL ?? 'http://localhost:4100';
 /** Дольше страница не ждёт: показывает экран «Не получилось загрузить» с повтором */
 const API_TIMEOUT_MS = 15_000;
 
-/** Запрос к API из серверного компонента с cookie сессии пользователя. */
-export async function serverApi<T>(path: string): Promise<{ status: number; data: T | null }> {
+/** Что API сказал об отказе. reason — причина словами сотрудника, есть только у части отказов (кабинет заблокирован) */
+export type ApiProblem = { message: string; code?: string; reason?: string };
+
+/** Тело отказа. Пустое, не JSON (страница прокси) или без message — причины нет, остаётся код ответа */
+async function readProblem(res: Response): Promise<ApiProblem | undefined> {
+  const text = await within(API_TIMEOUT_MS, res.text());
+  try {
+    const body = JSON.parse(text ?? '') as Record<string, unknown> | null;
+    const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+    const message = str(body?.message);
+    return message ? { message, code: str(body?.code), reason: str(body?.reason) } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Запрос к API из серверного компонента с cookie сессии пользователя. При отказе — error с сообщением и кодом из ответа. */
+export async function serverApi<T>(path: string): Promise<{ status: number; data: T | null; error?: ApiProblem }> {
   const sid = (await cookies()).get('sid')?.value;
   const h = await headers();
   // User-Agent браузера — для счётчика просмотров товара (роботы не считаются); адрес покупателя (его ставит Caddy) —
@@ -20,7 +36,7 @@ export async function serverApi<T>(path: string): Promise<{ status: number; data
     cache: 'no-store',
   }));
   if (!res) return { status: 503, data: null };
-  if (!res.ok) return { status: res.status, data: null };
+  if (!res.ok) return { status: res.status, data: null, error: await readProblem(res) };
   // Ответ null контроллер Nest отдаёт пустым телом (200, Content-Length: 0) — например, /me/capsule без капсулы.
   // res.json() на пустом теле падает «Unexpected end of JSON input» и роняет всю страницу (найдено e2e на /account).
   const text = await within(API_TIMEOUT_MS, res.text());

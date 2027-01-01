@@ -1,6 +1,6 @@
 import { NotificationsService } from '../notifications/notifications.service';
 import { BadRequestException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
-import { MAX_PHOTOS, MIN_PHOTOS, PACK_FIELDS, normalizeHeight, normalizeSize, plural, sizeExample, toKopecks, type ImportMappingInput } from '@aesculap/shared';
+import { MAX_PHOTOS, MIN_PHOTOS, PACK_FIELDS, SUPPLIER_WORKS, normalizeHeight, normalizeSize, plural, sizeExample, toKopecks, type ImportMappingInput } from '@aesculap/shared';
 import { Prisma, type ImportJob, type ImportStatus, type ProductVariant, type Supplier, type User } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -223,12 +223,12 @@ export class ImportService implements OnModuleInit {
   }
 
   /**
-   * Задача по расписанию: фиды активных поставщиков без паузы, у которых с прошлого запуска прошло
-   * everyHours (с запасом 5 минут на шаг планировщика). Возвращает id поставщиков, чей синк запущен.
+   * Задача по расписанию: фиды работающих и приостановленных поставщиков (к возобновлению продаж остатки должны быть свежими)
+   * без паузы самого фида, у которых с прошлого запуска прошло everyHours (с запасом 5 минут на шаг планировщика). Возвращает id поставщиков, чей синк запущен.
    */
   async syncDueFeeds(now = new Date()) {
     const suppliers = await this.prisma.supplier.findMany({
-      where: { status: 'active', ymlFeedUrl: { not: null }, OR: [{ feedSchedule: null }, { feedSchedule: { pausedAt: null } }] },
+      where: { status: { in: [...SUPPLIER_WORKS] }, ymlFeedUrl: { not: null }, OR: [{ feedSchedule: null }, { feedSchedule: { pausedAt: null } }] },
       select: { id: true, feedSchedule: true },
     });
     const started: string[] = [];

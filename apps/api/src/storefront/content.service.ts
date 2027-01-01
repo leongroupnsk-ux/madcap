@@ -12,7 +12,7 @@ import { shortId, slugify } from '../common/slug';
 import { StorageService } from '../common/storage.service';
 import { ThumbsService } from '../common/thumbs.service';
 import { config } from '../config';
-import { CatalogService, visibleWhere } from './catalog.service';
+import { CatalogService, filledCollection, visibleContent, visibleWhere } from './catalog.service';
 
 /** Белый список HTML для статей (ТЗ §7.6): заголовки, абзацы, списки, выделение, ссылки, картинки из нашего хранилища. */
 export function cleanHtml(html: string): string {
@@ -215,9 +215,9 @@ export class ContentService {
   /** Лента журнала: статьи и подборки вместе, свежие сверху (ТЗ §4.6). */
   async journal() {
     const [articles, collections] = await Promise.all([
-      this.prisma.article.findMany({ where: { status: 'published' }, include: { supplier: true }, orderBy: { publishedAt: 'desc' }, take: 60 }),
+      this.prisma.article.findMany({ where: visibleContent, include: { supplier: true }, orderBy: { publishedAt: 'desc' }, take: 60 }),
       this.prisma.collection.findMany({
-        where: { status: 'published' },
+        where: filledCollection(),
         include: { supplier: true, products: { where: { product: visibleWhere() }, select: { productId: true } } },
         orderBy: { publishedAt: 'desc' },
         take: 60,
@@ -230,7 +230,7 @@ export class ContentService {
   }
 
   async article(slug: string) {
-    const a = await this.prisma.article.findFirst({ where: { slug, status: 'published' }, include: { supplier: true, products: { where: { product: visibleWhere() }, orderBy: { position: 'asc' } } } });
+    const a = await this.prisma.article.findFirst({ where: { slug, ...visibleContent }, include: { supplier: true, products: { where: { product: visibleWhere() }, orderBy: { position: 'asc' } } } });
     if (!a) throw new NotFoundException({ message: 'Статья не найдена' });
     return {
       slug: a.slug,
@@ -247,7 +247,7 @@ export class ContentService {
   }
 
   async collection(slug: string) {
-    const c = await this.prisma.collection.findFirst({ where: { slug, status: 'published' }, include: { supplier: true, products: { where: { product: visibleWhere() }, orderBy: { position: 'asc' } } } });
+    const c = await this.prisma.collection.findFirst({ where: { slug, ...visibleContent }, include: { supplier: true, products: { where: { product: visibleWhere() }, orderBy: { position: 'asc' } } } });
     if (!c) throw new NotFoundException({ message: 'Подборка не найдена' });
     return {
       slug: c.slug,

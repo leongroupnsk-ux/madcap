@@ -9,6 +9,9 @@ import { requireSupplier } from '@/lib/supplier-session';
 
 export const metadata: Metadata = { title: { default: 'Кабинет поставщика', template: '%s — кабинет поставщика' }, robots: { index: false } };
 
+/** Причину пишет сотрудник, и точка в конце может уже стоять */
+const sentence = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);
+
 export default async function CabinetLayout({ children }: { children: React.ReactNode }) {
   const me = await requireSupplier();
   if (!me)
@@ -43,7 +46,14 @@ export default async function CabinetLayout({ children }: { children: React.Reac
             <AccountMenu name={me.supplier.legalName} email={me.user.email} role={me.role} />
           </div>
         </header>
-        <main className={`${s.content} ${c.sup}`}>{children}</main>
+        <main className={`${s.content} ${c.sup}`}>
+          {me.supplier.status === 'paused' && (
+            <div className={c.notice} style={{ overflowWrap: 'anywhere' }}>
+              <b>{me.supplier.statusReason ? sentence(`Продажи приостановлены: ${me.supplier.statusReason}`) : 'Продажи приостановлены.'}</b> Товары не видны покупателям. Текущие заказы отправляйте как обычно.
+            </div>
+          )}
+          {children}
+        </main>
       </div>
     </div>
   );

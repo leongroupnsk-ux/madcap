@@ -185,6 +185,7 @@
 .b_s_overdue,
 .b_requested,
 .b_in_review,
+.b_paused,
 .b_o_pending_payment,
 .b_p_new {
   background: #fdf0e9;
@@ -209,6 +210,7 @@
 .b_s_returned,
 .b_s_lost,
 .b_not_connected,
+.b_blocked,
 .b_o_cancelled,
 .b_p_cancelled {
   background: #fbebeb;

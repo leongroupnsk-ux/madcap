@@ -25,11 +25,14 @@ export class AdminStorefrontController {
 
   private async products(ids: string[]) {
     if (!ids.length) return [];
-    const rows = await this.prisma.product.findMany({ where: { id: { in: ids } }, include: { brand: true, media: PHOTOS } });
+    const [rows, shown] = await Promise.all([
+      this.prisma.product.findMany({ where: { id: { in: ids } }, include: { brand: true, media: PHOTOS } }),
+      this.prisma.product.findMany({ where: { AND: [visibleWhere(), { id: { in: ids } }] }, select: { id: true } }),
+    ]);
     return ids
       .map((id) => rows.find((r) => r.id === id))
       .filter((r) => r !== undefined)
-      .map((r) => ({ id: r.id, title: r.title, brand: r.brand.name, image: this.storage.publicUrl(thumbKey(photosFor(r.media, null)[0])), visible: r.moderationStatus === 'published' }));
+      .map((r) => ({ id: r.id, title: r.title, brand: r.brand.name, image: this.storage.publicUrl(thumbKey(photosFor(r.media, null)[0])), visible: shown.some((x) => x.id === r.id) }));
   }
 
   @Get()

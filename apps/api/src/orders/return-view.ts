@@ -1,5 +1,5 @@
 import { OPEN_RETURN, RETURN_ANSWER_DAYS, RETURN_MONEY_DAYS, UNDELIVERED_SHIPMENT, returnMoneyUntil, sellerFault } from '@aesculap/shared';
-import type { Prisma, PrismaClient, ReturnRequest, ReturnStatus, Shipment, ShipmentItem, ShipmentStatus } from '@prisma/client';
+import type { Prisma, PrismaClient, ReturnRequest, ReturnStatus, Shipment, ShipmentItem, ShipmentStatus, SupplierStatus } from '@prisma/client';
 
 const DAY = 86_400_000;
 export const OPEN_RETURNS = OPEN_RETURN as ReturnStatus[];
@@ -16,6 +16,9 @@ const canReceive = (r: ReturnRequest) => ['approved', 'sent'].includes(r.status)
 /** Ход за поставщиком: ответить на заявку, прислать курьера, отметить вещь или вернуть деньги */
 export const SUPPLIER_TURN = { OR: [{ status: { in: ['requested', 'sent', 'received'] } }, { status: 'approved', method: 'pickup' }] } satisfies Prisma.ReturnRequestWhereInput;
 export const supplierTurn = (r: { status: ReturnStatus; method: string | null }) => ['requested', 'sent', 'received'].includes(r.status) || (r.status === 'approved' && r.method === 'pickup');
+
+/** Кабинет закрыт: свои заказы и возвраты поставщик уже не ведёт */
+export const OF_BLOCKED = { supplier: { status: 'blocked' } } satisfies Prisma.ShipmentWhereInput;
 
 /** Сколько вернуть по заявке: считается по её составу, как и сами деньги */
 export const returnTerms = (r: { items: Prisma.JsonValue; kind: string }, items: { id: string; price: number }[], deliveryBack: boolean) => ({
@@ -69,7 +72,8 @@ export const partialOpen = (s: { status: string; events: { status: string; bySup
 
 /**
  * «Проблемные» отправления, одно условие для списка заказов и счётчика на главной админки: не подтверждены за сутки,
- * не отгружены в срок, не вручены целиком или частью и деньги не возвращены, возврат ждёт решения поддержки.
+ * не отгружены в срок, не вручены целиком или частью и деньги не возвращены, возврат ждёт решения поддержки, дальше должен
+ * действовать поставщик, а он заблокирован. Новые отправления заблокированного сюда не входят: их в ту же минуту отменит sweep.
  */
 export function problemWhere(prisma: PrismaClient, now = new Date()): Prisma.ShipmentWhereInput {
   return {
@@ -79,17 +83,22 @@ export function problemWhere(prisma: PrismaClient, now = new Date()): Prisma.Shi
       { status: { in: UNDELIVERED_SHIPMENT as ShipmentStatus[] }, items: { some: { returnedQty: { lt: prisma.shipmentItem.fields.qty } } } },
       { status: 'delivered', ...partialOpenWhere(prisma) },
       { returns: { some: { OR: [{ status: 'disputed' }, moneyLate(now)] } } },
+      { ...OF_BLOCKED, OR: [{ status: { in: ['confirmed', 'packed'] } }, { returns: { some: SUPPLIER_TURN } }] },
     ],
   };
 }
 
-type Checked = Pick<Shipment, 'status' | 'paidAt' | 'shipBy'> & { items: { qty: number; returnedQty: number }[]; returns: Pick<ReturnRequest, 'status' | 'method' | 'createdAt'>[]; events: { status: string; bySupport: boolean }[] };
+type Checked = Pick<Shipment, 'status' | 'paidAt' | 'shipBy'> & { supplier: { status: SupplierStatus }; items: { qty: number; returnedQty: number }[]; returns: Pick<ReturnRequest, 'status' | 'method' | 'createdAt'>[]; events: { status: string; bySupport: boolean }[] };
 /** Почему отправление «проблемное» — те же условия, что в problemWhere, словами для списка заказов */
 export function problemOf(s: Checked, now = new Date()): string | null {
   if (s.returns.some((r) => r.status === 'disputed')) return 'Возврат ждёт решения поддержки';
   if (s.returns.some((r) => r.createdAt < hurry(now) && (['sent', 'received'].includes(r.status) || (r.status === 'approved' && r.method === 'pickup')))) return 'Подходит срок денег за возврат';
   if (UNDELIVERED_SHIPMENT.includes(s.status) && s.items.some((i) => i.returnedQty < i.qty)) return 'Не вручён, деньги не возвращены';
   if (partialOpen(s)) return 'Вручена часть вещей, деньги за остальное не возвращены';
+  if (s.supplier.status === 'blocked') {
+    if (['confirmed', 'packed'].includes(s.status)) return 'Поставщик заблокирован: отмените отправление или верните поставщику доступ';
+    if (s.returns.some(supplierTurn)) return 'Поставщик заблокирован: закончите возврат за него или верните поставщику доступ';
+  }
   if (s.status === 'new' && s.paidAt && s.paidAt < new Date(now.getTime() - DAY)) return 'Не подтверждён больше суток';
   if (['confirmed', 'packed'].includes(s.status) && s.shipBy && s.shipBy < now) return 'Срок отгрузки прошёл';
   return null;

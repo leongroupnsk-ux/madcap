@@ -147,7 +147,7 @@ export const MAIL_TEMPLATES = {
   'order.shipment_cancelled': def({
     group: 'Заказы',
     title: 'Отправление отменено',
-    description: 'Отмена покупателем, поставщиком, поддержкой или автоотмена без подтверждения.',
+    description: 'Отмена покупателем, поставщиком, поддержкой или автоотмена: поставщик не подтвердил вовремя или заблокирован.',
     vars: { 'shipment.number': 'Номер отправления «100123-1»', reason: 'Причина', refundNote: 'Фраза о возврате денег (пусто, если заказ не был оплачен)' },
     required: ['shipment.number'],
     sample: { 'shipment.number': '100123-1', reason: 'Поставщик не подтвердил заказ за 48 ч', refundNote: 'Деньги вернутся на карту или счёт СБП, обычно в течение нескольких дней.' },
@@ -220,7 +220,7 @@ export const MAIL_TEMPLATES = {
   'order.return_disputed': def({
     group: 'Заказы',
     title: 'Возврат решает поддержка',
-    description: 'Поставщик не ответил на заявку вовремя, или покупатель не согласился с отказом.',
+    description: 'Поставщик не ответил на заявку вовремя или заблокирован, или покупатель не согласился с отказом.',
     vars: { 'shipment.number': 'Номер отправления', reason: 'Почему решает поддержка', orderUrl: 'Ссылка на заказ в профиле' },
     required: ['shipment.number'],
     sample: { 'shipment.number': '100123-1', reason: 'Поставщик не ответил за 3 дня', orderUrl: 'https://example.ru/account/orders/100123' },

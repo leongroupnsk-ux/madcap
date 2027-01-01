@@ -12,7 +12,7 @@ type Overview = {
     suppliers: { supplierId: string; legalName: string; inn: string; rows: number; amount: number; problem: string | null; details: { legalName: string; bik: string; account: string } | null }[];
     waiting: { rows: number; amount: number };
   };
-  registries: { id: string; number: number; total: number; rows: number; createdAt: string; paidAt: string | null }[];
+  registries: { id: string; number: number; total: number; rows: number; createdAt: string; paidAt: string | null; problem: string | null }[];
 };
 const date = (d: string) => dateTimeRu(d);
 
@@ -70,7 +70,7 @@ export function Registry() {
         </div>
       </section>
 
-      <section className={`${s.panel} ${s.scroll}`} style={{ marginTop: 16 }}>
+      <section className={`${s.panel} ${s.scroll}`} style={{ marginTop: 16 }} tabIndex={0} aria-label="К выплате по реестру">
         <h2>К выплате по реестру</h2>
         <p className={s.muted} style={{ marginBottom: 10 }}>
           Продажи попадают сюда после закрытия отправления (доставлено или отменено), возвраты — сразу.
@@ -133,12 +133,17 @@ export function Registry() {
                     </div>
                   </td>
                   <td>{formatRub(r.total)}</td>
-                  <td>{r.paidAt ? `оплачен ${date(r.paidAt)}` : <span className={s.muted}>ждёт оплаты в банке</span>}</td>
+                  <td>
+                    {r.paidAt ? `оплачен ${date(r.paidAt)}` : <span className={s.muted}>ждёт оплаты в банке</span>}
+                    {r.problem && <div className={s.muted}>{r.problem}. Если платёжки ещё не ушли в банк, отмените реестр и сформируйте заново.</div>}
+                  </td>
                   <td>
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                      <a className={s.link} href={`/api/admin/payouts/registry/${r.id}/csv`}>
-                        CSV для банка
-                      </a>
+                      {!r.problem && (
+                        <a className={s.link} href={`/api/admin/payouts/registry/${r.id}/csv`}>
+                          CSV для банка
+                        </a>
+                      )}
                       {!r.paidAt && (
                         <>
                           <Button variant="outline" onClick={() => confirm(`Платёжки по реестру № ${r.number} проведены банком?`) && run(() => api<Overview>(`/admin/payouts/registry/${r.id}/paid`, {}), `Реестр № ${r.number} отмечен оплаченным`)}>

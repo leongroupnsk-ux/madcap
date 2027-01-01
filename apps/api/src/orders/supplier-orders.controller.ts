@@ -202,9 +202,9 @@ export class AdminPayoutsController {
 
   @Get()
   async list() {
-    const rows = await this.prisma.supplier.findMany({ where: { status: 'active' }, orderBy: [{ payoutStatus: 'asc' }, { legalName: 'asc' }] });
+    const rows = await this.prisma.supplier.findMany({ orderBy: [{ payoutStatus: 'asc' }, { legalName: 'asc' }] });
     return rows.map((s) => ({
-      id: s.id, legalName: s.legalName, inn: s.inn, payoutStatus: s.payoutStatus, accountId: s.yookassaAccountId,
+      id: s.id, legalName: s.legalName, inn: s.inn, status: s.status, payoutStatus: s.payoutStatus, accountId: s.yookassaAccountId,
       details: s.payoutLegalName ? { legalName: s.payoutLegalName, inn: s.payoutInn, bik: s.payoutBik, account: s.payoutAccount ? `•••• ${s.payoutAccount.slice(-4)}` : null } : null,
       requestedAt: s.payoutRequestedAt,
     }));
