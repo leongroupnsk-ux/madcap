@@ -58,11 +58,12 @@ export class RestockService implements OnApplicationBootstrap {
 
   async subscribe(input: { variantId: string; email?: string; consent?: boolean }, user: User | null, ip: string) {
     const variant = await this.prisma.productVariant.findFirst({
-      where: { id: input.variantId, product: { moderationStatus: 'published' } },
+      where: { id: input.variantId, product: { moderationStatus: 'published', supplier: { status: { not: 'blocked' } } } },
       include: { color: true, product: { select: { title: true, slug: true } } },
     });
     if (!variant) throw new NotFoundException({ message: 'Товар не найден' });
-    if (variant.available > 0) throw new BadRequestException({ message: 'Этот вариант есть в наличии — его можно положить в корзину' });
+    // Остаток есть, а на витрине товара нет (продажи поставщика приостановлены) — в корзину его не положить, письмо придёт с возвращением
+    if (await this.prisma.productVariant.count({ where: { id: variant.id, available: { gt: 0 }, product: visibleWhere() } })) throw new BadRequestException({ message: 'Этот вариант есть в наличии — его можно положить в корзину' });
     let email: string;
     if (user) email = user.email.toLowerCase();
     else {

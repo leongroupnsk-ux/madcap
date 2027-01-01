@@ -58,6 +58,14 @@ export function visibleWhere(): Prisma.ProductWhereInput {
   };
 }
 
+/** Опубликованный материал виден: статья или подборка редакции либо незаблокированного поставщика. Статьи приостановленного остаются */
+export const visibleContent = {
+  status: 'published',
+  OR: [{ supplierId: null }, { supplier: { status: { not: 'blocked' } } }],
+} satisfies Prisma.ArticleWhereInput & Prisma.CollectionWhereInput;
+/** Подборка, в которой есть что купить: пустую в журнале и карте сайта не показываем */
+export const filledCollection = () => ({ ...visibleContent, products: { some: { product: visibleWhere() } } }) satisfies Prisma.CollectionWhereInput;
+
 @Injectable()
 export class CatalogService {
   constructor(
@@ -504,8 +512,8 @@ export class CatalogService {
         specialties: { include: { specialty: true } },
         media: { where: { approved: true }, orderBy: [{ isMain: 'desc' }, { position: 'asc' }] },
         variants: { include: { color: true, salePromotion: true } },
-        articles: { where: { article: { status: 'published' } }, include: { article: true }, take: 3 },
-        collections: { where: { collection: { status: 'published' } }, include: { collection: { include: { _count: { select: { products: true } } } } }, take: 3 },
+        articles: { where: { article: visibleContent }, include: { article: true }, take: 3 },
+        collections: { where: { collection: visibleContent }, include: { collection: { include: { _count: { select: { products: { where: { product: visibleWhere() } } } } } } }, take: 3 },
       },
     });
     if (!p) throw new NotFoundException({ message: 'Товар не найден или снят с продажи' });
@@ -589,7 +597,7 @@ export class CatalogService {
     const [products, categories, brands] = await Promise.all([
       this.cards(visible.map((v) => v.id)),
       this.prisma.category.findMany({ where: { OR: [{ name: { contains: term, mode: 'insensitive' } }, { name: { contains: alt, mode: 'insensitive' } }] }, take: 4 }),
-      this.prisma.brand.findMany({ where: { OR: [{ name: { contains: term, mode: 'insensitive' } }, { name: { contains: alt, mode: 'insensitive' } }] }, take: 4 }),
+      this.prisma.brand.findMany({ where: { products: { some: visibleWhere() }, OR: [{ name: { contains: term, mode: 'insensitive' } }, { name: { contains: alt, mode: 'insensitive' } }] }, take: 4 }),
     ]);
     return {
       products: products.map((p) => ({ slug: p.slug, title: p.title, brand: p.brand, price: p.price, image: p.images[0] ?? null, imageSet: p.photos[0] ?? null })),
@@ -674,8 +682,8 @@ export class CatalogService {
     const [products, categories, articles, collections] = await Promise.all([
       this.prisma.product.findMany({ where: visibleWhere(), select: { slug: true, updatedAt: true } }),
       this.prisma.category.findMany({ select: { slug: true } }),
-      this.prisma.article.findMany({ where: { status: 'published' }, select: { slug: true, updatedAt: true } }),
-      this.prisma.collection.findMany({ where: { status: 'published' }, select: { slug: true, updatedAt: true } }),
+      this.prisma.article.findMany({ where: visibleContent, select: { slug: true, updatedAt: true } }),
+      this.prisma.collection.findMany({ where: filledCollection(), select: { slug: true, updatedAt: true } }),
     ]);
     return { products, categories, articles, collections };
   }

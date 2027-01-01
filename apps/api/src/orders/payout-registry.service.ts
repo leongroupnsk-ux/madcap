@@ -1,17 +1,27 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { UNDELIVERED_SHIPMENT, formatRub, maskAccount } from '@aesculap/shared';
-import type { Prisma, ShipmentStatus, User } from '@prisma/client';
+import type { Prisma, ShipmentStatus, Supplier, User } from '@prisma/client';
 import { AlertService } from '../common/alert.service';
 import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
 import { SettingsService } from '../common/settings.service';
 import { partialOpenWhere } from './return-view';
 
+/** Почему поставщику сейчас не платим. Новые реквизиты — только после проверки: перевод не на тот счёт обратно не вернуть */
+const payHold = (s: Supplier) =>
+  s.status === 'blocked' ? 'Поставщик заблокирован — выплата удержана. Чтобы выплатить, переведите его в «Приостановлен»'
+  : s.payoutStatus === 'in_review' ? 'Реквизиты на проверке'
+  : !s.payoutAccount || !s.payoutBik ? 'Нет банковских реквизитов'
+  : null;
+
+/** То же одной строкой — для реестра, который уже собран */
+const heldNote = (suppliers: Supplier[]) => suppliers.flatMap((s) => (payHold(s) ? [`${s.legalName}: ${payHold(s)}`] : [])).join('; ') || null;
+
 /**
  * Аварийный режим выплат (ТЗ §8): когда сплит ЮKassa недоступен, оплату принимает платформа,
  * а поставщикам перечисляет сама — реестром платёжных поручений. Строки продаж попадают в реестр
  * после закрытия отправления, возвраты — сразу и уменьшают сумму поставщика. Если у поставщика
- * итог ≤ 0 или нет реквизитов, его строки ждут следующего реестра.
+ * итог ≤ 0, нет проверенных реквизитов или он заблокирован, его строки ждут следующего реестра.
  */
 @Injectable()
 export class PayoutRegistryService {
@@ -53,7 +63,7 @@ export class PayoutRegistryService {
       by.set(r.supplierId, g);
     }
     const suppliers = [...by.values()].map((g) => {
-      const problem = g.amount <= 0 ? 'Итог не положительный — зачтётся в следующих продажах' : !g.supplier.payoutAccount || !g.supplier.payoutBik ? 'Нет банковских реквизитов' : null;
+      const problem = g.amount <= 0 ? 'Итог не положительный — зачтётся в следующих продажах' : payHold(g.supplier);
       return {
         supplierId: g.supplier.id, legalName: g.supplier.legalName, inn: g.supplier.inn, rows: g.ids.length, amount: g.amount, problem, ids: g.ids,
         details: g.supplier.payoutAccount ? { legalName: g.supplier.payoutLegalName, bik: g.supplier.payoutBik, account: maskAccount(g.supplier.payoutAccount) } : null,
@@ -67,10 +77,12 @@ export class PayoutRegistryService {
     const mode = (row?.value as { mode?: string; reason?: string; since?: string } | undefined) ?? {};
     const registries = await this.prisma.payoutRegistry.findMany({ orderBy: { number: 'desc' }, take: 30, include: { _count: { select: { payouts: true } } } });
     const p = await this.pending();
+    // Реестр собрали раньше, чем поставщика заблокировали или он сменил счёт
+    const unpaid = await this.prisma.payout.findMany({ where: { registry: { paidAt: null } }, distinct: ['registryId', 'supplierId'], select: { registryId: true, supplier: true } });
     return {
       mode: { mode: mode.mode ?? 'split', reason: mode.reason ?? null, since: mode.since ?? null },
       pending: { ...p, suppliers: p.suppliers.map(({ ids: _ids, ...s }) => s) },
-      registries: registries.map((r) => ({ id: r.id, number: r.number, total: r.total, rows: r._count.payouts, createdAt: r.createdAt, paidAt: r.paidAt })),
+      registries: registries.map((r) => ({ id: r.id, number: r.number, total: r.total, rows: r._count.payouts, createdAt: r.createdAt, paidAt: r.paidAt, problem: heldNote(unpaid.filter((x) => x.registryId === r.id).map((x) => x.supplier)) })),
     };
   }
 
@@ -120,6 +132,8 @@ export class PayoutRegistryService {
       g.shipments.push(`${p.shipment.order.number}-${p.shipment.no}`);
       by.set(p.supplierId, g);
     }
+    const held = r.paidAt ? null : heldNote([...by.values()].map((g) => g.s));
+    if (held) throw new ConflictException({ message: `${held}. Если платёжки ещё не ушли в банк, отмените реестр и сформируйте заново: остальные поставщики войдут в новый.` });
     const rub = (k: number) => (k / 100).toFixed(2).replace('.', ',');
     const cell = (v: string) => (/[;"\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
     const lines = [

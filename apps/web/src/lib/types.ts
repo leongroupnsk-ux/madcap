@@ -1,3 +1,5 @@
+import type { SupplierStatusId } from '@aesculap/shared';
+
 export type Dictionaries = {
   categories: { id: string; name: string; slug: string; parentId: string | null; slot: string | null }[];
   colors: { id: string; name: string; hex: string }[];
@@ -10,7 +12,7 @@ export type SupplierMe = {
   user: { id: string; email: string; totpEnabled: boolean };
   role: 'owner' | 'catalog' | 'warehouse';
   supplier: {
-    id: string; legalName: string; inn: string; status: string; payoutStatus: 'not_connected' | 'in_review' | 'active';
+    id: string; legalName: string; inn: string; status: SupplierStatusId; /** Почему продажи приостановлены */ statusReason: string | null; payoutStatus: 'not_connected' | 'in_review' | 'active';
     commissionBp: number; description: string; warehouseAddress: string; returnAddress: string; cdekCityCode: number | null; shipDays: number; cdekShipmentPoint?: string; ymlFeedUrl: string | null;
   };
 };

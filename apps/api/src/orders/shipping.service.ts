@@ -46,6 +46,13 @@ function canMove(from: ShipmentStatus, to: ShipmentStatus) {
   return rank(to) > rank(from);
 }
 
+/** Отправление в сигнале поддержке: чьё, как позвонить, что открыть */
+const forSupport = (s: { no: number; order: { number: string }; supplier: Supplier; shipBy?: Date | null }) => {
+  const by = `${s.supplier.legalName}${s.supplier.status === 'blocked' ? ' (заблокирован)' : ''}${s.supplier.contactPhone ? `, ${s.supplier.contactPhone}` : ''}`;
+  return `${s.order.number}-${s.no}: ${by}${s.shipBy ? `, срок ${dateRu(s.shipBy, {})}` : ''}\n${config.webOrigin}/admin/orders/${s.order.number}`;
+};
+const andMore = (rows: { no: number; order: { number: string } }[]) => `${rows[0].order.number}-${rows[0].no}${rows.length > 1 ? ` и ещё ${rows.length - 1}` : ''}`;
+
 type WithOrder = Shipment & { items: ShipmentItem[]; order: Order; supplier: Supplier };
 type Address = { street?: string; flat?: string; entrance?: string; floor?: string; intercom?: string; comment?: string };
 
@@ -293,8 +300,14 @@ export class ShippingService implements OnModuleInit {
     if (st.statusCode === 'REMOVED' && s.waybillAskedAt && Date.now() - s.waybillAskedAt.getTime() < WAYBILL_BUSY_MS) return;
     const what = st.statusCode === 'INVALID' ? 'отклонена' : 'удалена';
     if (!(await this.dropWaybill(s.id, s.cdekUuid!, `Накладная ${what} в СДЭК — её нужно оформить заново`))) return;
+    const full = await this.prisma.shipment.findUniqueOrThrow({ where: { id: s.id }, include: { order: { select: { number: true } }, supplier: true } });
+    const number = `${full.order.number}-${s.no}`;
+    // Кабинет закрыт: создать новую накладную поставщик не может и о прежней не узнает
+    if (full.supplier.status === 'blocked') {
+      return this.alerts.send(`Накладная ${what} в СДЭК, а поставщик заблокирован: заказ ${number}`, `Посылка ещё у поставщика и без новой накладной не уедет. Отмените отправление или верните поставщику доступ.\n${forSupport(full)}`);
+    }
     await this.notifications.notify(s.supplierId, 'order_problem', {
-      title: `Накладная по заказу № ${await this.number(s)} ${what} в СДЭК`,
+      title: `Накладная по заказу № ${number} ${what} в СДЭК`,
       body: 'Проверьте адрес и телефон получателя и создайте накладную ещё раз.',
       link: `/supplier/orders/${s.id}`,
     });
@@ -371,20 +384,24 @@ export class ShippingService implements OnModuleInit {
 
   // ─── сроки отгрузки ──────────────────────────────────────────────────
 
-  /** Раз в минуту: утром последнего дня напомнить поставщику, после срока — сказать ему и поддержке. Каждое один раз */
+  /** Раз в минуту: утром последнего дня напомнить поставщику (за заблокированного — поддержке), после срока — сказать ему и поддержке. Каждое один раз */
   async sweep(now = new Date()) {
     const open: Prisma.ShipmentWhereInput = { status: { in: ['confirmed', 'packed'] } };
     const soon = await this.prisma.shipment.findMany({
       where: { ...open, shipRemindedAt: null, shipBy: { gte: now, lte: new Date(now.getTime() + 15 * HOUR) } },
-      include: { order: { select: { number: true } } },
+      include: { order: { select: { number: true } }, supplier: true },
       take: 100,
     });
     let reminded = 0;
+    const stuck = soon.filter((s) => s.supplier.status === 'blocked');
+    if (stuck.length) {
+      await this.alerts.send(`Сегодня последний день отгрузки, а поставщик заблокирован: заказ ${andMore(stuck)}`, `Сам поставщик заказ уже не отправит. Отмените отправление или верните поставщику доступ.\n${stuck.map(forSupport).join('\n')}`);
+    }
     // Отметка — после сообщения: сбой между ними повторит его, а не потеряет
     for (const s of soon) {
       const done = () => this.prisma.shipment.updateMany({ where: { id: s.id }, data: { shipRemindedAt: now } });
-      // Подтвердил сегодня же: про срок поставщик только что прочитал в заказе
-      if (s.confirmedAt && s.confirmedAt >= shipReminderAt(s.shipBy!)) {
+      // Подтвердил сегодня же: про срок поставщик только что прочитал в заказе. О заблокированном знает поддержка
+      if (stuck.includes(s) || (s.confirmedAt && s.confirmedAt >= shipReminderAt(s.shipBy!))) {
         await done();
         continue;
       }
@@ -414,11 +431,7 @@ export class ShippingService implements OnModuleInit {
       if (await this.prisma.shipment.count({ where: { id: s.id, ...open } })) missed.push(s);
     }
     if (missed.length) {
-      const first = `${missed[0].order.number}-${missed[0].no}`;
-      await this.alerts.send(
-        `Не отгружен в срок заказ ${first}${missed.length > 1 ? ` и ещё ${missed.length - 1}` : ''}`,
-        `Свяжитесь с поставщиком, при необходимости предупредите покупателя.\n${missed.map((s) => `${s.order.number}-${s.no}: ${s.supplier.legalName}${s.supplier.contactPhone ? `, ${s.supplier.contactPhone}` : ''}, срок ${dateRu(s.shipBy!, {})}\n${config.webOrigin}/admin/orders/${s.order.number}`).join('\n')}`,
-      );
+      await this.alerts.send(`Не отгружен в срок заказ ${andMore(missed)}`, `Свяжитесь с поставщиком, при необходимости предупредите покупателя.\n${missed.map(forSupport).join('\n')}`);
     }
     for (const s of missed) {
       await this.notifications.notify(s.supplierId, 'order_overdue', {

@@ -6,7 +6,7 @@ import { PrismaService } from '../common/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { OrdersService } from './orders.service';
 import { OWN_REFUNDS, RefundsService, deliveryReturned } from './refunds.service';
-import { OPEN_RETURNS, RECEIVABLE, moneyLate, returnLines, returnMoney, returnTerms, paidApart, stillOwed } from './return-view';
+import { OF_BLOCKED, OPEN_RETURNS, RECEIVABLE, moneyLate, returnLines, returnMoney, returnTerms, paidApart, stillOwed } from './return-view';
 import { ShipmentNewsService } from './shipment-news.service';
 
 const DAY = 86_400_000;
@@ -17,7 +17,7 @@ const FULL = { shipment: { include: { items: true, supplier: true, order: true }
 type Full = Prisma.ReturnRequestGetPayload<{ include: typeof FULL }>;
 
 /**
- * Возврат вещи по шагам: заявка → согласие с адресом → отправлена → получена → деньги. Поставщик не ответил за три дня,
+ * Возврат вещи по шагам: заявка → согласие с адресом → отправлена → получена → деньги. Поставщик не ответил за три дня или заблокирован,
  * покупатель не согласен с отказом или подходит законный срок возврата денег — решает поддержка.
  */
 @Injectable()
@@ -203,8 +203,8 @@ export class ReturnsService {
       return { OR: [{ status: 'approved', approvedAt: at }, { status: 'sent', sentAt: at }, { status: 'received', receivedAt: at }] };
     };
     const late = await this.prisma.returnRequest.findMany({
-      where: { OR: [{ status: 'requested', createdAt: { lt: ago(RETURN_ANSWER_DAYS) } }, { AND: [moneyLate(now), { OR: [{ disputedAt: null, ...rested(1) }, rested(RETURN_ANSWER_DAYS)] }] }] },
-      select: { id: true, status: true },
+      where: { OR: [{ status: 'requested', OR: [{ createdAt: { lt: ago(RETURN_ANSWER_DAYS) } }, { shipment: OF_BLOCKED }] }, { AND: [moneyLate(now), { OR: [{ disputedAt: null, ...rested(1) }, rested(RETURN_ANSWER_DAYS)] }] }] },
+      select: { id: true, status: true, shipment: { select: { supplier: { select: { status: true } } } } },
       take: 100,
     });
     const WHY: Partial<Record<ReturnStatus, string>> = {
@@ -217,7 +217,8 @@ export class ReturnsService {
     const refused = await this.prisma.refund.findMany({ where: { status: 'canceled', idempotenceKey: { in: late.map((rr) => `return:${rr.id}`) } }, select: { idempotenceKey: true } });
     for (const rr of late) {
       const agreed = rr.status === 'requested' && refused.some((x) => x.idempotenceKey === `return:${rr.id}`);
-      const why = agreed ? 'Возврат денег согласован, но платёжный сервис его отклонил' : WHY[rr.status]!;
+      const closed = rr.status === 'requested' && rr.shipment.supplier.status === 'blocked';
+      const why = agreed ? 'Возврат денег согласован, но платёжный сервис его отклонил' : closed ? 'Кабинет поставщика закрыт' : WHY[rr.status]!;
       await this.step(rr.id, { status: rr.status }, { status: 'disputed', disputedAt: now, disputeReason: why }, 'return_disputed', why).catch((e: Error) => this.logger.warn(`возврат ${rr.id}: ${e.message}`));
     }
     return { reminded: quiet.length, toSupport: late.length };

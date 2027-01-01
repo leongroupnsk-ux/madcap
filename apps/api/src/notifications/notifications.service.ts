@@ -26,6 +26,9 @@ export type NotifyPayload = { title: string; body?: string; link?: string };
 /**
  * Уведомления поставщику (ТЗ §7.9): запись в центр уведомлений всегда, email и Telegram —
  * по настройкам сотрудника. Ошибка канала не ломает бизнес-операцию.
+ *
+ * Заблокированному поставщику не пишем: кабинет закрыт, и ссылки из писем он не откроет. То, что должен сделать кто-то
+ * другой, вызывающий код сообщает поддержке.
  */
 @Injectable()
 export class NotificationsService {
@@ -41,11 +44,10 @@ export class NotificationsService {
   async notify(supplierId: string, event: NotifyEvent, p: NotifyPayload) {
     try {
       const members = await this.prisma.supplierMember.findMany({
-        where: { supplierId, role: { in: ROLES[event] } },
+        where: { supplierId, role: { in: ROLES[event] }, supplier: { status: { not: 'blocked' } }, user: { deletedAt: null, blockedAt: null } },
         include: { user: { include: { notificationSettings: { where: { supplierId } } } } },
       });
       for (const m of members) {
-        if (m.user.deletedAt) continue;
         await this.prisma.notification.create({ data: { userId: m.userId, supplierId, event, title: p.title, body: p.body ?? '', link: p.link } });
         const st = m.user.notificationSettings[0];
         if (st?.mutedEvents.includes(event)) continue;

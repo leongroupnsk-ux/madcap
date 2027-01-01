@@ -1,5 +1,6 @@
 'use client';
 
+import { SUPPLIER_STATUS_LABEL, type SupplierStatusId } from '@aesculap/shared';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button } from '@/components/ui';
@@ -7,7 +8,7 @@ import { api, isApiError } from '@/lib/api';
 import { Registry } from './Registry';
 
 type Row = {
-  id: string; legalName: string; inn: string; payoutStatus: 'not_connected' | 'in_review' | 'active'; accountId: string | null;
+  id: string; legalName: string; inn: string; status: SupplierStatusId; payoutStatus: 'not_connected' | 'in_review' | 'active'; accountId: string | null;
   details: { legalName: string; inn: string; bik: string; account: string | null } | null; requestedAt: string | null;
 };
 const STATUS = { active: 'Активен', in_review: 'На проверке', not_connected: 'Не подключён' } as const;
@@ -29,7 +30,7 @@ export default function AdminPayoutsPage() {
         </div>
       </div>
       <p className={s.muted} style={{ marginBottom: 16 }}>
-        Поставщик заполняет реквизиты в кабинете, проходит проверку в ЮKassa и получает ID получателя (account_id). Внесите его здесь — выплаты включатся, товары появятся на витрине.
+        Поставщик заполняет реквизиты в кабинете, проходит проверку в ЮKassa и получает ID получателя (account_id). Внесите его здесь — выплаты включатся, и товары появятся на витрине, если поставщик не приостановлен и не заблокирован.
       </p>
       {error && <Alert tone="error">{error}</Alert>}
       <div className={s.tableCard}>
@@ -48,6 +49,7 @@ export default function AdminPayoutsPage() {
                 <td>
                   <b>{r.legalName}</b>
                   <div className={s.muted}>ИНН {r.inn}</div>
+                  {r.status !== 'active' && <span className={`${s.badge} ${s[`b_${r.status}`] ?? ''}`}>{SUPPLIER_STATUS_LABEL[r.status]}</span>}
                 </td>
                 <td className={s.muted}>
                   {r.details ? (

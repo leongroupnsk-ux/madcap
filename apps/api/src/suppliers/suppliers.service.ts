@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { type SupplierApplicationInput, type SupplierSettingsInput } from '@aesculap/shared';
+import { SUPPLIER_STATUS_LABEL, type SupplierApplicationInput, type SupplierSettingsInput } from '@aesculap/shared';
 import type { Supplier, SupplierMemberRole, User } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { AuthService } from '../auth/auth.service';
@@ -52,9 +52,8 @@ export class SuppliersService {
     const app = await this.prisma.supplierApplication.findUnique({ where: { id } });
     if (!app) throw new NotFoundException();
     if (app.status !== 'new') throw new BadRequestException({ message: 'Заявка уже рассмотрена' });
-    if (await this.prisma.supplier.findUnique({ where: { inn: app.inn } })) {
-      throw new ConflictException({ message: `Поставщик с ИНН ${app.inn} уже подключён` });
-    }
+    const known = await this.prisma.supplier.findUnique({ where: { inn: app.inn } });
+    if (known) throw new ConflictException({ message: `Поставщик с ИНН ${app.inn} уже подключён${known.status === 'active' ? '' : ` (${SUPPLIER_STATUS_LABEL[known.status].toLowerCase()})`}` });
 
     // Комиссия нового поставщика — из настроек платформы (ТЗ §8)
     const commissionBp = Math.round((await this.settings.get()).defaultCommissionPct * 100);
@@ -105,6 +104,7 @@ export class SuppliersService {
       legalName: supplier.legalName,
       inn: supplier.inn,
       status: supplier.status,
+      statusReason: supplier.statusReason,
       payoutStatus: supplier.payoutStatus,
       commissionBp: supplier.commissionBp,
       description: supplier.description ?? '',

@@ -32,7 +32,7 @@ function Picker({ items, max, onChange }: { items: P[]; max: number; onChange: (
             {p.title}
             <div className={s.muted}>
               {p.brand}
-              {!p.visible && ' · снят с витрины — не показывается'}
+              {!p.visible && ' · сейчас не на витрине — не показывается'}
             </div>
           </span>
           <button className={s.link} style={{ border: 0, background: 'none', cursor: 'pointer' }} disabled={i === 0} onClick={() => move(i, -1)} aria-label="Выше">

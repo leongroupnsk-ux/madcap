@@ -1,4 +1,5 @@
 import { CanActivate, ExecutionContext, ForbiddenException, HttpException, HttpStatus, Injectable, UnauthorizedException, createParamDecorator } from '@nestjs/common';
+import { supplierWorks } from '@aesculap/shared';
 import type { PartnerApiKey, Supplier } from '@prisma/client';
 import type { Request, Response } from 'express';
 import { RateLimitService } from '../common/rate-limit.service';
@@ -26,7 +27,8 @@ export class PartnerKeyGuard implements CanActivate {
     if (!m) throw new UnauthorizedException({ message: 'Нужен заголовок Authorization: Bearer <ключ API>' });
     const key = await this.keys.resolve(m[1]);
     if (!key) throw new UnauthorizedException({ message: 'Ключ API не найден или отозван' });
-    if (key.supplier.status !== 'active') throw new ForbiddenException({ message: 'Кабинет поставщика не активен или заблокирован' });
+    // Приостановленный доводит свои заказы до конца и держит остатки свежими к возвращению на витрину
+    if (!supplierWorks(key.supplier.status)) throw new ForbiddenException({ message: key.supplier.status === 'blocked' ? 'Кабинет поставщика заблокирован. Напишите в поддержку.' : 'Кабинет поставщика ещё не активирован' });
 
     const limit = config.partnerApi.rpm;
     const { count, ttl } = await this.limits.count(`rl:partner:${key.id}`, 60);

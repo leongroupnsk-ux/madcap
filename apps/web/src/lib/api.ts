@@ -24,6 +24,8 @@ export async function api<T = unknown>(path: string, body?: unknown, method = bo
     if (err.code === 'twofa_setup_required' && typeof window !== 'undefined' && window.location.pathname !== '/admin/security') {
       window.location.assign('/admin/security');
     }
+    // Поставщика заблокировали, пока кабинет был открыт: дальше любой раздел ответит тем же — показываем причину
+    if (err.code === 'supplier_blocked' && typeof window !== 'undefined') window.location.assign('/supplier/blocked');
     throw err;
   }
   return data as T;

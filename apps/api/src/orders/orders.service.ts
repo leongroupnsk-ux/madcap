@@ -17,19 +17,24 @@ import { RestockService } from '../favorites/restock.service';
 import { AlertService } from '../common/alert.service';
 import { ExternalUnavailable, eachUntilOutage } from '../common/external';
 import { OWN_REFUNDS, deliveryReturned, RefundsService, type RefundPlan } from './refunds.service';
-import { OPEN_RETURNS, returnView } from './return-view';
+import { OF_BLOCKED, OPEN_RETURNS, returnView } from './return-view';
 import { ShipmentNewsService } from './shipment-news.service';
 import { ShippingService } from './shipping.service';
 
 const DAY = 86400000;
 /** Платёжка молчит — неоплаченный заказ ждёт её ответа ещё столько, потом отменяется и освобождает товар */
 const EXPIRE_GRACE_MS = 2 * 3600000;
+/** Покупатель прочитает это в письме и в заказе */
+const SALES_ENDED = 'Продавец прекратил продажи на площадке';
 type FullShipment = Shipment & { items: ShipmentItem[]; supplier: Supplier };
 type FullOrder = Order & { shipments: FullShipment[] };
 
 const commissionOf = (goods: number, bp: number) => Math.round((goods * bp) / 10000);
 /** Комиссия по позициям: у акционных — льготная ставка акции (ТЗ §7.7) */
 const commissionOfLines = (lines: { price: number; qty: number; commissionBp: number }[]) => lines.reduce((s, l) => s + commissionOf(l.price * l.qty, l.commissionBp), 0);
+
+const cartChanged = (lines: CheckedLine[]) =>
+  new ConflictException({ message: `Изменилось наличие: ${lines.map((l) => l.product.title).join(', ')}. Обновите корзину.`, code: 'cart_changed' });
 
 export function addressLine(a: AddressInput) {
   if (a.type === 'pvz') return `${a.city}, ${a.pvzAddress ?? a.pvzCode} (${a.pvzCode})`;
@@ -89,9 +94,7 @@ export class OrdersService {
     const checked = await this.cart.check(lines);
     if (!checked.length) throw new BadRequestException({ message: 'Корзина пуста' });
     const problems = checked.filter((l) => !l.available || l.qty > l.stock);
-    if (problems.length) {
-      throw new ConflictException({ message: `Изменилось наличие: ${problems.map((p) => p.product.title).join(', ')}. Обновите корзину.`, code: 'cart_changed' });
-    }
+    if (problems.length) throw cartChanged(problems);
     const groups = this.group(checked);
     const suppliers = await this.prisma.supplier.findMany({ where: { id: { in: [...groups.keys()] } } });
 
@@ -123,6 +126,11 @@ export class OrdersService {
     const payMinutes = opts.payMinutes ?? (await this.settings.get()).payMinutes;
 
     const order = await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
+      // Пока СДЭК считал доставку, поставщика могли остановить. Строки держим до конца: остановка либо уже видна здесь, либо
+      // дождётся этого заказа, и он — текущий. Поставщики всегда первыми и по порядку: встречных ожиданий не возникает
+      const working = await tx.$queryRaw<{ id: string }[]>`SELECT id::text FROM suppliers WHERE id = ANY(${[...groups.keys()]}::uuid[]) AND status = 'active' ORDER BY id FOR SHARE`;
+      const stopped = checked.filter((l) => !working.some((s) => s.id === l.supplier.id));
+      if (stopped.length) throw cartChanged(stopped);
       // Резерв — сразу, условием «вещей хватает» (ТЗ §6.1)
       const missing = await this.stock.reserve(tx, checked);
       const short = missing && checked.find((l) => l.variantId === missing);
@@ -395,7 +403,7 @@ export class OrdersService {
    * Перед отменой по таймеру сверяемся с платёжкой: вебхук мог потеряться. Платёжка не отвечает — не отменяем:
    * заказ может быть оплачен. Ждём её до двух часов, потом товар возвращается в продажу (поздняя оплата вернётся сама).
    */
-  async expire(orderId: string, now = new Date()) {
+  async expire(orderId: string, now = new Date(), reason = 'Не оплачен вовремя') {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!order || order.status !== 'pending_payment') return;
     if (order.paymentId) {
@@ -405,7 +413,7 @@ export class OrdersService {
       });
       if (st?.status === 'succeeded' && st.amount === order.total) return this.handlePayment(order.paymentId);
     }
-    await this.cancelUnpaid(orderId, 'Не оплачен вовремя');
+    await this.cancelUnpaid(orderId, reason);
   }
 
   /**
@@ -586,11 +594,15 @@ export class OrdersService {
 
   // ─── фоновые проверки ────────────────────────────────────────────────
 
-  /** Раз в минуту: просроченные неоплаченные заказы и неподтверждённые за 48 ч отправления (ТЗ §6.3, §7.5). */
+  /**
+   * Раз в минуту: просроченные неоплаченные заказы и неподтверждённые за 48 ч отправления (ТЗ §6.3, §7.5). Заказы
+   * заблокированного поставщика срока не ждут: отправить их некому. По условию, а не в момент блокировки: сбой посередине
+   * или заказ, оплаченный секундой позже, подберёт следующий проход.
+   */
   async sweep(now = new Date()) {
     const { confirmHours } = await this.settings.get();
-    const expired = await this.prisma.order.findMany({ where: { status: 'pending_payment', expiresAt: { lt: now } }, select: { id: true }, take: 100 });
-    await eachUntilOutage(expired, (o) => this.expire(o.id, now), (o, e) => this.logger.error(`expire ${o.id}: ${e.message}`));
+    const expired = await this.prisma.order.findMany({ where: { status: 'pending_payment', OR: [{ expiresAt: { lt: now } }, { shipments: { some: OF_BLOCKED } }] }, select: { id: true, expiresAt: true }, take: 100 });
+    await eachUntilOutage(expired, (o) => this.expire(o.id, now, o.expiresAt < now ? undefined : SALES_ENDED), (o, e) => this.logger.error(`expire ${o.id}: ${e.message}`));
     // Сбой между оплатой и уведомлениями: дошлём. Две минуты — чтобы не обогнать тот запрос, который шлёт их сейчас
     const silent = await this.prisma.order.findMany({
       where: { status: 'paid', paidNotifiedAt: null, paidAt: { lt: new Date(now.getTime() - 2 * 60000), gt: new Date(now.getTime() - 3 * DAY) } },
@@ -599,8 +611,8 @@ export class OrdersService {
     });
     for (const o of silent) await this.notifyPaid(o.id).catch((e: Error) => this.logger.error(`уведомления об оплате ${o.id}: ${e.message}`));
     const stale = await this.prisma.shipment.findMany({
-      where: { status: 'new', paidAt: { lt: new Date(now.getTime() - confirmHours * 3600000) } },
-      select: { id: true },
+      where: { status: 'new', OR: [{ paidAt: { lt: new Date(now.getTime() - confirmHours * 3600000) } }, OF_BLOCKED] },
+      select: { id: true, supplier: { select: { status: true } } },
       take: 100,
     });
     // За сутки без подтверждения — напоминание поставщику, один раз.
@@ -618,7 +630,8 @@ export class OrdersService {
       });
     }
     for (const s of stale) {
-      await this.cancelShipment(s.id, 'cancelled', `Поставщик не подтвердил заказ за ${confirmHours} ч`, { onlyNew: true }).catch((e) => this.logger.error(`autocancel ${s.id}: ${e.message}`));
+      const reason = s.supplier.status === 'blocked' ? SALES_ENDED : `Поставщик не подтвердил заказ за ${confirmHours} ч`;
+      await this.cancelShipment(s.id, 'cancelled', reason, { onlyNew: true }).catch((e) => this.logger.error(`autocancel ${s.id}: ${e.message}`));
     }
     if (stale.length) await this.refunds.sweep().catch((e: Error) => this.logger.error(`возвраты после автоотмены: ${e.message}`));
     return { expired: expired.length, autoCancelled: stale.length, overdue: overdue.length };
