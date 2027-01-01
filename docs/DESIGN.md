@@ -21,7 +21,7 @@
 | Фон страницы | `--c-bg` #f7f4ed |
 | Основной (кнопки, заголовки) | `--c-primary` #123d32 |
 | Акцент (главные CTA, выделенное слово) | `--c-accent` #f3ae79 |
-| Распродажа, точка в логотипе | `--c-sale` #d95c40 |
+| Распродажа | `--c-sale` #d95c40 |
 | Карточка товара | `--c-surface-soft` #ecf1ed, рамка `--c-border-soft` |
 | Мятные плашки | `--c-surface-mint` #e3eee8, чип `--c-chip` #e0eee7 |
 | Текст | основной #123d32, абзацы `--c-text-body` #40594d, меню `--c-text-nav` #45544d, вторичный `--c-text-muted` #607168, бренд/подписи `--c-text-faint` #73867d |
@@ -47,3 +47,19 @@
 | .Premium 212:2806, .Premium-capsule 254:3572, .Premium-Quiz-1…7 + success, premium-call-me 290:4335 | `/premium` и премиальный подбор |
 | .Partner-* (Auth 1:5823, Auth-Request 51:6144, Main 1:5879, Products 1:6556, Products-Product 1:7607, New product 68:3075, new-variant 68:3345, Imports 1:7282, Orders 1:8500, Orders-Order 1:8732, Content 1:8880, New article 1:8980, Content-Article 1:9235, Content-New pop 1:9599, Content-Pop 1:9823, Set 4:126, Sales 83:5623, Cash 86:6744), supplier-shell 62:2394 | кабинет поставщика `/supplier/*` |
 | Sitemap 149:2656 | `/map` («Карта платформы») |
+
+## Фирменный стиль
+
+Знак — капсула с V-образным воротом медицинской формы, рядом название «МедКапсула» шрифтом Prata. Сетка знака 24 × 44: корпус — радиус 12, ворот — полоса с наклоном 2:3, шов посередине. Цвета: корпус `#123D32` (на тёмном — светлый), ворот `#F3AE79`.
+
+| Что | Где |
+| --- | --- |
+| Логотип на сайте | `components/Logo.tsx` (`Logo`, `LogoMark`): цвет — от родителя, размер — в px по тексту |
+| Знак файлом | `public/design/brand/mark.svg`, `mark-light.svg` (на тёмный фон); `avatar.png` — для Telegram-бота |
+| Вкладка и телефон | `app/icon.svg`, `app/favicon.ico` (16, 32, 48 — упрощённый рисунок по пиксельной сетке), `app/apple-icon.png`, `app/manifest.ts` + `brand/icon-*.png` |
+| Ссылка в соцсетях | `app/opengraph-image.png`; у товара и статьи — своё фото |
+| Письма | `apps/api/src/common/mail-html.ts` + `brand/mail.png` |
+| Иконки | `public/design/{icons,premium,checkout}`; если нужен цвет текста рядом — `components/icons.tsx` |
+| Рисунки пустых экранов | `components/EmptyArt.tsx` + `public/design/empty` |
+
+Иконки — сетка 24 × 24, одна толщина линии, скруглённые концы; крупные (от 27 px) — с персиковой деталью. Стрелки, галочки и крестики построены геометрией: на 10–16 px рисунок должен попадать в пиксели. При смене названия, кроме `BRAND` и `BRAND_NAME`, заменить картинки с надписью: `opengraph-image.png`, `brand/mail.png`.

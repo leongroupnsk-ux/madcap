@@ -1,4 +1,6 @@
-# aesculap
+# МедКапсула
+
+Кодовое имя в пакетах, базе и путях — `aesculap`.
 
 Маркетплейс медицинской одежды с подбором рабочей «капсулы». ТЗ: https://claude.ai/artifact/FF7idqVeNunnMJBBTYUgQk · бэклог: [docs/BACKLOG.md](docs/BACKLOG.md).
 
