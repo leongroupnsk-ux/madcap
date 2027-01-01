@@ -79,7 +79,7 @@ test('поставщик: убранные из формы ролик и фот�
   await pick.setInputFiles(clip);
   await count('Видео', 1);
   await expect(page.getByText('Уберите его и загрузите другой файл.')).toBeVisible();
-  await page.getByRole('button', { name: 'Убрать фото' }).last().click();
+  await page.getByRole('button', { name: 'Убрать видео' }).click();
   await count('Видео', 0);
   await pick.setInputFiles(clip);
   await count('Видео', 1);
@@ -87,11 +87,12 @@ test('поставщик: убранные из формы ролик и фот�
   await expect(page.getByText('Видео не удалось обработать')).toHaveCount(0);
   await page.setViewportSize({ width: 360, height: 800 });
   await expectNoHorizontalScroll(page);
+  await audit(page);
 
   // С фото — то же, ответ настоящий
   await page.unroute(`**/api/supplier/products/${product.id}/media`);
   await count('Фото', 1);
-  await page.getByRole('button', { name: 'Убрать фото' }).first().click();
+  await page.getByRole('button', { name: 'Убрать фото' }).click();
   await count('Фото', 0);
   await page.locator('input[type=file][accept*="image/jpeg"]').setInputFiles({ name: '2.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(await photo(page, 200)) });
   await count('Фото', 1);

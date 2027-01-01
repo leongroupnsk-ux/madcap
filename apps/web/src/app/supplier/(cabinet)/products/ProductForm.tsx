@@ -834,7 +834,7 @@ function MediaGrid(props: {
                 e.stopPropagation();
                 props.onRemove(m.id);
               }}
-              aria-label="Убрать фото"
+              aria-label={m.type === 'video' ? 'Убрать видео' : 'Убрать фото'}
             >
               <img src="/design/icons/circle-x.svg" alt="" width={36} height={36} />
             </button>

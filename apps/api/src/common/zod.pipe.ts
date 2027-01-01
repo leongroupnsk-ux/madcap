@@ -12,7 +12,8 @@ export function unstorable(data: unknown): boolean {
     const v = pending.pop();
     if (typeof v === 'string') {
       if (UNSTORABLE.test(v)) return true;
-    } else if (v !== null && typeof v === 'object') for (const x of Object.values(v)) pending.push(x);
+    } else if (Array.isArray(v)) for (const x of v) pending.push(x);
+    else if (v !== null && typeof v === 'object') for (const [k, x] of Object.entries(v)) pending.push(k, x);
   }
   return false;
 }

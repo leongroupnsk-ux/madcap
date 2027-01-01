@@ -157,7 +157,7 @@ export function CapsuleView({ initial, chosen }: { initial: CapsuleData; chosen:
               {it.product && it.variant ? (
                 <>
                   {it.product.onSite ? (
-                    <Link href={`/product/${it.product.slug}`} className={c.media} aria-label={`Открыть ${it.product.title}`}>
+                    <Link href={`/product/${it.product.slug}`} className={c.media} aria-label={[`Открыть ${it.product.title}`, it.unavailable && OUT, it.pinned && PINNED].filter(Boolean).join('. ')}>
                       <Photo it={it} />
                     </Link>
                   ) : (
@@ -319,6 +319,10 @@ export function CapsuleView({ initial, chosen }: { initial: CapsuleData; chosen:
 }
 
 /** Фото вещи с метками */
+/** Метки на фото; они же — в имени ссылки: видимый текст должен в него входить, иначе голосом её не открыть */
+const OUT = 'Закончилось';
+const PINNED = 'Закреплено';
+
 function Photo({ it }: { it: Item }) {
   const { image, imageSet } = it.product!;
   return (
@@ -326,8 +330,7 @@ function Photo({ it }: { it: Item }) {
       {image && <img {...imgSet(imageSet, '(max-width: 900px) 50vw, 240px', image)} alt="" loading="lazy" />}
       {(it.unavailable || it.pinned) && (
         <span className={c.badges}>
-          {it.unavailable && <span className={c.out}>Закончилось</span>}
-          {it.pinned && <span className={c.pin}>Закреплено</span>}
+          {it.unavailable && <span className={c.out}>{OUT}</span>} {it.pinned && <span className={c.pin}>{PINNED}</span>}
         </span>
       )}
     </>

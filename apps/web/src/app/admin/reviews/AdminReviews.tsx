@@ -2,7 +2,7 @@
 
 import { dateTimeRu } from '@aesculap/shared/format';
 import { REVIEW_FIT_LABEL } from '@aesculap/shared/reviews-labels';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Stars } from '@/components/shop/Stars';
 import { Badge } from '@/components/admin/Badge';
 import s from '@/components/admin/admin.module.css';
@@ -32,12 +32,21 @@ export function AdminReviews() {
   const [error, setError] = useState<string | null>(null);
   const [reject, setReject] = useState<{ id: string; reason: string } | null>(null);
 
+  const asked = useRef(tab);
   const load = useCallback(async () => {
+    asked.current = tab;
     const r = await api<Queue>(`/admin/reviews?status=${tab}`);
-    setItems(r.items);
     setCounts(r.counts);
+    // Вкладку успели сменить: этот список не должен лечь под чужой заголовок
+    if (asked.current === tab) setItems(r.items);
   }, [tab]);
-  const first = useCallback(() => load().then(() => setError(null), (e) => (setItems(null), setError(errorText(e)))), [load]);
+  const first = useCallback(() => load().then(() => asked.current === tab && setError(null), (e) => asked.current === tab && (setItems(null), setError(errorText(e)))), [load, tab]);
+  const open = (next: Status) => {
+    if (next === tab) return;
+    setItems(null);
+    setError(null);
+    setTab(next);
+  };
   useEffect(() => void first(), [first]);
 
   const run = async (fn: () => Promise<unknown>) => {
@@ -62,7 +71,7 @@ export function AdminReviews() {
       </div>
       <div className={s.chips} role="group" aria-label="Статус отзывов">
         {TABS.map(([st, label]) => (
-          <Chip key={st} active={tab === st} onClick={() => setTab(st)}>
+          <Chip key={st} active={tab === st} onClick={() => open(st)}>
             {label}
             {counts && ` · ${counts[st] ?? 0}`}
           </Chip>

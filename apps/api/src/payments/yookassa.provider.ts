@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { cut } from '@aesculap/shared';
 import { ExternalRefused, ExternalUnavailable } from '../common/external';
 import { config } from '../config';
 import { kop, money, type CreatePayment, type CreateRefund, type ListedRefund, type PaymentState, type PaymentsProvider, type Receipt, type RefundState, type Transfer } from './payments.provider';
@@ -9,13 +10,13 @@ function receiptBody(r: Receipt) {
   return {
     customer: { email: r.customer.email, ...(r.customer.phone ? { phone: r.customer.phone.replace(/^\+/, '') } : {}) },
     items: r.items.map((i) => ({
-      description: i.description.slice(0, 128),
+      description: cut(i.description, 128),
       quantity: i.quantity.toFixed(2),
       amount: money(i.amount),
       vat_code: i.vatCode,
       payment_mode: 'full_payment',
       payment_subject: i.subject,
-      ...(i.supplier ? { agent_type: 'agent', supplier: { name: i.supplier.name.slice(0, 256), inn: i.supplier.inn } } : {}),
+      ...(i.supplier ? { agent_type: 'agent', supplier: { name: cut(i.supplier.name, 256), inn: i.supplier.inn } } : {}),
     })),
   };
 }
@@ -24,7 +25,7 @@ const transferBody = (t: Transfer) => ({
   account_id: t.accountId,
   amount: money(t.amount),
   platform_fee_amount: money(t.platformFee),
-  ...(t.description ? { description: t.description.slice(0, 128) } : {}),
+  ...(t.description ? { description: cut(t.description, 128) } : {}),
 });
 
 function methodLabel(pm: any): string | null {
@@ -81,7 +82,7 @@ export class YooKassaProvider implements PaymentsProvider {
         amount: money(p.amount),
         capture: true,
         confirmation: { type: 'redirect', return_url: p.returnUrl },
-        description: p.description.slice(0, 128),
+        description: cut(p.description, 128),
         metadata: p.metadata,
         receipt: receiptBody(p.receipt),
         // Аварийный режим: без transfers деньги остаются платформе, поставщикам — реестром
@@ -107,7 +108,7 @@ export class YooKassaProvider implements PaymentsProvider {
       {
         payment_id: r.paymentId,
         amount: money(r.amount),
-        description: r.description.slice(0, 250),
+        description: cut(r.description, 250),
         ...(r.sources.length ? { sources: r.sources.map(transferBody) } : {}),
         receipt: receiptBody(r.receipt),
         // По этой метке находим возврат, если ответ не дошёл, а ключ идемпотентности уже истёк

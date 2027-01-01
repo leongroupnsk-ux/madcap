@@ -187,6 +187,9 @@ describe('неверные параметры в адресе', () => {
     expect(await shop.prisma.webhookEvent.count({ where: { objectId: { startsWith: 'p-1' } } })).toBe(0);
     expect(await hook('deal.closed', { id: 'd-1' })).toBe(200);
     expect(await shop.prisma.webhookEvent.count({ where: { objectId: 'd-1' } })).toBe(1);
+    // Плохой символ в остальных полях и даже в имени поля уведомление не отменяет: записываем только событие и номер
+    expect(await hook('deal.closed', { id: 'd-2', description: 'платёж\0', 'ключ\ud83d': 1 })).toBe(200);
+    expect((await shop.prisma.webhookEvent.findFirstOrThrow({ where: { objectId: 'd-2' } })).payload).toEqual({ event: 'deal.closed', object: { id: 'd-2' } });
   });
 
   it('десятки значений, длинный запрос и огромный номер страницы — без секунд ожидания', async () => {

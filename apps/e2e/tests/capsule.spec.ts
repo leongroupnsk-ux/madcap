@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import { audit, buyer, expect, expectNoHorizontalScroll, test } from './fixtures';
 
 const card = (page: Page, slot: string) => page.locator(`main article[data-slot="${slot}"]`);
-const title = async (page: Page, slot: string) => (await card(page, slot).getByRole('link', { name: /^Открыть / }).getAttribute('aria-label'))!.replace('Открыть ', '');
+const title = async (page: Page, slot: string) => (await card(page, slot).getByRole('link', { name: /^Открыть / }).getAttribute('aria-label'))!.replace(/^Открыть |\. .*$/g, '');
 const notice = (page: Page) => page.locator('main').getByRole('status').first();
 const rub = async (page: Page, testId: string) => Number((await page.getByTestId(testId).textContent())!.replace(/\D/g, ''));
 
@@ -101,7 +101,7 @@ test('«Добавить в капсулу» на странице товара:
   await buyer(page);
   await page.goto('/capsule');
   const before = await rub(page, 'capsule-total');
-  const inCapsule = await page.locator('main article').getByRole('link', { name: /^Открыть / }).evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')!));
+  const inCapsule = await page.locator('main article').getByRole('link', { name: /^Открыть / }).evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')!.replace(/\. .*$/, '')));
   // Вещь другого вида, чем сейчас в капсуле: костюм вместо топа и брюк или наоборот
   const suit = await card(page, 'suit').count();
   await page.goto(suit ? '/catalog/topy' : '/catalog/kostyumy');

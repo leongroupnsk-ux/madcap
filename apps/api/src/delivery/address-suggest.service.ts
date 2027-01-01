@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { cut } from '@aesculap/shared';
 import { sha256 } from '../common/crypto';
 import { RedisService } from '../common/redis.service';
 import { config } from '../config';
@@ -57,8 +58,8 @@ export class AddressSuggestService {
   }
 
   async suggest(q: string, city?: string): Promise<AddressSuggestion[]> {
-    const query = q.trim().slice(0, 200);
-    const inCity = city?.trim().slice(0, 60) || undefined;
+    const query = cut(q.trim(), 200);
+    const inCity = cut(city?.trim() ?? '', 60) || undefined;
     if (!this.enabled || query.length < 3) return [];
     const key = `dadata:addr:${sha256(`${inCity ?? ''}|${query.toLowerCase()}`)}`;
     const hit = await this.redis.cacheGet<AddressSuggestion[]>(key);

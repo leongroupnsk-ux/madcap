@@ -176,7 +176,7 @@ export class SupplierOrdersService {
     const monthStart = mskMonthStart(mskParts(now).year, mskParts(now).month);
     const day = (v: string) => {
       const d = new Date(`${v}T00:00:00+03:00`);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(d.getTime())) throw new BadRequestException({ message: 'Дата в формате ГГГГ-ММ-ДД' });
+      if (!/^20\d{2}-\d{2}-\d{2}$/.test(v) || Number.isNaN(d.getTime())) throw new BadRequestException({ message: 'Дата в формате ГГГГ-ММ-ДД' });
       return d;
     };
     const from = q.from ? day(q.from) : new Date(now.getTime() - 90 * 86400000);

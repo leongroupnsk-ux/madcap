@@ -44,11 +44,11 @@ test('адрес, которого нет, в админке и кабинете
     await expect(page.getByText('товар сняли с продажи')).toHaveCount(0);
   };
   await as(page, 'admin');
-  for (const path of [`/admin/moderation/${NOBODY}`, `/admin/content/article/${NOBODY}`, `/admin/editorial/articles/${NOBODY}`]) await missing(path, { name: 'На главную админки', href: '/admin' }, 'Поставщики');
+  for (const path of [`/admin/moderation/${NOBODY}`, `/admin/content/article/${NOBODY}`, `/admin/editorial/articles/${NOBODY}`, '/admin/net-takoy', '/admin/users/net/takoy']) await missing(path, { name: 'На главную админки', href: '/admin' }, 'Поставщики');
   await audit(page);
   await page.context().clearCookies();
   await as(page, 'supplier');
-  for (const path of [`/supplier/products/${NOBODY}`, `/supplier/content/articles/${NOBODY}`]) await missing(path, { name: 'На главную кабинета', href: '/supplier' }, 'Товары');
+  for (const path of [`/supplier/products/${NOBODY}`, `/supplier/content/articles/${NOBODY}`, '/supplier/net-takoy']) await missing(path, { name: 'На главную кабинета', href: '/supplier' }, 'Товары');
   await audit(page);
   await page.setViewportSize(PHONE);
   await expectNoHorizontalScroll(page);
@@ -172,6 +172,23 @@ test('акции и отзывы в админке: при сбое нет ни 
   await page.getByRole('button', { name: /^Отклонены/ }).click();
   await expect(alert(page, BROKEN)).toBeVisible();
   await expect(published).toBeVisible();
+  await page.unroute(reviews);
+
+  // Ответ прежней вкладки опоздал — под новой остаётся свой список
+  let late = () => {};
+  const held = new Promise<void>((go) => (late = go));
+  await page.route(/\/api\/admin\/reviews\?status=(approved|pending)$/, async (route) => {
+    if (route.request().url().endsWith('approved')) await held;
+    return route.fulfill({ json: { counts: { pending: 0, approved: 1, rejected: 0 }, items: route.request().url().endsWith('approved') ? [{ id: NOBODY, product: { slug: 'x', title: 'Опоздавший' }, onSite: false, supplier: 'ООО', author: 'Анна', rating: 5, fit: 'large', text: 'Отзыв', photos: [], status: 'approved', rejectReason: null, reply: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] : [] } });
+  });
+  await published.click();
+  await page.getByRole('button', { name: /^В очереди/ }).click();
+  await expect(page.getByText('Очередь пуста.')).toBeVisible();
+  const answered = page.waitForResponse(/status=approved$/);
+  late();
+  await answered;
+  await expect(page.getByText('Опоздавший')).toHaveCount(0);
+  await expect(page.getByText('Очередь пуста.')).toBeVisible();
 });
 
 test('капсула: у снятой с витрины вещи фото и название без ссылки, у раскупленной ссылка остаётся', async ({ page }) => {

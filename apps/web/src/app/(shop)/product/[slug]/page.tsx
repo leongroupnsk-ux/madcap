@@ -39,7 +39,9 @@ export default async function ProductPage({ params }: { params: P }) {
   if (!product) pageMissing(status);
   const [reviews, user] = await Promise.all([serverApi<ReviewsPage>(`/catalog/products/${encodeURIComponent(product.slug)}/reviews`).then((r) => r.data), getSessionUser()]);
   const summary = product.reviews;
-  const cat = product.category;
+  // Разделы до ближайшего, где есть что купить: у раскупленного товара свой раздел может быть пуст
+  const path = [product.category.parent, product.category].filter((x) => x !== null);
+  const crumbs = [{ href: '/catalog', name: 'Каталог' }, ...path.slice(0, path.findIndex((x) => x.slug === product.similar?.slug) + 1).map((x) => ({ href: `/catalog/${x.slug}`, name: x.name }))];
   const offers = priced(product);
   const jsonLd = {
     '@context': 'https://schema.org',
@@ -77,9 +79,7 @@ export default async function ProductPage({ params }: { params: P }) {
       {
         '@type': 'BreadcrumbList',
         itemListElement: [
-          { name: 'Каталог', item: `${SITE_URL}/catalog` },
-          ...(cat.parent ? [{ name: cat.parent.name, item: `${SITE_URL}/catalog/${cat.parent.slug}` }] : []),
-          { name: cat.name, item: `${SITE_URL}/catalog/${cat.slug}` },
+          ...crumbs.map((c) => ({ name: c.name, item: `${SITE_URL}${c.href}` })),
           { name: product.title, item: `${SITE_URL}/product/${product.slug}` },
         ].map((x, i) => ({ '@type': 'ListItem', position: i + 1, ...x })),
       },
@@ -95,12 +95,11 @@ export default async function ProductPage({ params }: { params: P }) {
     ...(product.specialties.length ? [['Специальности', product.specialties.join(', ')] as [string, string]] : []),
     ['Продавец', `${product.seller.name}, ИНН ${product.seller.inn}`],
   ];
-  const crumbs = [{ href: '/catalog', name: 'Каталог' }, ...(cat.parent ? [{ href: `/catalog/${cat.parent.slug}`, name: cat.parent.name }] : []), { href: `/catalog/${cat.slug}`, name: cat.name }];
 
   return (
     <div className={`container ${p.page}`}>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, '\\u003c') }} />
-      <Link href={`/catalog/${cat.slug}`} className={p.back}>
+      <Link href={crumbs.at(-1)!.href} className={p.back}>
         ← К каталогу
       </Link>
       <nav className={p.crumbs} aria-label="Хлебные крошки">

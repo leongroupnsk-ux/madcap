@@ -1,4 +1,5 @@
 import { BadGatewayException, Logger } from '@nestjs/common';
+import { cut } from '@aesculap/shared';
 import { ExternalRefused, ExternalUnavailable } from '../common/external';
 import { config } from '../config';
 import { PARTIAL, readCdekStatus } from './cdek-statuses';
@@ -19,7 +20,7 @@ const notFound = (e: unknown) => e instanceof ExternalRefused && (e.httpStatus =
 
 /** Кому и куда — одинаково в новом заказе и при правке */
 const destination = (d: DeliveryDestination) => ({
-  ...(d.to.type === 'pvz' ? { delivery_point: d.to.pvzCode } : { to_location: { code: d.to.cityCode, address: d.to.address?.slice(0, 255) } }),
+  ...(d.to.type === 'pvz' ? { delivery_point: d.to.pvzCode } : { to_location: { code: d.to.cityCode, address: d.to.address && cut(d.to.address, 255) } }),
   recipient: { name: d.recipient.name, email: d.recipient.email, phones: [{ number: d.recipient.phone }] },
 });
 
@@ -143,7 +144,7 @@ export class CdekProvider implements DeliveryProvider {
       tariff_code: o.tariffCode,
       shipment_point: o.shipmentPoint,
       ...destination(o),
-      ...(o.comment ? { comment: o.comment.slice(0, 255) } : {}),
+      ...(o.comment ? { comment: cut(o.comment, 255) } : {}),
       // Форма собственности по справочнику СДЭК: 137 — организация (ИНН 10 цифр), 63 — ИП (12 цифр); переопределяется в .env.
       seller: { name: o.seller.name, inn: o.seller.inn, phone: o.seller.phone, ownership_form: o.seller.inn.length === 12 ? config.delivery.cdekFormIp : config.delivery.cdekFormOrg },
       packages: [
@@ -153,7 +154,7 @@ export class CdekProvider implements DeliveryProvider {
           length: o.parcel.lengthCm,
           width: o.parcel.widthCm,
           height: o.parcel.heightCm,
-          items: o.items.map((i) => ({ name: i.name.slice(0, 255), ware_key: i.sku.slice(0, 50), payment: { value: 0 }, cost: rub(i.price), weight: i.weightG, amount: i.qty })),
+          items: o.items.map((i) => ({ name: cut(i.name, 255), ware_key: i.sku.slice(0, 50), payment: { value: 0 }, cost: rub(i.price), weight: i.weightG, amount: i.qty })),
         },
       ],
     });
@@ -179,7 +180,7 @@ export class CdekProvider implements DeliveryProvider {
    */
   async updateOrder(uuid: string, d: DeliveryDestination): Promise<DeliveryOrderUpdate> {
     try {
-      const sent = await this.call<CdekOrder>('PATCH', '/orders', { uuid, type: 1, ...destination(d), ...(d.to.type === 'courier' ? { comment: (d.comment ?? '').slice(0, 255) } : {}) });
+      const sent = await this.call<CdekOrder>('PATCH', '/orders', { uuid, type: 1, ...destination(d), ...(d.to.type === 'courier' ? { comment: cut(d.comment ?? '', 255) } : {}) });
       const id = sent.requests?.find((r) => r.type === 'UPDATE')?.request_uuid;
       for (let i = 0; i < 10; i++) {
         await sleep(700);

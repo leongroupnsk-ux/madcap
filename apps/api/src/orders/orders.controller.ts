@@ -1,5 +1,5 @@
 import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, HttpCode, Logger, NotFoundException, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Req, UseGuards } from '@nestjs/common';
-import { addressSchema, cartLineSchema, cartSchema, checkoutSchema, reasonSchema, returnRequestSchema, returnSentSchema, type AddressInput, type CartLineInput, type CheckoutInput, type ReturnRequestInput } from '@aesculap/shared';
+import { addressSchema, cartLineSchema, cartSchema, checkoutSchema, cut, reasonSchema, returnRequestSchema, returnSentSchema, type AddressInput, type CartLineInput, type CheckoutInput, type ReturnRequestInput } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import type { Request } from 'express';
 import { z } from 'zod';
@@ -19,6 +19,8 @@ import { fromYooKassa } from './webhook-ip';
 
 const quoteSchema = z.object({ lines: z.array(cartLineSchema).max(100), cityCode: z.number().int().positive() });
 const orderSchema = checkoutSchema.and(z.object({ lines: z.array(cartLineSchema).min(1).max(100) }));
+/** Уведомление для журнала. Символ, который база не хранит, не повод его потерять: тогда записываем только то, что из него взяли */
+const storable = (body: object, short: object) => (unstorable(body) ? short : body);
 const testPaySchema = z.object({ result: z.enum(['card', 'sbp', 'fail']) });
 
 @Controller()
@@ -172,7 +174,7 @@ export class OrdersController {
     await this.prisma.webhookEvent.upsert({
       where: { source_objectId_event: { source: 'yookassa', objectId: id, event } },
       update: {},
-      create: { source: 'yookassa', objectId: id, event, payload: body as object },
+      create: { source: 'yookassa', objectId: id, event, payload: storable(body, { event, object: { id } }) },
     });
     if (event.startsWith('payment.')) {
       try {
@@ -197,14 +199,14 @@ export class OrdersController {
     // Чужие uuid не пишем в журнал: иначе его можно засорить произвольными событиями
     // У обратного заказа свой uuid, а прямой назван в related_entities
     const related = Array.isArray(body.attributes?.related_entities) ? body.attributes.related_entities.map((r) => r?.uuid) : [];
-    const event = typeof body.attributes?.code === 'string' ? body.attributes.code.slice(0, 80) : 'status';
+    const event = typeof body.attributes?.code === 'string' ? cut(body.attributes.code, 80) : 'status';
     try {
       const s = await this.shipping.findByCdek([body.uuid, ...related].filter((x): x is string => typeof x === 'string').slice(0, 10));
       if (!s) return { ok: true };
       await this.prisma.webhookEvent.upsert({
         where: { source_objectId_event: { source: 'cdek', objectId: body.uuid, event } },
         update: {},
-        create: { source: 'cdek', objectId: body.uuid, event, payload: body as object },
+        create: { source: 'cdek', objectId: body.uuid, event, payload: storable(body, { uuid: body.uuid, event }) },
       });
       await this.shipping.sync(s.id);
     } catch (e) {

@@ -54,7 +54,8 @@ export class MediaService implements OnModuleInit {
   async onModuleInit() {
     await this.cleanUploads();
     this.jobs.register(VIDEO_JOB, (d: { mediaId: string }) => this.prepareVideo(d.mediaId), { lane: 'video' });
-    this.jobs.register(VIDEO_SWEEP, () => this.sweepVideos());
+    // Тоже в очереди видео: её знает только эта версия, и после отката расписание никого не тревожит задачей без обработчика
+    this.jobs.register(VIDEO_SWEEP, () => this.sweepVideos(), { lane: 'video' });
     await this.jobs.repeat(VIDEO_SWEEP, 10 * 60_000);
   }
 
