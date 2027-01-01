@@ -3,11 +3,11 @@
 import { dateRu, plural } from '@aesculap/shared/format';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { EmptyArt } from '@/components/EmptyArt';
 import { SupportHint } from '@/components/support/Support';
 import { Alert } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 import c from '@/components/shop/checkout.module.css';
-import { EmptyArt } from '@/components/EmptyArt';
 
 type Order = { number: string; status: string; paymentStatus: string; eta: string | null; recipient: { email: string }; shipments: { deliveryType: 'pvz' | 'courier' }[] };
 

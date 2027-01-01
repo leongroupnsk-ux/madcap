@@ -3,13 +3,13 @@
 import { formatRub, plural } from '@aesculap/shared/format';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
+import { EmptyArt } from '@/components/EmptyArt';
 import r from '@/components/shop/reviews.module.css';
 import { Alert } from '@/components/ui';
 import { api } from '@/lib/api';
 import { onFavoritesChange, readFavorites, toggleFavorite } from '@/lib/favorites';
 import { CARD_SIZES, imgSet, type ImageSet } from '@/lib/image';
 import p from '../profile.module.css';
-import { EmptyArt } from '@/components/EmptyArt';
 
 type Item = { id: string; slug: string; title: string; brand: string; image: string | null; imageSet: ImageSet | null; price: number; oldPrice: number | null; color: string; available: boolean; /** У товара есть страница: раскупленный — да, снятый с продажи — нет */ listed: boolean };
 type Sub = { id: string; variantId: string; product: { title: string; slug: string }; onSite: boolean; variant: string; createdAt: string };

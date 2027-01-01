@@ -1,8 +1,8 @@
 import { redirect } from 'next/navigation';
+import { EmptyArt } from '@/components/EmptyArt';
 import s from '@/components/quiz/quiz.module.css';
 import Link from 'next/link';
 import { getSessionUserOrFail } from '@/lib/session';
-import { EmptyArt } from '@/components/EmptyArt';
 
 export default async function QuizDonePage() {
   const user = await getSessionUserOrFail();

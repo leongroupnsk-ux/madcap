@@ -4,6 +4,7 @@ import { dateRu, formatRub, mskParts, plural } from '@aesculap/shared/format';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
+import { EmptyArt } from '@/components/EmptyArt';
 import { dressText } from '@/components/quiz/labels';
 import { Alert, Button, Field, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
@@ -16,7 +17,6 @@ import { orderLabel } from './orders/[number]/OrderView';
 import p from './profile.module.css';
 import { ReviewInvitesToggle } from '@/components/account/ReviewInvitesToggle';
 import { Stylist } from './Stylist';
-import { EmptyArt } from '@/components/EmptyArt';
 
 export type ProfileData = {
   gender: string | null; name: string | null; age: number | null; heightCm: number | null; weightKg: number | null;

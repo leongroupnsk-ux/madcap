@@ -16,6 +16,7 @@ export default function GlobalError({ error }: { error: Error & { digest?: strin
       <body style={{ margin: 0, background: '#f7f4ed', color: '#123d32', font: '400 16px/1.5 system-ui, sans-serif' }}>
         <title>Не получилось загрузить сайт</title>
         <main style={{ maxWidth: 560, margin: '0 auto', padding: '80px 20px', textAlign: 'center' }}>
+          <img src="/design/brand/mark.svg" alt="" width={31} height={56} style={{ display: 'block', margin: '0 auto 28px' }} />
           <h1 style={{ font: '400 32px/1.15 Georgia, serif', margin: '0 0 16px' }}>Не получилось загрузить сайт</h1>
           <p style={{ margin: 0 }}>Он ненадолго перегружен или обновляется. Попробуйте ещё раз через минуту.</p>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, justifyContent: 'center', marginTop: 24 }}>

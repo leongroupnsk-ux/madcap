@@ -2,6 +2,7 @@
 
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useTransition } from 'react';
+import { EmptyArt } from '@/components/EmptyArt';
 import { SupportHint } from '@/components/support/Support';
 import { Button, ButtonLink } from '@/components/ui';
 import { reportClientError } from '@/lib/report-error';
@@ -51,6 +52,7 @@ export function ErrorScreen(props: ErrorProps) {
   const e = useErrorScreen(props);
   return (
     <section className="container" style={{ padding: '80px var(--gutter)', textAlign: 'center' }}>
+      <EmptyArt name="error" size={180} centered />
       <div className="eyebrow">Временная ошибка</div>
       <h1 style={{ fontSize: 'clamp(32px, 5vw, 48px)', margin: '12px 0 16px' }}>{e.title}</h1>
       <p style={{ color: 'var(--c-text-muted)' }}>{e.text}</p>

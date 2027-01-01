@@ -3,11 +3,11 @@
 import { formatRub, plural } from '@aesculap/shared/format';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
+import { EmptyArt } from '@/components/EmptyArt';
 import { api } from '@/lib/api';
 import { MAX_LINE_QTY, onCartChange, readCart, rememberPrices, setQty, writeCart, type CartLine } from '@/lib/cart';
 import c from '@/components/shop/checkout.module.css';
 import { imgSet, type ImageSet } from '@/lib/image';
-import { EmptyArt } from '@/components/EmptyArt';
 
 export type CheckedItem = {
   variantId: string;

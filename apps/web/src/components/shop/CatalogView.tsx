@@ -1,11 +1,11 @@
 import Link from 'next/link';
 import { Fragment } from 'react';
+import { EmptyArt } from '@/components/EmptyArt';
 import type { CatalogList, Chip } from '@/lib/catalog';
 import { SITE_URL, toQuery } from '@/lib/catalog';
 import c from './catalog.module.css';
 import { FiltersPanel, LoadMore, SortSelect } from './CatalogControls';
 import { ProductGrid } from './ProductCard';
-import { EmptyArt } from '@/components/EmptyArt';
 
 type Props = {
   data: CatalogList;

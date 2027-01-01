@@ -3,6 +3,7 @@
 import { formatRub, plural, recipientSchema, type AddressInput } from '@aesculap/shared';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EmptyArt } from '@/components/EmptyArt';
 import { SupportHint } from '@/components/support/Support';
 import { Alert } from '@/components/ui';
 import { BRAND } from '@/lib/brand';
@@ -13,7 +14,6 @@ import { imgSet } from '@/lib/image';
 import type { CheckedItem } from '../cart/CartView';
 import { AddressDrawer, addressText, type DeliveryFeatures, type Quote, type SavedAddress } from './AddressDrawer';
 import { GOALS, reachGoal } from '@/lib/metrika';
-import { EmptyArt } from '@/components/EmptyArt';
 
 /** Тарифы города по поставщикам; null — СДЭК не ответил, и это не «не доставляет» */
 type Rates = Record<string, Quote[] | null>;
