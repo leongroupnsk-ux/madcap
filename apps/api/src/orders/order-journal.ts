@@ -10,7 +10,7 @@ type Data = {
 const CONTACT: Record<string, string> = { name: 'имя', phone: 'телефон', email: 'email' };
 const because = (d: Data) => (d.reason ? `Причина: ${d.reason}` : '');
 const money = (d: Data) => (typeof d.amount === 'number' ? formatRub(d.amount) : '');
-const status = (s?: string) => (SHIPMENT_STATUS_LABEL[s as keyof typeof SHIPMENT_STATUS_LABEL] ?? s ?? '').toLowerCase();
+const status = (s?: string) => `«${SHIPMENT_STATUS_LABEL[s as keyof typeof SHIPMENT_STATUS_LABEL] ?? s}»`;
 const join = (...parts: (string | false | undefined)[]) => parts.filter(Boolean).join('. ');
 
 /** Что было, что стало: контакты — по полям, адрес — строкой */

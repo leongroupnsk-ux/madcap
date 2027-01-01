@@ -50,7 +50,7 @@ export const addressSchema = addressFields.superRefine((a, ctx) => {
 });
 export type AddressInput = z.infer<typeof addressSchema>;
 /** Правка из карточки заказа. Города и способа доставки здесь нет: от них зависит цена заказа */
-export const addressEditSchema = addressFields.omit({ type: true, cityCode: true, city: true, pvzAddress: true });
+export const addressEditSchema = addressFields.omit({ type: true, cityCode: true, city: true, pvzAddress: true }).strict();
 export type AddressEditInput = z.infer<typeof addressEditSchema>;
 
 export const ORDER_NOTE_MAX = 2000;

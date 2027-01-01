@@ -388,6 +388,59 @@ describe('возврат вещи', () => {
     expect(await refunds()).toEqual([expect.objectContaining({ status: 'succeeded' }), expect.objectContaining({ status: 'canceled' })]);
   });
 
+  it('ручной возврат закрывает заявку без письма об отказе: покупателю — одно письмо о деньгах, поставщику отказывать уже не в чем', async () => {
+    for (const from of ['requested', 'disputed'] as const) {
+      const id = await asked({ kind: 'defect', reason: 'Разошёлся шов' });
+      if (from === 'disputed') {
+        await supplierDoes(id, 'reject', { reason: 'Следы носки' }).expect(200);
+        await buyerDoes(id, 'appeal', { reason: 'Не носила' }).expect(200);
+      }
+      const withDelivery = from === 'requested';
+      const t = await told(() => manualRefund({ items: [{ itemId: o.item.id, qty: 1 }], withDelivery }).expect(200));
+      const paid = (await refunds()).at(-1)!;
+      expect(paid).toMatchObject({ status: 'succeeded', amount: o.item.price + (withDelivery ? o.deliveryPrice : 0) });
+      expect(t.buyer.map((m) => m.subject), from).toEqual([expect.stringMatching(/^Возврат по отправлению .* принят/)]);
+      expect(t.buyer[0]!.text.replace(/\D/g, '')).toContain(String(Math.floor(paid.amount / 100)));
+      expect(t.notices).toEqual([`Поддержка вернула деньги по заказу № ${o.number}-1`]);
+      expect((await last())).toMatchObject({ id, status: 'refunded', rejectReason: from === 'disputed' ? 'Следы носки' : null });
+
+      const late = await told(async () => expect((await supplierDoes(id, 'reject', { reason: 'Следы носки' })).status).toBe(409));
+      expect(late).toMatchObject({ buyer: [], notices: [] });
+      expect(await refunds()).toHaveLength(from === 'requested' ? 1 : 2);
+    }
+  });
+
+  it('ручной возврат платёжка отклонила: заявка снова открыта, писем нет, отказ виден в журнале заказа', async () => {
+    const id = await asked();
+    vi.spyOn(payments(), 'createRefund').mockRejectedValueOnce(NO_MONEY());
+    const t = await told(() => manualRefund({ items: [{ itemId: o.item.id, qty: 1 }] }).expect(502));
+    expect(t.buyer).toEqual([]);
+    expect((await last())).toMatchObject({ id, status: 'requested', decidedAt: null });
+    const { log } = (await shop.admin.get(`/api/admin/orders/${o.number}`)).body;
+    expect(log[0]).toMatchObject({ title: 'Платёжный сервис отклонил возврат', text: expect.stringMatching(/Недостаточно денег/), who: 'admin@example.ru' });
+    // Часть заявки отдельно не вернуть: сотруднику подсказываем, где решить её целиком
+    await supplierDoes(id, 'reject', { reason: 'Нет бирки' }).expect(200);
+    await asked({ items: [{ itemId: o.item.id, qty: 2 }] });
+    expect((await manualRefund({ items: [{ itemId: o.item.id, qty: 1 }] })).body.message).toMatch(/решите заявку кнопками в её блоке/);
+  });
+
+  it('карточка после решения: видно, кто решил, о чём спорили, что деньги вернули отдельно и что вещь нужно отправить обратно', async () => {
+    const card = async () => (await shop.admin.get(`/api/admin/orders/${o.number}`)).body.shipments[0];
+    const id = await asked();
+    await supplierDoes(id, 'approve', ADDRESS).expect(200);
+    await buyerDoes(id, 'sent', { trackNo: 'AB1' }).expect(200);
+    await supportDoes(id, 'reject', { reason: 'Есть следы носки' }).expect(200);
+    expect((await card()).returns[0]).toMatchObject({ status: 'rejected', final: true, sendBack: true, paidApart: false, rejectReason: 'Есть следы носки' });
+    await manualRefund({ items: [{ itemId: o.item.id, qty: 1 }] }).expect(200);
+    expect((await card()).returns[0]).toMatchObject({ status: 'rejected', sendBack: false, paidApart: true });
+    const second = await asked();
+    await supplierDoes(second, 'reject', { reason: 'Нет бирки' }).expect(200);
+    await buyerDoes(second, 'appeal', { reason: 'Бирка на месте' }).expect(200);
+    await supportDoes(second, 'refund').expect(200);
+    expect((await card()).returns[0]).toMatchObject({ status: 'refunded', disputeReason: 'Покупатель не согласен с отказом: Бирка на месте' });
+    expect((await card()).supplierContact).toEqual({ name: 'Ирина', phone: expect.stringMatching(/999/), status: 'active' });
+  });
+
   it('поддержка вернула одну доставку: в открытой заявке на брак её больше нет; платёжка отказала — снова есть', async () => {
     const id = await asked({ kind: 'defect' });
     const full = o.item.price + o.deliveryPrice;
