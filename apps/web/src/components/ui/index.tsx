@@ -1,8 +1,10 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Children, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
 import { SupportText } from '@/components/support/Support';
+import { refused } from '@/lib/api';
 import s from './ui.module.css';
 
 type Variant = 'primary' | 'accent' | 'outline' | 'soft' | 'ghost';
@@ -88,6 +90,7 @@ export function Card({ children, className }: { children: ReactNode; className?:
 
 /** Кнопка остаётся на месте и во время запроса: фокус не теряется, а новый ответ скринридер читает вместе с сообщением */
 function Retry({ run }: { run: () => unknown }) {
+  const router = useRouter();
   const [busy, setBusy] = useState(false);
   return (
     <Button
@@ -98,6 +101,8 @@ function Retry({ run }: { run: () => unknown }) {
         if (busy) return;
         setBusy(true);
         await run();
+        // Сессия кончилась, и повтор ответит тем же. Обновление страницы уводит на вход — это решает макет раздела
+        if (refused.signedOut) router.refresh();
         setBusy(false);
       }}
     >
@@ -108,13 +113,14 @@ function Retry({ run }: { run: () => unknown }) {
 
 /**
  * Сообщение. Тексты приходят и от API: «напишите в поддержку» в любом из них сразу со ссылкой. onRetry — данные не загрузились:
- * без кнопки пришлось бы обновлять страницу, а пустое место выглядело бы как «здесь ничего нет»
+ * без кнопки пришлось бы обновлять страницу, а пустое место выглядело бы как «здесь ничего нет». Нет прав или такой записи — кнопки нет:
+ * ответ был бы тем же (refused в lib/api.ts)
  */
 export function Alert({ tone, children, onRetry }: { tone: 'error' | 'success'; children: ReactNode; onRetry?: () => unknown }) {
   return (
     <div role={tone === 'error' ? 'alert' : 'status'} className={cx(s.alert, tone === 'error' ? s.alertError : s.alertSuccess)}>
       {Children.map(children, (c) => (typeof c === 'string' ? <SupportText>{c}</SupportText> : c))}
-      {onRetry && <Retry run={onRetry} />}
+      {onRetry && !(typeof children === 'string' && refused.final.has(children)) && <Retry run={onRetry} />}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { BadRequestException, Controller, Get, Post, ServiceUnavailableException, UseInterceptors, type INestApplication } from '@nestjs/common';
+import { BadRequestException, Controller, Get, NotFoundException, Param, ParseUUIDPipe, Post, ServiceUnavailableException, UseInterceptors, type INestApplication } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { connect, type AddressInfo } from 'node:net';
@@ -33,7 +33,17 @@ class BoomController {
 
   @Get('bad')
   bad() {
-    throw new BadRequestException({ message: 'Проверьте поля формы' });
+    throw new BadRequestException({ message: 'Проверьте поля формы', errors: { name: 'Укажите имя' } });
+  }
+
+  @Get('missing')
+  missing() {
+    throw new NotFoundException();
+  }
+
+  @Get('cards/:id')
+  card(@Param('id', ParseUUIDPipe) id: string) {
+    return { id };
   }
 }
 
@@ -69,10 +79,10 @@ describe('сообщения об ошибках в Telegram', () => {
     tg.sent.length = 0;
   });
 
-  it('сбой API: ответ 500 как раньше, одно сообщение без персональных данных, повторы — сводкой', async () => {
+  it('сбой API: русский текст вместо стандартного, одно сообщение без персональных данных, повторы — сводкой', async () => {
     const res = await request(app.getHttpServer()).get('/api/test-boom?email=ivan.petrov@example.ru');
     expect(res.status).toBe(500);
-    expect(res.body).toEqual({ statusCode: 500, message: 'Internal server error' });
+    expect(res.body).toEqual({ statusCode: 500, message: 'Сервер временно не отвечает. Попробуйте ещё раз.' });
     const [m] = await waitSent(1);
     expect(m.chatId).toBe('-100500');
     expect(m.text).toContain('API');
@@ -98,6 +108,20 @@ describe('сообщения об ошибках в Telegram', () => {
     const sent = await waitSent(1);
     expect(sent).toHaveLength(1);
     expect(sent[0].text).toContain('ServiceUnavailableException: СДЭК недоступен');
+  });
+
+  it('экран показывает ответ как есть: стандартные английские тексты заменены, свои — прежние', async () => {
+    const ask = async (path: string) => {
+      const { status, body } = await request(app.getHttpServer()).get(`/api/${path}`);
+      return { status, body };
+    };
+    expect(await ask('test-boom/missing')).toEqual({ status: 404, body: { statusCode: 404, message: 'Не найдено' } });
+    expect(await ask('нет-такого-адреса')).toEqual({ status: 404, body: { statusCode: 404, message: 'Не найдено' } });
+    expect(await ask('test-boom/cards/abc')).toEqual({ status: 400, body: { statusCode: 400, message: 'Некорректный адрес или запрос' } });
+    expect(await ask('test-boom/cdek')).toEqual({ status: 503, body: { message: 'СДЭК недоступен' } });
+    expect(await ask('test-boom/bad')).toEqual({ status: 400, body: { message: 'Проверьте поля формы', errors: { name: 'Укажите имя' } } });
+    const broken = await request(app.getHttpServer()).post('/api/auth/login').set('Origin', ORIGIN).set('Content-Type', 'application/json').send('{"email":');
+    expect([broken.status, broken.body.message]).toEqual([400, 'Некорректный адрес или запрос']);
   });
 
   it('неверное тело и оборванный покупателем запрос — не сбой', async () => {

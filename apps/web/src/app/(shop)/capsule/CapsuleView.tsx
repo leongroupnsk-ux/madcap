@@ -17,7 +17,8 @@ type Item = {
   slot: string; slotLabel: string; pinned: boolean; unavailable: boolean; notes: string[];
   /** Пустое место: почему и не появилась ли подходящая вещь после сборки */
   gap: { reason: GapReason; appeared: boolean } | null;
-  product: { id: string; slug: string; title: string; brand: string; image: string | null; imageSet?: ImageSet | null } | null;
+  /** onSite — у товара есть страница: у снятого с витрины её нет, у раскупленного есть */
+  product: { id: string; slug: string; onSite: boolean; title: string; brand: string; image: string | null; imageSet?: ImageSet | null } | null;
   variant: { id: string; size: string; heightRange: string | null; color: string; colorHex: string; price: number; oldPrice: number | null; stock: number } | null;
 };
 type Kind = 'pair' | 'suit' | 'dress';
@@ -155,20 +156,24 @@ export function CapsuleView({ initial, chosen }: { initial: CapsuleData; chosen:
               <div className={c.slot}>{it.slotLabel}</div>
               {it.product && it.variant ? (
                 <>
-                  <Link href={`/product/${it.product.slug}`} className={c.media} aria-label={`Открыть ${it.product.title}`}>
-                    {it.product.image && <img {...imgSet(it.product.imageSet, '(max-width: 900px) 50vw, 240px', it.product.image)} alt="" loading="lazy" />}
-                    {(it.unavailable || it.pinned) && (
-                      <span className={c.badges}>
-                        {it.unavailable && <span className={c.out}>Закончилось</span>}
-                        {it.pinned && <span className={c.pin}>Закреплено</span>}
-                      </span>
-                    )}
-                  </Link>
+                  {it.product.onSite ? (
+                    <Link href={`/product/${it.product.slug}`} className={c.media} aria-label={`Открыть ${it.product.title}`}>
+                      <Photo it={it} />
+                    </Link>
+                  ) : (
+                    <div className={c.media}>
+                      <Photo it={it} />
+                    </div>
+                  )}
                   <div className={c.body}>
                     <span className={c.brand}>{it.product.brand}</span>
-                    <Link href={`/product/${it.product.slug}`} className={c.name}>
-                      {it.product.title}
-                    </Link>
+                    {it.product.onSite ? (
+                      <Link href={`/product/${it.product.slug}`} className={c.name}>
+                        {it.product.title}
+                      </Link>
+                    ) : (
+                      <span className={c.name}>{it.product.title}</span>
+                    )}
                     <span className={c.meta}>
                       {it.variant.color} · {it.slot === 'shoes' ? shoes(it.variant.size) : it.variant.size}
                       {it.variant.heightRange && ` · ${it.variant.heightRange}`}
@@ -310,6 +315,22 @@ export function CapsuleView({ initial, chosen }: { initial: CapsuleData; chosen:
         </Modal>
       )}
     </section>
+  );
+}
+
+/** Фото вещи с метками */
+function Photo({ it }: { it: Item }) {
+  const { image, imageSet } = it.product!;
+  return (
+    <>
+      {image && <img {...imgSet(imageSet, '(max-width: 900px) 50vw, 240px', image)} alt="" loading="lazy" />}
+      {(it.unavailable || it.pinned) && (
+        <span className={c.badges}>
+          {it.unavailable && <span className={c.out}>Закончилось</span>}
+          {it.pinned && <span className={c.pin}>Закреплено</span>}
+        </span>
+      )}
+    </>
   );
 }
 

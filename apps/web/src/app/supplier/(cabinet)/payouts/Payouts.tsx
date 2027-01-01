@@ -2,7 +2,7 @@
 
 import { commissionRu, dateRu, formatRub, mskInput, mskParts, payoutDetailsSchema, percentRu, timeRu } from '@aesculap/shared';
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert, Button, Field, Modal } from '@/components/ui';
 import { api, errorText, isApiError } from '@/lib/api';
@@ -38,7 +38,10 @@ const iso = (d: Date) => mskInput(d).slice(0, 10);
 
 /** Выплаты поставщика (ТЗ §7.8): статус онбординга ЮKassa, перечисления по сплиту, отчёт агента, реквизиты. */
 export function Payouts() {
+  /** Статус, комиссия и реквизиты: от периода не зависят */
   const [data, setData] = useState<Data | null>(null);
+  /** Что пришло за период: строки или отказ. Под другими датами ни то ни другое не показываем */
+  const [got, setGot] = useState<{ period: string; items?: Data['items']; error?: string } | null>(null);
   const [from, setFrom] = useState(iso(new Date(Date.now() - 30 * 86400000)));
   const [to, setTo] = useState(iso(new Date()));
   const [month, setMonth] = useState(mskInput(new Date()).slice(0, 7));
@@ -47,7 +50,20 @@ export function Payouts() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(() => api<Data>(`/supplier/payouts?from=${from}&to=${to}`).then((d) => (setData(d), setError(null))).catch((e) => setError(errorText(e))), [from, to]);
+  const period = `from=${from}&to=${to}`;
+  const asked = useRef(period);
+  const load = useCallback(async () => {
+    asked.current = period;
+    try {
+      const d = await api<Data>(`/supplier/payouts?${period}`);
+      // Даты успели сменить: этот ответ уже не нужен и не должен лечь поверх нового
+      if (asked.current !== period) return;
+      setData(d);
+      setGot({ period, items: d.items });
+    } catch (e) {
+      if (asked.current === period) setGot({ period, error: errorText(e) });
+    }
+  }, [period]);
   useEffect(() => void load(), [load]);
   const [promo, setPromo] = useState<RunningPromo | null>(null);
   useEffect(() => {
@@ -62,15 +78,16 @@ export function Payouts() {
     try {
       setData(await api<Data>('/supplier/payouts/details', r.data, 'PUT'));
       setEdit(false);
-      load();
+      void load();
     } catch (e) {
       setErrors(isApiError(e) && e.errors ? e.errors : {});
       setError(isApiError(e) ? e.message : 'Нет связи с сервером');
     }
   };
 
-  if (!data) return error ? <Alert tone="error" onRetry={load}>{error}</Alert> : null;
-  const sum = (k: 'amountGoods' | 'commission' | 'transferred') => data.items.reduce((acc, p) => acc + p[k], 0);
+  const { items, error: failed } = got?.period === period ? got : {};
+  if (!data) return failed ? <Alert tone="error" onRetry={load}>{failed}</Alert> : null;
+  const sum = (k: 'amountGoods' | 'commission' | 'transferred') => (items ?? []).reduce((acc, p) => acc + p[k], 0);
 
   const manual = data.items.some((p) => p.method && p.method !== 'split');
   const now = new Date();
@@ -82,7 +99,6 @@ export function Payouts() {
           <h1>Выплаты</h1>
         </div>
       </div>
-      {error && <Alert tone="error">{error}</Alert>}
       {data.payoutStatus !== 'active' && (
         <div className={s.notice}>
           {data.payoutStatus === 'in_review'
@@ -119,7 +135,13 @@ export function Payouts() {
             <input type="date" className={s.input} value={to} onChange={(e) => setTo(e.target.value)} aria-label="По" />
           </div>
         </div>
-        <div className={s.scroll}>
+        {failed && (
+          <div className={s.cashEmpty}>
+            <Alert tone="error" onRetry={load}>{failed}</Alert>
+          </div>
+        )}
+        {!items && !failed && <p className={`${s.muted} ${s.cashEmpty}`}>Загружаем…</p>}
+        <div className={s.scroll} hidden={!items}>
           <table className={`${s.table} ${s.cashGrid}`}>
             <thead>
               <tr>
@@ -131,7 +153,7 @@ export function Payouts() {
               </tr>
             </thead>
             <tbody>
-              {data.items.map((p) => (
+              {items?.map((p) => (
                 <tr key={p.id}>
                   <td data-label="Заказ">
                     <Link href={`/supplier/orders/${p.shipmentId}`} className={s.orderNo}>
@@ -156,7 +178,7 @@ export function Payouts() {
                   </td>
                 </tr>
               ))}
-              {data.items.length > 0 && (
+              {items && items.length > 0 && (
                 <tr className={s.cashTotal}>
                   <td data-label="">Итого за период</td>
                   <td data-label="Сумма товаров">{formatRub(sum('amountGoods'))}</td>
@@ -172,7 +194,7 @@ export function Payouts() {
             </tbody>
           </table>
         </div>
-        {data.items.length === 0 && <p className={`${s.muted} ${s.cashEmpty}`}>За выбранный период перечислений нет.</p>}
+        {items?.length === 0 && <p className={`${s.muted} ${s.cashEmpty}`}>За выбранный период перечислений нет.</p>}
         <div className={s.cashReport}>
           <span className={s.muted}>Отчёт агента за месяц:</span>
           <input type="month" className={s.input} value={month} onChange={(e) => setMonth(e.target.value)} aria-label="Месяц отчёта" />
@@ -197,6 +219,7 @@ export function Payouts() {
           onClick={() => {
             setForm({ legalName: data.details?.legalName ?? '', inn: data.details?.inn ?? '', account: '', bik: data.details?.bik ?? '' });
             setErrors({});
+            setError(null);
             setEdit(true);
           }}
         >
@@ -212,6 +235,7 @@ export function Payouts() {
             <Field label="ИНН" value={form.inn} error={errors.inn} inputMode="numeric" onChange={(e) => setForm({ ...form, inn: e.target.value })} />
             <Field label="Расчётный счёт" value={form.account} error={errors.account} inputMode="numeric" placeholder="20 цифр" onChange={(e) => setForm({ ...form, account: e.target.value })} />
             <Field label="БИК" value={form.bik} error={errors.bik} inputMode="numeric" onChange={(e) => setForm({ ...form, bik: e.target.value })} />
+            {error && <Alert tone="error">{error}</Alert>}
             <Button onClick={save}>Отправить на проверку</Button>
           </div>
         </Modal>

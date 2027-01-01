@@ -1,6 +1,6 @@
 import { NotificationsService } from '../notifications/notifications.service';
 import { BadRequestException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
-import { MAX_PHOTOS, MIN_PHOTOS, PACK_FIELDS, SUPPLIER_WORKS, normalizeHeight, normalizeSize, plural, sizeExample, toKopecks, type ImportMappingInput } from '@aesculap/shared';
+import { MAX_PHOTOS, MIN_PHOTOS, PACK_FIELDS, SUPPLIER_WORKS, cut, normalizeHeight, normalizeSize, plural, sizeExample, toKopecks, type ImportMappingInput } from '@aesculap/shared';
 import { Prisma, type ImportJob, type ImportStatus, type ProductVariant, type Supplier, type User } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -172,7 +172,7 @@ export class ImportService implements OnModuleInit {
   async uploadFile(supplier: Supplier, file: { originalname: string; buffer: Buffer }, actor: User) {
     const ext = file.originalname.toLowerCase().split('.').pop();
     if (ext !== 'xlsx' && ext !== 'csv') throw new BadRequestException({ message: 'Нужен файл XLSX или CSV по шаблону' });
-    const job = await this.prisma.importJob.create({ data: { supplierId: supplier.id, source: 'file', fileName: file.originalname.slice(0, 200) } });
+    const job = await this.prisma.importJob.create({ data: { supplierId: supplier.id, source: 'file', fileName: cut(file.originalname, 200) } });
     const fileKey = `private/imports/${supplier.id}/${job.id}.${ext}`;
     await this.storage.put(fileKey, file.buffer);
     await this.prisma.importJob.update({ where: { id: job.id }, data: { fileKey } });

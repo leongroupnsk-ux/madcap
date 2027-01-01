@@ -36,7 +36,8 @@ const empty = (): Form => {
 /** Акции платформы и модерация заявок поставщиков (ТЗ §8). */
 export default function AdminPromotionsPage() {
   const [list, setList] = useState<Promo[] | null>(null);
-  const [apps, setApps] = useState<Application[]>([]);
+  /** null — ещё не загрузились или не вышло: «Новых заявок нет» было бы неправдой */
+  const [apps, setApps] = useState<Application[] | null>(null);
   const [edit, setEdit] = useState<{ id?: string; form: Form } | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -122,48 +123,50 @@ export default function AdminPromotionsPage() {
       </div>
       {error && <Alert tone="error" onRetry={list ? undefined : first}>{error}</Alert>}
 
-      <section className={`${s.panel} ${s.scroll}`} style={{ marginBottom: 16 }}>
-        <h2>Заявки на модерации · {apps.length}</h2>
-        {apps.length === 0 ? (
-          <p className={s.muted}>Новых заявок нет.</p>
-        ) : (
-          <table className={s.table}>
-            <thead>
-              <tr>
-                <th scope="col">Акция</th>
-                <th scope="col">Поставщик</th>
-                <th scope="col">Товар</th>
-                <th scope="col">Скидка</th>
-                <th scope="col">Цена</th>
-                <th scope="col" aria-label="Действия" />
-              </tr>
-            </thead>
-            <tbody>
-              {apps.map((a) => (
-                <tr key={a.id}>
-                  <td>{a.promotion}</td>
-                  <td>{a.supplier}</td>
-                  <td>{a.product}</td>
-                  <td>
-                    {a.discountPct}% <span className={s.muted}>(мин. {a.minDiscountPct}%)</span>
-                  </td>
-                  <td style={{ whiteSpace: 'nowrap' }}>
-                    {formatRub(a.salePrice)} <span className={s.muted}>вместо {formatRub(a.price)}</span>
-                  </td>
-                  <td style={{ whiteSpace: 'nowrap' }}>
-                    <div className={s.actions}>
-                      <Button onClick={() => run(() => api(`/admin/promotions/applications/${a.id}/approve`, {}))}>Одобрить</Button>
-                      <Button variant="outline" onClick={() => setReject({ id: a.id, reason: '' })}>
-                        Отклонить
-                      </Button>
-                    </div>
-                  </td>
+      {apps && (
+        <section className={`${s.panel} ${s.scroll}`} style={{ marginBottom: 16 }}>
+          <h2>Заявки на модерации · {apps.length}</h2>
+          {apps.length === 0 ? (
+            <p className={s.muted}>Новых заявок нет.</p>
+          ) : (
+            <table className={s.table}>
+              <thead>
+                <tr>
+                  <th scope="col">Акция</th>
+                  <th scope="col">Поставщик</th>
+                  <th scope="col">Товар</th>
+                  <th scope="col">Скидка</th>
+                  <th scope="col">Цена</th>
+                  <th scope="col" aria-label="Действия" />
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </section>
+              </thead>
+              <tbody>
+                {apps.map((a) => (
+                  <tr key={a.id}>
+                    <td>{a.promotion}</td>
+                    <td>{a.supplier}</td>
+                    <td>{a.product}</td>
+                    <td>
+                      {a.discountPct}% <span className={s.muted}>(мин. {a.minDiscountPct}%)</span>
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      {formatRub(a.salePrice)} <span className={s.muted}>вместо {formatRub(a.price)}</span>
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <div className={s.actions}>
+                        <Button onClick={() => run(() => api(`/admin/promotions/applications/${a.id}/approve`, {}))}>Одобрить</Button>
+                        <Button variant="outline" onClick={() => setReject({ id: a.id, reason: '' })}>
+                          Отклонить
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
+      )}
 
       <section className={`${s.panel} ${s.scroll}`}>
         <h2>Все акции</h2>

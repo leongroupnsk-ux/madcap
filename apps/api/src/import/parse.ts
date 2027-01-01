@@ -1,3 +1,4 @@
+import { cut } from '@aesculap/shared';
 import { parse as parseCsvSync } from 'csv-parse/sync';
 import ExcelJS from 'exceljs';
 import { XMLParser } from 'fast-xml-parser';
@@ -281,7 +282,7 @@ export function parseYml(xml: string): Parsed {
       fabric: param('fabric'),
       treatment: param('treatment'),
       washing: param('washing'),
-      description: plainText(text(o.description)).slice(0, MAX_DESCRIPTION),
+      description: cut(plainText(text(o.description)), MAX_DESCRIPTION),
       specialties: param('specialties'),
       sku: text(o['@_id']),
       size: param('size'),

@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
-import { PREMIUM_TELEGRAM_LINK_DAYS, premiumLeadNo, type PremiumMessageInput } from '@aesculap/shared';
+import { PREMIUM_TELEGRAM_LINK_DAYS, cut, premiumLeadNo, type PremiumMessageInput } from '@aesculap/shared';
 import type { PremiumLead, User } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
 import { AuditService } from '../common/audit.service';
@@ -96,11 +96,11 @@ export class PremiumMessagesService implements OnModuleInit {
     const allowed = await this.limits.hit('premium-tg-in', chatId, 30, 600).then(() => true, () => false);
     if (!allowed) return true;
     const unreadBefore = await this.prisma.premiumLeadMessage.count({ where: { leadId: lead.id, ...WAITING.leadMessage } });
-    await this.prisma.premiumLeadMessage.create({ data: { leadId: lead.id, direction: 'incoming', channel: 'telegram', text: text.slice(0, MAX_TEXT), status: 'received' } });
+    await this.prisma.premiumLeadMessage.create({ data: { leadId: lead.id, direction: 'incoming', channel: 'telegram', text: cut(text, MAX_TEXT), status: 'received' } });
     // Одно письмо на серию: следующее — после того как менеджер прочитал предыдущие
     if (unreadBefore === 0) {
       await this.staff.send('premium', 'premium.lead_message', {
-        'lead.name': lead.name, 'lead.no': premiumLeadNo(lead.no), text: text.slice(0, 1000), adminUrl: `${config.webOrigin}/admin/premium/${lead.id}`,
+        'lead.name': lead.name, 'lead.no': premiumLeadNo(lead.no), text: cut(text, 1000), adminUrl: `${config.webOrigin}/admin/premium/${lead.id}`,
       }, { title: `Клиент написал по премиум-заявке ${premiumLeadNo(lead.no)}`, body: 'Сообщение — в заявке.', link: `/admin/premium/${lead.id}` });
     }
     return true;

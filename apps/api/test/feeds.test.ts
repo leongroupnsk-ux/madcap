@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { slugify } from '../src/common/slug';
-import { genderOf, Matcher, type Category, type Mapping } from '../src/import/match';
+import { genderOf, mappingKey, Matcher, type Category, type Mapping } from '../src/import/match';
 import { PATH, decodeText, feedDate, parseCsv, parseFile, parseYml } from '../src/import/parse';
 import { brandFrom, summarize, toNumber, validateRows, type Dictionaries, toPrice, toStock } from '../src/import/validate';
 import { CATEGORIES, COLORS, SPECIALTIES } from '../prisma/dictionaries';
@@ -216,6 +216,19 @@ describe('сопоставление с справочниками', () => {
     const base = { external_id: 'A', title: 'Халат', brand: 'Б', category: 'Халаты', color: 'Белый', price: '100', stock: '1' };
     const v = validateRows([{ ...base, __row: 2, sku: '1', size: 'L' }, { ...base, __row: 3, sku: '2', size: '48' }, { ...base, __row: 4, sku: '3', size: '48', height_range: '182' }, { ...base, __row: 5, sku: '4', size: '48', height_range: '188' }], dict());
     expect(v.issues.filter((i) => /такие же/.test(i.message)).map((i) => i.row)).toEqual([3]);
+  });
+
+  it('длинные значения обрезаются, не оставляя половину эмодзи: её не принимает база, и файл не загрузился бы', () => {
+    const long = (n: number) => `${'а'.repeat(n - 1)}🩺${'б'.repeat(20)}`;
+    const base = { __row: 2, external_id: 'A', title: long(150), brand: long(60), category: 'Халаты', color: 'Белый', size: 'L', sku: '1', price: '100', stock: '1', fabric: long(200), treatment: long(200), washing: long(200), description: long(20_000) };
+    const v = validateRows([base, { ...base, __row: 3, external_id: 'Б', sku: '2', title: long(200), size: long(60), color: long(200), height_range: long(200) }, { ...base, __row: 4, external_id: 'В', sku: '3', category: 'Аксессуары', size: long(16) }, { ...base, __row: 5, external_id: 'Г', sku: '4', category: long(200), title: long(300) }], dict());
+    expect(v.payload.groups[0]).toMatchObject({ title: 'а'.repeat(149), brand: 'а'.repeat(59), fabric: 'а'.repeat(199) });
+    // Половина эмодзи в JSON выглядит как \ud83e
+    expect(JSON.stringify(v).match(/.{20}\\ud[89a-f]../g)).toBeNull();
+    expect(new Matcher(dict({ mappings: [map({ kind: 'size', key: long(60), value: 'L' })] })).size(long(60), '', { shoes: false })).toMatchObject({ size: 'L', supplierSize: 'а'.repeat(59) });
+    expect(mappingKey(long(200))).toBe('а'.repeat(199));
+    const { rows } = parseYml(`<yml_catalog><shop><offers><offer id="1"><name>Халат</name><price>1</price><description>${long(20_000)}</description></offer></offers></shop></yml_catalog>`);
+    expect(rows[0].description).toBe('а'.repeat(19_999));
   });
 
   it('мусор в ячейках не останавливает сервер', () => {

@@ -1,4 +1,4 @@
-import { sizeKind, ONE_SIZE, clothesChart, defaultPack, isSizeList, normalizeHeight, normalizeSize, type Pack } from '@aesculap/shared';
+import { sizeKind, ONE_SIZE, clothesChart, cut, defaultPack, isSizeList, normalizeHeight, normalizeSize, type Pack } from '@aesculap/shared';
 import type { Gender } from '@prisma/client';
 import { Matcher, genderOf, lower, main, mappingKey, sizeMappingKey, sizeOf, type Category, type Mapping, type Named, type SizeOf } from './match';
 import { COLUMNS, PATH, type RawRow } from './parse';
@@ -43,7 +43,7 @@ export type Dictionaries = {
 
 /** Длиннее значений в прайсах не бывает, а мегабайт в одной ячейке занял бы сервер на минуты */
 const MAX_CELL: Partial<Record<keyof RawRow, number>> = { title: 300, category: 500, specialties: 1000, description: 20_000, photos: 20_000 };
-const clip = (r: RawRow): RawRow => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, MAX_CELL[k as keyof RawRow] ?? 200) : v])) as RawRow;
+const clip = (r: RawRow): RawRow => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' ? cut(v, MAX_CELL[k as keyof RawRow] ?? 200) : v])) as RawRow;
 /** Цена изменилась больше чем во столько раз — скорее ошибка в файле, чем распродажа: такая правка идёт в продажу без модерации */
 const PRICE_JUMP = 10;
 
@@ -124,11 +124,11 @@ export function validateRows(rows: RawRow[], d: Dictionaries) {
       const id = `${kind}:${key}`;
       const u = unknown.get(id);
       if (u) u.count++;
-      else unknown.set(id, { kind, ...(of ? { of } : {}), key, label: raw?.trim().slice(0, 200) ?? '', count: 1, example: r.title?.slice(0, 150) ?? '' });
+      else unknown.set(id, { kind, ...(of ? { of } : {}), key, label: cut(raw?.trim() ?? '', 200), count: 1, example: cut(r.title ?? '', 150) });
     };
     const done = (state: ReportRow[4]) => {
       issues.push(...own);
-      report.push([r.__row, r.external_id ?? '', r.sku ?? '', (r.title ?? '').slice(0, 200), state]);
+      report.push([r.__row, r.external_id ?? '', r.sku ?? '', cut(r.title ?? '', 200), state]);
     };
 
     const category = m.category(r.category, r.title ?? '');
@@ -176,7 +176,7 @@ export function validateRows(rows: RawRow[], d: Dictionaries) {
       ask('color', r.color);
     } else if (color && 'note' in color && color.note) warn('color', color.note);
 
-    const brand = r.brand?.trim().slice(0, 60) || ownBrand;
+    const brand = cut(r.brand?.trim() ?? '', 60) || ownBrand;
     if (!r.brand?.trim()) warn('brand', `бренд не указан, поставили «${ownBrand}»`);
 
     const opts = { ...sizeKind(cat?.slot, `${r.category ?? ''} ${r.title ?? ''}`), chart: charts.get(lower(brand)) ?? null };
@@ -196,7 +196,7 @@ export function validateRows(rows: RawRow[], d: Dictionaries) {
     if (!rawSize && opts.accessory) rawSize = ONE_SIZE;
     let size = m.size(rawSize, rawHeight, opts);
     // Размеры аксессуаров — обхват головы, длина: в справочник одежды они не входят и подбору не нужны
-    if ('error' in size && size.error === 'size' && opts.accessory) size = { size: rawSize.slice(0, 16), heightRange: null, supplierSize: null };
+    if ('error' in size && size.error === 'size' && opts.accessory) size = { size: cut(rawSize, 16), heightRange: null, supplierSize: null };
     if ('error' in size) {
       if (size.error === 'size') {
         err('size', !rawSize ? 'размер не указан' : isSizeList(rawSize) ? `в строке сразу несколько размеров («${rawSize}»): нужна своя строка на каждый` : `размера «${rawSize}» нет в справочнике`);
@@ -260,8 +260,8 @@ export function validateRows(rows: RawRow[], d: Dictionaries) {
     let g = groups.get(key);
     if (!g) {
       g = {
-        externalId: key, title: title.slice(0, 150), brand, categoryId: cat!.id, gender: gender ?? 'unisex', fabric: (r.fabric ?? '').slice(0, 200),
-        treatment: (r.treatment ?? '').slice(0, 200), washing: (r.washing ?? '').slice(0, 200), description: r.description ?? '',
+        externalId: key, title: cut(title, 150), brand, categoryId: cat!.id, gender: gender ?? 'unisex', fabric: cut(r.fabric ?? '', 200),
+        treatment: cut(r.treatment ?? '', 200), washing: cut(r.washing ?? '', 200), description: r.description ?? '',
         specialtyIds, photos: [], variants: [],
       };
       groups.set(key, g);

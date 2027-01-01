@@ -22,7 +22,9 @@ const refundSchema = z.object({
 });
 const resolveSchema = z.object({ returned: z.boolean() });
 const returnRefundSchema = z.object({ withDelivery: z.boolean().default(false) });
-const periodSchema = z.object({ from: z.coerce.date().optional(), to: z.coerce.date().optional() });
+/** Дату далеко за пределами жизни магазина база может и не принять, а z.coerce.date() пропускает любую */
+const dateSchema = z.coerce.date().min(new Date('2020-01-01')).max(new Date('2100-01-01')).optional();
+const periodSchema = z.object({ from: dateSchema, to: dateSchema });
 
 @Controller('admin/orders')
 @Roles('admin')

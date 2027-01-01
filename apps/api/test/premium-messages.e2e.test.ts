@@ -194,6 +194,17 @@ describe('премиум: переписка Telegram / WhatsApp', () => {
     expect(mails(app).filter((m) => m.to === 'admin@example.ru')).toHaveLength(2);
   });
 
+  it('длинное сообщение с эмодзи на месте обрезки попадает в ленту и в письмо', async () => {
+    enableBot();
+    const l = await lead({ telegramChatId: '111' });
+    const text = `${'а'.repeat(999)}🩺${'б'.repeat(2998)}🩺`;
+    await update(111, { text });
+    expect((await prisma.premiumLeadMessage.findMany({ where: { leadId: l.id } })).map((m) => m.text)).toEqual([text.slice(0, 3999)]);
+    const letter = mails(app).filter((m) => m.to === 'admin@example.ru').at(-1)!.text;
+    expect(letter).toContain('а'.repeat(999));
+    expect(/\p{Surrogate}/u.test(letter)).toBe(false);
+  });
+
   it('ответ менеджера в Telegram, ошибка доставки, заметка WhatsApp; лента в карточке', async () => {
     enableBot();
     const l = await lead({ telegramChatId: '111' });

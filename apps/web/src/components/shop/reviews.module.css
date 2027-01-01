@@ -579,7 +579,7 @@ a.favTitle:hover {
   margin-top: 6px;
   padding: 3px 10px;
   border-radius: var(--r-pill);
-  background: #f4e2dc;
+  background: #f6e5df;
   font: 700 11px/15px var(--font-sans);
   color: var(--c-sale);
 }
@@ -663,7 +663,7 @@ a.favTitle:hover {
   color: #7a4a10;
 }
 .status_rejected {
-  background: #f4e2dc;
+  background: #f6e5df;
   color: var(--c-sale);
 }
 .reject {

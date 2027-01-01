@@ -4,7 +4,7 @@ import Link from 'next/link';
 import j from '@/components/shop/journal.module.css';
 import { SITE_URL, pubDate, type Card } from '@/lib/catalog';
 import { ARTICLE_COVER_SIZES, imgSet, type ImageSet } from '@/lib/image';
-import { pageMissing, serverApi } from '@/lib/server-api';
+import { missingTitle, pageMissing, serverApi } from '@/lib/server-api';
 
 type Article = { slug: string; title: string; lead: string | null; body: string; author: string; publishedAt: string; updatedAt: string; coverUrl: string | null; cover?: ImageSet | null; products: Card[] };
 type P = Promise<{ slug: string }>;
@@ -12,8 +12,8 @@ type P = Promise<{ slug: string }>;
 const load = (slug: string) => serverApi<Article>(`/journal/articles/${encodeURIComponent(slug)}`);
 
 export async function generateMetadata({ params }: { params: P }): Promise<Metadata> {
-  const a = (await load((await params).slug)).data;
-  if (!a) return { title: 'Статья не найдена' };
+  const { data: a, status } = await load((await params).slug);
+  if (!a) return { title: missingTitle(status, 'Статья не найдена') };
   return {
     title: a.title,
     description: a.lead ?? undefined,

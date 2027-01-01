@@ -14,6 +14,8 @@ import { StatusPanel } from './StatusPanel';
 import c from './suppliers.module.css';
 
 const day = (d: string) => dateRu(d, { day: 'numeric', month: 'long', year: 'numeric' });
+/** Так же отвечает API на номер, которого нет; неверный номер для сотрудника — то же самое */
+const NOT_FOUND = 'Поставщик не найден';
 const INVITE = { none: 'почта не подтверждена', sent: 'приглашение отправлено', expired: 'приглашение истекло' } as const;
 
 /** Карточка поставщика (ТЗ §8): кто это, на каких условиях работает, что с его заказами — и решения площадки */
@@ -23,7 +25,7 @@ export default function AdminSupplierPage() {
   const [failed, setFailed] = useState<string | null>(null);
   const [said, setSaid] = useState<Said>(null);
   const [edit, setEdit] = useState<'terms' | 'requisites' | null>(null);
-  const load = () => api<Card>(`/admin/suppliers/${id}`).then((x) => (setCard(x), setFailed(null))).catch((e) => setFailed(isApiError(e) && e.status === 400 ? 'Поставщик не найден' : errorText(e)));
+  const load = () => api<Card>(`/admin/suppliers/${id}`).then((x) => (setCard(x), setFailed(null))).catch((e) => setFailed(isApiError(e) && e.status === 400 ? NOT_FOUND : errorText(e)));
   useEffect(() => void load(), [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Сервер отвечает свежей карточкой: показываем её и говорим, что сделано, — в той панели, где нажали: карточка длинная */
@@ -66,7 +68,7 @@ export default function AdminSupplierPage() {
         </div>
         {card && <Badge status={card.status}>{SUPPLIER_STATUS_LABEL[card.status]}</Badge>}
       </div>
-      {failed && <Alert tone="error" onRetry={load}>{failed}</Alert>}
+      {failed && <Alert tone="error" onRetry={failed === NOT_FOUND ? undefined : load}>{failed}</Alert>}
       {card && (
         <div className={s.detail}>
           <div className={s.detailSide}>

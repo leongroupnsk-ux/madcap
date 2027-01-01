@@ -6,6 +6,13 @@ export const ADMIN_DONE = 'admin:done';
 /** Нажали пункт меню админки. Раздел, который уже открыт по этому же адресу, сам этого не заметит */
 export const ADMIN_MENU = 'admin:menu';
 
+/**
+ * Что сказали последние отказы. Экраны хранят только текст ошибки, а кнопке «Повторить» (components/ui) нужно знать, поможет ли повтор.
+ * signedOut — сессия кончилась, пока страница была открыта. final — отказы, после которых ответ будет тем же: нет прав, такой записи
+ * или неверный адрес
+ */
+export const refused = { signedOut: false, final: new Set<string>() };
+
 export async function api<T = unknown>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST', extraHeaders?: Record<string, string>): Promise<T> {
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
   const json = body === undefined || isForm ? undefined : { 'Content-Type': 'application/json' };
@@ -16,6 +23,7 @@ export async function api<T = unknown>(path: string, body?: unknown, method = bo
     body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
     credentials: 'same-origin',
   });
+  refused.signedOut = res.status === 401;
   if (res.ok && method !== 'GET' && path.startsWith('/admin/')) window.dispatchEvent(new Event(ADMIN_DONE));
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));
@@ -26,6 +34,7 @@ export async function api<T = unknown>(path: string, body?: unknown, method = bo
       errors: data.errors,
       code: data.code,
     };
+    if (method === 'GET' && [400, 403, 404].includes(err.status) && data.message) refused.final.add(err.message);
     // Обязательная 2FA ещё не включена (или правило включили, пока страница была открыта) — на страницу настройки
     if (err.code === 'twofa_setup_required' && typeof window !== 'undefined' && window.location.pathname !== '/admin/security') {
       window.location.assign('/admin/security');

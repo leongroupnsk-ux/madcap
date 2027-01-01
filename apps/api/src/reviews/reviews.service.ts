@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { REVIEW_MAX_PHOTOS, type ReviewCreateInput, type ReviewSaveInput } from '@aesculap/shared';
+import { REVIEW_MAX_PHOTOS, cut, type ReviewCreateInput, type ReviewSaveInput } from '@aesculap/shared';
 import type { Prisma, Review, User } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { AuditService } from '../common/audit.service';
@@ -22,7 +22,7 @@ const PHOTO_KEY = /^public\/reviews\/[0-9a-f-]{36}\.webp$/;
 
 /** Имя на витрине: первое слово имени из анкеты, иначе «Покупатель» */
 export const ANONYMOUS_AUTHOR = 'Покупатель';
-const authorOf = (name: string | null | undefined) => name?.trim().split(/\s+/)[0]?.slice(0, 40) || ANONYMOUS_AUTHOR;
+const authorOf = (name: string | null | undefined) => cut(name?.trim().split(/\s+/)[0] ?? '', 40) || ANONYMOUS_AUTHOR;
 
 /**
  * Отзывы покупателей (запись): оставить можно только по доставленной позиции, один на товар; новый и

@@ -9,7 +9,7 @@ import p from '@/components/shop/product.module.css';
 import { BRAND } from '@/lib/brand';
 import { SITE_URL, type ProductDetails, type ReviewsPage } from '@/lib/catalog';
 import { imgSet } from '@/lib/image';
-import { pageMissing, serverApi } from '@/lib/server-api';
+import { missingTitle, pageMissing, serverApi } from '@/lib/server-api';
 import { getSessionUser } from '@/lib/session';
 
 type P = Promise<{ slug: string }>;
@@ -20,8 +20,8 @@ const load = (slug: string) => serverApi<ProductDetails>(`/catalog/products/${en
 const priced = (product: ProductDetails) => product.variants.filter((v) => product.soldOut || v.stock > 0);
 
 export async function generateMetadata({ params }: { params: P }): Promise<Metadata> {
-  const product = (await load((await params).slug)).data;
-  if (!product) return { title: 'Товар не найден' };
+  const { data: product, status } = await load((await params).slug);
+  if (!product) return { title: missingTitle(status, 'Товар не найден') };
   const min = Math.min(...priced(product).map((v) => v.price)) / 100;
   const image = product.media.find((m) => m.type === 'photo')?.url;
   return {
