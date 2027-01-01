@@ -400,7 +400,7 @@
 .sup .b_hidden {
   background: rgba(0, 0, 0, 0.1);
   /* макет #767676 — на тон темнее: AA на сером фоне пилюли */
-  color: #666666;
+  color: #5c5c5c;
 }
 .sup .b_rejected,
 .sup .b_failed,
@@ -580,7 +580,7 @@
 }
 .sup .b_s_handed_over {
   background: rgba(0, 0, 0, 0.1);
-  color: #666666;
+  color: #5c5c5c;
 }
 .sup .search {
   flex: 0 1 270px;

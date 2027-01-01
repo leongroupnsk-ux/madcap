@@ -49,7 +49,7 @@ export async function SiteHeader() {
       <CartSync userId={user?.id ?? null} />
       <div className={`container ${s.top}`}>
         <Link href="/" className={s.logo} aria-label={`${BRAND.name} — на главную`}>
-          <Logo />
+          <Logo size="inherit" />
         </Link>
         {mega.categories.length > 0 ? (
           <CatalogMenu data={mega} />

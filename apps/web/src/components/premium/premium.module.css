@@ -1617,8 +1617,9 @@
   }
 }
 @media (max-width: 768px) {
+  /* Только бока: верх и низ у шапки капсулы и подвала свои */
   .container {
-    padding: 0 16px;
+    padding-inline: 16px;
   }
   .hero {
     min-height: 100svh;

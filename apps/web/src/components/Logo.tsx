@@ -12,7 +12,7 @@ export function LogoMark({ className }: { className?: string }) {
 }
 
 /** Логотип: знак и название. Цвет — от родителя, размер — в px по тексту, inherit — тоже от родителя; suffix — «premium» у премиум-раздела */
-export function Logo({ size = 21, suffix }: { size?: number | 'inherit'; suffix?: string }) {
+export function Logo({ size, suffix }: { size: number | 'inherit'; suffix?: string }) {
   return (
     <span className={l.logo} style={{ fontSize: size }}>
       <LogoMark />

@@ -15,6 +15,7 @@
 }
 .logo {
   color: var(--c-primary);
+  font-size: 21px;
   text-decoration: none;
   flex: none;
 }
@@ -334,6 +335,9 @@
 @media (max-width: 359px) {
   .top {
     column-gap: 8px;
+  }
+  .logo {
+    font-size: 19px;
   }
   .actions {
     gap: 8px;

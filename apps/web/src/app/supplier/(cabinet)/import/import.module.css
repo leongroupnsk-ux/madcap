@@ -90,7 +90,7 @@
   border-radius: var(--r-pill);
   background: rgba(118, 118, 118, 0.12);
   /* макет #767676 — на тон темнее: AA для мелкой подписи на сером */
-  color: #666666;
+  color: #5c5c5c;
   font: 500 9px/1 var(--font-mono);
   letter-spacing: 0.1em;
   text-transform: uppercase;

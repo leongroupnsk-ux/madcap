@@ -65,10 +65,11 @@ test('сессия кончилась, пока страница открыта:
   await expect(page).toHaveURL(/\/login\?next=%2Fadmin%2Fusers$/);
 
   await as(page, 'supplier');
-  await page.goto('/supplier/orders');
-  await expect(page.getByRole('heading', { level: 1, name: 'Заказы', exact: true })).toBeVisible();
+  await page.goto('/supplier/payouts');
+  await expect(page.getByText('Комиссия платформы')).toBeVisible();
   await page.context().clearCookies();
-  await page.getByLabel('Статус заказов').selectOption('all');
+  // Даты адрес страницы не меняют. Фильтр заказов меняет — там страница ушла бы на вход сама, раньше нажатия
+  await page.getByLabel('По', { exact: true }).fill('2026-12-15');
   await expect(alert(page, 'Нужно войти')).toBeVisible();
   await again(page).click();
   await expect(page).toHaveURL(/\/supplier\/login$/);
