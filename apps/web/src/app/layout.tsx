@@ -1,9 +1,10 @@
 import type { Metadata } from 'next';
+// Первым: стили компонентов перебивают общие только тогда, когда идут после них
+import './globals.css';
 import { fontFaces, fontVariables } from '@/fonts';
 import { SupportProvider } from '@/components/support/Support';
 import { BRAND } from '@/lib/brand';
 import { publicConfig } from '@/lib/public-config';
-import './globals.css';
 
 // Шрифты макета — локальные файлы (src/fonts): Prata, Playfair Display, Manrope, JetBrains Mono
 void fontFaces;
