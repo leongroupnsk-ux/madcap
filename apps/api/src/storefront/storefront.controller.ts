@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Param, Pa
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { User } from '@prisma/client';
 import type { Request } from 'express';
-import { articleSaveSchema, collectionSaveSchema, rejectSchema, type ArticleSaveInput, type CollectionSaveInput } from '@aesculap/shared';
+import { articleSaveSchema, collectionSaveSchema, contentQuerySchema, rejectSchema, type ArticleSaveInput, type CollectionSaveInput, type ContentQuery } from '@aesculap/shared';
 import { ProductStatsService } from '../analytics/product-stats.service';
 import { CurrentUser } from '../auth/auth.guard';
 import { Area, Roles } from '../auth/roles.guard';
@@ -281,8 +281,8 @@ export class AdminContentController {
   constructor(private readonly content: ContentService) {}
 
   @Get()
-  queue() {
-    return this.content.queue();
+  queue(@Query(new ZodPipe(contentQuerySchema)) query: ContentQuery) {
+    return this.content.queue(query);
   }
 
   @Get(':kind/:id')
@@ -300,6 +300,12 @@ export class AdminContentController {
   @HttpCode(204)
   reject(@Param('kind') kind: string, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(rejectSchema)) body: { reason: string }, @CurrentUser() admin: User) {
     return this.content.decide(kindOf(kind), id, false, body.reason, admin);
+  }
+
+  @Post(':kind/:id/takedown')
+  @HttpCode(204)
+  takedown(@Param('kind') kind: string, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(rejectSchema)) body: { reason: string }, @CurrentUser() admin: User) {
+    return this.content.takedown(kindOf(kind), id, body.reason, admin);
   }
 }
 

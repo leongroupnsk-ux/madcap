@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { MODERATION_SLA_HOURS } from '@aesculap/shared';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
@@ -6,8 +7,8 @@ import { problemWhere } from '../orders/return-view';
 
 export const DASHBOARD_CACHE_KEY = 'admin:dashboard:v1';
 const CACHE_TTL = 300;
-/** SLA модерации — 24 часа от отправки до решения (ТЗ §8) */
-export const MODERATION_SLA_HOURS = 24;
+/** Правка снятого с витрины товара решения не ждёт: проверяется вся карточка. То же условие у очереди — products/moderation-rules.ts PENDING_REVISION */
+const REVISIONS = Prisma.sql`FROM product_revisions r JOIN products p ON p.id = r."productId" WHERE r.status = 'pending' AND p."moderationStatus" IN ('published', 'hidden')`;
 /** Сутки считаются по Москве: «сегодня» владельца — московский день */
 const TZ = 'Europe/Moscow';
 
@@ -169,7 +170,7 @@ export class DashboardService {
     const [r] = await this.prisma.$queryRaw<Record<string, unknown>[]>(Prisma.sql`
       SELECT
         ((SELECT COUNT(*) FROM products WHERE "moderationStatus" = 'pending' AND COALESCE("submittedAt", "updatedAt") < ${cutoff})
-         + (SELECT COUNT(*) FROM product_revisions WHERE status = 'pending' AND "createdAt" < ${cutoff}))::int AS product,
+         + (SELECT COUNT(*) ${REVISIONS} AND r."createdAt" < ${cutoff}))::int AS product,
         ((SELECT COUNT(*) FROM articles WHERE status = 'pending' AND COALESCE("submittedAt", "updatedAt") < ${cutoff})
          + (SELECT COUNT(*) FROM collections WHERE status = 'pending' AND COALESCE("submittedAt", "updatedAt") < ${cutoff}))::int AS content,
         (SELECT COUNT(*) FROM reviews WHERE status = 'pending' AND "updatedAt" < ${cutoff})::int AS review`);
@@ -183,7 +184,7 @@ export class DashboardService {
       SELECT
         (SELECT COUNT(*) FROM shipments WHERE status = 'new' AND "paidAt" < ${day})::int AS unconfirmed,
         (SELECT COUNT(*) FROM supplier_applications WHERE status = 'new')::int AS applications,
-        ((SELECT COUNT(*) FROM products WHERE "moderationStatus" = 'pending') + (SELECT COUNT(*) FROM product_revisions WHERE status = 'pending'))::int AS "moderationProducts",
+        ((SELECT COUNT(*) FROM products WHERE "moderationStatus" = 'pending') + (SELECT COUNT(*) ${REVISIONS}))::int AS "moderationProducts",
         ((SELECT COUNT(*) FROM articles WHERE status = 'pending') + (SELECT COUNT(*) FROM collections WHERE status = 'pending'))::int AS "moderationContent",
         (SELECT COUNT(*) FROM reviews WHERE status = 'pending')::int AS "moderationReviews",
         (SELECT COUNT(*) FROM premium_leads WHERE status = 'new')::int AS premium,

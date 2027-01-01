@@ -32,3 +32,6 @@ export async function api<T = unknown>(path: string, body?: unknown, method = bo
 }
 
 export const isApiError = (e: unknown): e is ApiError => typeof e === 'object' && e !== null && 'status' in e && 'message' in e;
+
+/** Что показать человеку: первая ошибка по полям, иначе общий ответ сервера */
+export const errorText = (e: unknown) => (isApiError(e) ? (Object.values(e.errors ?? {})[0] ?? e.message) : 'Нет связи с сервером');

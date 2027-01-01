@@ -46,6 +46,12 @@ export class ProductsController {
     return this.products.bulkHide(ctx.supplier, body.ids, user);
   }
 
+  @Post('bulk-submit')
+  @HttpCode(200)
+  bulkSubmit(@Body(new ZodPipe(idsSchema)) body: { ids: string[] }, @CurrentSupplier() ctx: SupplierContext, @CurrentUser() user: User) {
+    return this.products.bulkSubmit(ctx.supplier, body.ids, user);
+  }
+
   @Get(':id')
   get(@Param('id', ParseUUIDPipe) id: string, @CurrentSupplier() ctx: SupplierContext) {
     return this.products.get(ctx.supplier.id, id);

@@ -7,7 +7,7 @@ import { requireSupplier } from '@/lib/supplier-session';
 
 export const metadata: Metadata = { title: 'Контент' };
 
-type Row = { kind: 'article' | 'collection'; id: string; title: string; status: string; rejectReason: string | null; products: number; blocks: number };
+type Row = { kind: 'article' | 'collection'; id: string; title: string; status: string; takenDown: boolean; rejectReason: string | null; products: number; blocks: number };
 const STATUS: Record<string, string> = { draft: 'Черновик', pending: 'На модерации', published: 'Опубликовано', rejected: 'Отклонено' };
 
 export default async function ContentPage() {
@@ -55,7 +55,7 @@ export default async function ContentPage() {
                 </td>
                 <td>{r.kind === 'article' ? (r.status === 'draft' && !r.blocks ? 'статья · черновик' : `статья · ${r.blocks} ${plural(r.blocks, 'блок', 'блока', 'блоков')}, ${r.products} ${plural(r.products, 'товар', 'товара', 'товаров')}`) : `подборка · ${r.products} ${plural(r.products, 'товар', 'товара', 'товаров')}`}</td>
                 <td>
-                  <Badge status={r.status}>{STATUS[r.status]}</Badge>
+                  <Badge status={r.status}>{r.takenDown ? 'Снято модератором' : STATUS[r.status]}</Badge>
                 </td>
                 <td>
                   <Link className={s.link} href={`/supplier/content/${r.kind === 'article' ? 'articles' : 'collections'}/${r.id}`}>

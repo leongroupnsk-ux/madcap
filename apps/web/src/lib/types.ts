@@ -35,6 +35,8 @@ export type Product = {
   id: string; slug: string; title: string; brandId: string; categoryId: string; gender: 'female' | 'male' | 'unisex';
   fabric: string; treatment: string; washing: string; description: string; specialtyIds: string[]; premium: boolean;
   moderationStatus: 'draft' | 'pending' | 'published' | 'rejected' | 'hidden'; rejectReason: string | null;
+  /** Отклонён после публикации: товар сняли с витрины */
+  takenDown: boolean;
   source: 'manual' | 'file' | 'yml'; manualOverride: boolean; externalId: string | null; createdAt: string; updatedAt: string;
   revision: { id: string; status: 'pending' | 'rejected'; rejectReason: string | null; createdAt: string } | null;
   variants: Variant[]; media: Media[];

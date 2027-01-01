@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { MAX_PHOTO_MB, MIN_PHOTOS, clothesChart, sizeExample, sizeKind, normalizeVariant, sizeSpan, toKopecks, toRubles, type ProductCreateInput, type ProductSaveInput, type VariantInput } from '@aesculap/shared';
-import { Prisma, type Product, type ProductMedia, type ProductRevision, type ProductVariant, type Supplier, type User } from '@prisma/client';
+import { Prisma, type ModerationStatus, type Product, type ProductMedia, type ProductRevision, type ProductVariant, type Supplier, type User } from '@prisma/client';
 import { AuditService } from '../common/audit.service';
 import { retryDeadlock } from '../common/deadlock';
 import { repriceSales } from '../promotions/price';
@@ -10,6 +10,7 @@ import { PrismaService } from '../common/prisma.service';
 import { StockService } from '../common/stock.service';
 import { shortId, slugify } from '../common/slug';
 import { MediaService } from './media.service';
+import { LIVE, PENDING_REVISION, gapsOf, isLive, photosIn, takenDown, type Gap } from './moderation-rules';
 import { RestockService } from '../favorites/restock.service';
 
 /** Поля, правка которых у опубликованного товара идёт через модерацию (ТЗ §7.3). */
@@ -37,8 +38,6 @@ const include = {
   brand: { select: { name: true } },
 } satisfies Prisma.ProductInclude;
 
-const LIVE = new Set(['published', 'hidden']);
-
 export type ListQuery = { q?: string; status?: string; sort?: string; page?: number };
 
 @Injectable()
@@ -57,8 +56,10 @@ export class ProductsService {
     const take = 50;
     const page = Math.max(1, Number(query.page) || 1);
     const where: Prisma.ProductWhereInput = { supplierId };
-    if (query.status === 'revision') where.revisions = { some: { status: 'pending' } };
-    else if (query.status === 'out_of_stock') where.variants = { none: { available: { gt: 0 } } };
+    if (query.status === 'revision') {
+      where.moderationStatus = { in: LIVE };
+      where.revisions = { some: { status: 'pending' } };
+    } else if (query.status === 'out_of_stock') where.variants = { none: { available: { gt: 0 } } };
     else if (query.status) where.moderationStatus = query.status as Product['moderationStatus'];
     if (query.q?.trim()) {
       const q = query.q.trim();
@@ -82,7 +83,7 @@ export class ProductsService {
           brand: { select: { name: true } },
           variants: { select: { sku: true, size: true, price: true, available: true } },
           media: { where: { type: 'photo' }, orderBy: [{ isMain: 'desc' }, { position: 'asc' }], take: 1 },
-          revisions: { where: { status: 'pending' }, select: { id: true }, take: 1 },
+          revisions: { where: PENDING_REVISION, select: { id: true }, take: 1 },
         },
       }),
     ]);
@@ -103,6 +104,8 @@ export class ProductsService {
           sizes: sizeSpan(p.variants.map((v) => v.size)),
           stock: p.variants.reduce((s, v) => s + v.available, 0),
           moderationStatus: p.moderationStatus,
+          takenDown: takenDown(p),
+          rejectReason: p.moderationStatus === 'rejected' ? p.rejectReason : null,
           hasPendingRevision: p.revisions.length > 0,
           source: p.source,
           updatedAt: p.updatedAt,
@@ -117,7 +120,7 @@ export class ProductsService {
       this.prisma.product.count({ where: { supplierId } }),
       this.prisma.product.count({ where: { supplierId, moderationStatus: 'published' } }),
       this.prisma.product.count({ where: { supplierId, moderationStatus: 'pending' } }),
-      this.prisma.productRevision.count({ where: { status: 'pending', product: { supplierId } } }),
+      this.prisma.productRevision.count({ where: { AND: [PENDING_REVISION, { product: { supplierId } }] } }),
       this.prisma.product.count({ where: { supplierId, moderationStatus: 'published', variants: { none: { available: { gt: 0 } } } } }),
       this.prisma.importJob.findFirst({ where: { supplierId }, orderBy: { createdAt: 'desc' }, omit: { payload: true } }),
     ]);
@@ -143,9 +146,9 @@ export class ProductsService {
     return p;
   }
 
-  /** Для поставщика: если есть ревизия на модерации — показываем его правки поверх живой версии. */
+  /** Для поставщика: если есть ревизия на модерации — показываем его правки поверх живой версии. У товара не с витрины правится сама карточка. */
   view(p: FullProduct) {
-    const revision = p.revisions[0];
+    const revision = isLive(p) ? p.revisions[0] : undefined;
     const rev = revision?.status === 'pending' ? (revision.data as unknown as RevisionData) : null;
     const text: TextFields = rev ? pickText(rev) : pickText(p);
     const specialtyIds = rev ? rev.specialtyIds : p.specialties.map((s) => s.specialtyId);
@@ -162,6 +165,7 @@ export class ProductsService {
       ...text,
       specialtyIds,
       moderationStatus: p.moderationStatus,
+      takenDown: takenDown(p),
       rejectReason: p.rejectReason,
       source: p.source,
       manualOverride: p.manualOverride,
@@ -243,23 +247,31 @@ export class ProductsService {
    * Опубликованный / снятый — цены, остатки и варианты сразу, текст и медиа — в ревизию на модерацию.
    */
   async save(supplier: Supplier, id: string, input: ProductSaveInput, actor: User) {
-    const p = await this.load(supplier.id, id);
+    const was = await this.load(supplier.id, id);
     await this.checkRefs(input);
-    const mediaIds = new Set(p.media.map((m) => m.id));
-    const order = input.media.order.filter((m) => mediaIds.has(m));
+    // Фото, которые видела форма: скачанное из фида, пока она сохранялась, не трогаем
+    const known = new Set(was.media.map((m) => m.id));
+    const order = input.media.order.filter((m) => known.has(m));
     const mainId = input.media.mainId && order.includes(input.media.mainId) ? input.media.mainId : (order[0] ?? null);
 
-    await this.syncVariants(p.id, input);
+    await this.syncVariants(id, input);
 
-    if (!LIVE.has(p.moderationStatus)) {
-      await this.prisma.$transaction([
-        this.prisma.product.update({ where: { id: p.id }, data: { ...textData(input), manualOverride: p.source !== 'manual' ? true : p.manualOverride } }),
-        this.prisma.productSpecialty.deleteMany({ where: { productId: p.id } }),
-        this.prisma.productSpecialty.createMany({ data: input.specialtyIds.map((specialtyId) => ({ productId: p.id, specialtyId })) }),
-        ...order.map((mid, i) => this.prisma.productMedia.update({ where: { id: mid }, data: { position: i, isMain: mid === mainId } })),
-      ]);
-      await this.media.deleteMedia(p.media.filter((m) => !order.includes(m.id)).map((m) => m.id));
-    } else {
+    const files = await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
+      // Замок — общий с решениями модератора: пока форма сохранялась, товар могли опубликовать или снять с витрины, и правка ушла бы
+      // на витрину без проверки или пропала. Что с ней делать, решаем по нынешнему статусу
+      await tx.$queryRaw`SELECT id FROM products WHERE id = ${id}::uuid FOR NO KEY UPDATE`;
+      const p = await tx.product.findUniqueOrThrow({ where: { id }, include });
+      const removed = p.media.filter((m) => known.has(m.id) && !order.includes(m.id));
+      await tx.productRevision.deleteMany({ where: { productId: id, status: { in: ['pending', 'rejected'] } } });
+
+      if (!isLive(p)) {
+        await tx.product.update({ where: { id }, data: { ...textData(input), manualOverride: p.source !== 'manual' ? true : p.manualOverride } });
+        await tx.productSpecialty.deleteMany({ where: { productId: id } });
+        await tx.productSpecialty.createMany({ data: input.specialtyIds.map((specialtyId) => ({ productId: id, specialtyId })) });
+        for (const [i, mid] of order.entries()) await tx.productMedia.updateMany({ where: { id: mid }, data: { position: i, isMain: mid === mainId } });
+        await tx.productMedia.deleteMany({ where: { id: { in: removed.map((m) => m.id) } } });
+        return removed;
+      }
       const live: RevisionData = {
         ...pickText(p),
         specialtyIds: p.specialties.map((s) => s.specialtyId).sort(),
@@ -268,25 +280,27 @@ export class ProductsService {
       const next: RevisionData = {
         ...pickText(textData(input)),
         specialtyIds: [...input.specialtyIds].sort(),
-        media: { order, mainId, removed: p.media.filter((m) => !order.includes(m.id)).map((m) => m.id) },
+        media: { order, mainId, removed: removed.map((m) => m.id) },
       };
       const changed =
         TEXT_FIELDS.some((f) => (live[f] ?? '') !== (next[f] ?? '')) ||
         live.specialtyIds.join() !== next.specialtyIds.join() ||
         live.media.order.join() !== next.media.order.join() ||
         live.media.mainId !== next.media.mainId;
-      await this.prisma.productRevision.deleteMany({ where: { productId: p.id, status: { in: ['pending', 'rejected'] } } });
+      // Остатки и цены меняются без модерации, но в списке «недавно изменённые» товар должен подняться
+      await tx.product.update({ where: { id }, data: { updatedAt: new Date(), ...(changed && p.source !== 'manual' ? { manualOverride: true } : {}) } });
       if (changed) {
-        await this.prisma.productRevision.create({ data: { productId: p.id, data: next as unknown as Prisma.InputJsonValue } });
-        if (p.source !== 'manual') await this.prisma.product.update({ where: { id: p.id }, data: { manualOverride: true } });
-      } else {
-        // Правки отменены: неодобренные медиа, которых нет в живой версии, удаляем.
-        await this.media.deleteMedia(p.media.filter((m) => !m.approved).map((m) => m.id));
+        await tx.productRevision.create({ data: { productId: id, data: next as unknown as Prisma.InputJsonValue } });
+        return [];
       }
-    }
-    await this.prisma.product.update({ where: { id: p.id }, data: { updatedAt: new Date() } });
-    await this.audit.log(actor.id, 'product.save', 'product', p.id);
-    return this.get(supplier.id, p.id);
+      // Правки отменены: неодобренные медиа, которых нет в живой версии, удаляем.
+      const extra = p.media.filter((m) => known.has(m.id) && !m.approved);
+      await tx.productMedia.deleteMany({ where: { id: { in: extra.map((m) => m.id) } } });
+      return extra;
+    }));
+    await this.media.deleteFilesOf(files);
+    await this.audit.log(actor.id, 'product.save', 'product', id);
+    return this.get(supplier.id, id);
   }
 
   /** Размеры и ростовки — по справочнику. Написанное непонятно остаётся, только если уже было таким */
@@ -393,25 +407,41 @@ export class ProductsService {
     const p = await this.load(supplier.id, id);
     // Повторное нажатие: товар уже в очереди
     if (p.moderationStatus === 'pending') return this.get(supplier.id, id);
-    if (p.moderationStatus !== 'draft' && p.moderationStatus !== 'rejected') {
-      throw new BadRequestException({ message: 'Отправить на модерацию можно черновик или отклонённый товар' });
-    }
-    const problems: string[] = [];
-    const photos = p.media.filter((m) => m.type === 'photo').length;
-    if (photos < MIN_PHOTOS) problems.push(`нужно минимум ${MIN_PHOTOS} фото (сейчас ${photos})`);
-    if (!p.variants.length) problems.push('добавьте хотя бы один вариант с ценой и остатком');
-    if (!p.description?.trim()) problems.push('добавьте описание');
-    if (problems.length) throw new BadRequestException({ message: `Нельзя отправить на модерацию: ${problems.join('; ')}` });
-    await this.prisma.product.update({ where: { id }, data: { moderationStatus: 'pending', submittedAt: new Date(), rejectReason: null } });
-    await this.audit.log(actor.id, 'product.submit', 'product', id);
+    const refused = notReady(p);
+    if (refused) throw new BadRequestException({ message: refused });
+    if (!(await this.toModeration([id], actor)).length) throw new ConflictException({ message: STALE });
     return this.get(supplier.id, id);
   }
 
+  /** После массового отказа: отправить снова, не открывая каждую карточку. Текст не трогаем, и фид продолжает его обновлять */
+  async bulkSubmit(supplier: Supplier, ids: string[], actor: User) {
+    const rows = await this.prisma.product.findMany({
+      where: { id: { in: ids }, supplierId: supplier.id },
+      select: { id: true, title: true, moderationStatus: true, description: true, media: { select: { type: true } }, variants: { select: { id: true } } },
+      orderBy: { title: 'asc' },
+    });
+    const refused = new Map(rows.map((p) => [p.id, p.moderationStatus === 'pending' ? 'Уже на модерации' : notReady(p)]));
+    const sent = new Set(await this.toModeration(rows.filter((p) => !refused.get(p.id)).map((p) => p.id), actor));
+    return { submitted: sent.size, skipped: rows.filter((p) => !sent.has(p.id)).map((p) => ({ id: p.id, title: p.title, reason: refused.get(p.id) ?? STALE })) };
+  }
+
+  /** Строка журнала у каждого товара: от неё дашборд считает срок модерации. Ответ — что и правда отправлено */
+  private async toModeration(ids: string[], actor: User) {
+    return this.prisma.$transaction(async (tx) => {
+      const sent = await tx.product.updateManyAndReturn({ where: { id: { in: ids }, moderationStatus: { in: SUBMITTABLE } }, data: { moderationStatus: 'pending', submittedAt: new Date(), rejectReason: null }, select: { id: true } });
+      await tx.auditLog.createMany({ data: sent.map((p) => ({ actorId: actor.id, action: 'product.submit', entity: 'product', entityId: p.id })) });
+      return sent.map((p) => p.id);
+    });
+  }
+
   async setHidden(supplier: Supplier, id: string, hidden: boolean, actor: User) {
-    const p = await this.load(supplier.id, id);
-    const from = hidden ? 'published' : 'hidden';
-    if (p.moderationStatus !== from) throw new BadRequestException({ message: hidden ? 'Снять с витрины можно только опубликованный товар' : 'Товар не снят с витрины' });
-    await this.prisma.product.update({ where: { id }, data: { moderationStatus: hidden ? 'hidden' : 'published', autoHidden: false } });
+    // Статус — в условии записи: иначе «Вернуть на витрину» отменяло бы снятие, которое модератор сделал секундой раньше
+    const res = await this.prisma.product.updateMany({ where: { id, supplierId: supplier.id, moderationStatus: hidden ? 'published' : 'hidden' }, data: { moderationStatus: hidden ? 'hidden' : 'published', autoHidden: false } });
+    if (!res.count) {
+      const p = await this.load(supplier.id, id);
+      if (takenDown(p)) throw new BadRequestException({ message: 'Товар с витрины снял модератор. Обновите страницу: там причина и что делать дальше' });
+      throw new BadRequestException({ message: hidden ? 'Снять с витрины можно только опубликованный товар' : 'Товар не снят с витрины' });
+    }
     await this.audit.log(actor.id, hidden ? 'product.hide' : 'product.unhide', 'product', id);
     return this.get(supplier.id, id);
   }
@@ -476,6 +506,22 @@ export class ProductsService {
     );
     return '﻿' + [head.join(';'), ...lines].join('\r\n');
   }
+}
+
+const SUBMITTABLE: ModerationStatus[] = ['draft', 'rejected'];
+const STALE = 'Статус товара изменился — обновите страницу';
+const GAP_ADVICE: Record<Gap, (photos: number) => string> = {
+  photos: (n) => `нужно минимум ${MIN_PHOTOS} фото (сейчас ${n})`,
+  variants: () => 'добавьте хотя бы один вариант с ценой и остатком',
+  description: () => 'добавьте описание',
+};
+
+/** Почему карточку нельзя отправить на модерацию; null — можно */
+function notReady(p: Pick<Product, 'moderationStatus' | 'description'> & { media: { type: string }[]; variants: unknown[] }) {
+  if (!SUBMITTABLE.includes(p.moderationStatus)) return 'Отправить на модерацию можно черновик или отклонённый товар';
+  const photos = photosIn(p.media);
+  const gaps = gapsOf({ photos, variants: p.variants, description: p.description });
+  return gaps.length ? `Нельзя отправить на модерацию: ${gaps.map((g) => GAP_ADVICE[g](photos)).join('; ')}` : null;
 }
 
 export function pickText(src: TextFields): TextFields {

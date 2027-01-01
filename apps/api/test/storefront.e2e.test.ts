@@ -209,7 +209,7 @@ describe('витрина и журнал', () => {
     expect((await anon().get('/api/journal')).body).toEqual([]);
     expect((await sup.post(`/api/supplier/content/articles/${created.body.id}/submit`).set('Origin', ORIGIN)).status).toBe(204);
     const queue = (await admin.get('/api/admin/content')).body;
-    expect(queue).toMatchObject([{ kind: 'article', id: created.body.id }]);
+    expect(queue).toMatchObject({ counts: { pending: 1, published: 0 }, items: [{ kind: 'article', id: created.body.id }] });
     expect((await admin.post(`/api/admin/content/article/${created.body.id}/approve`).set('Origin', ORIGIN)).status).toBe(204);
 
     const journal = (await anon().get('/api/journal')).body;

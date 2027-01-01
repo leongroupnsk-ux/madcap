@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
-import { Badge } from '@/components/supplier/Badge';
+import { BADGE_LABELS, Badge } from '@/components/supplier/Badge';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
@@ -13,9 +13,11 @@ import e from './editor.module.css';
 type Kind = 'article' | 'collection';
 export type ContentItem = {
   id: string; title: string; lead?: string; description?: string; body?: string; coverKey: string | null; coverUrl: string | null;
-  status: 'draft' | 'pending' | 'published' | 'rejected'; rejectReason: string | null; productIds: string[]; slug: string;
+  status: 'draft' | 'pending' | 'published' | 'rejected'; takenDown: boolean; rejectReason: string | null; productIds: string[]; slug: string;
+  products: LinkedProduct[];
 };
-type ProductRow = { id: string; title: string; sku: string; thumbUrl: string | null; moderationStatus: string };
+type LinkedProduct = { id: string; title: string; moderationStatus: string };
+type ProductRow = LinkedProduct & { sku: string; thumbUrl: string | null };
 
 const TOOLS: [string, string, string?][] = [
   ['Абзац', 'formatBlock', 'p'],
@@ -44,7 +46,7 @@ export function ContentEditor({ kind, initial, space = SUPPLIER_SPACE }: { kind:
   const [selected, setSelected] = useState<string[]>(initial?.productIds ?? []);
   const [products, setProducts] = useState<ProductRow[]>([]);
   // Карточки уже выбранных товаров — чтобы показать порядок, даже если поиск их скрыл
-  const [known, setKnown] = useState<Record<string, ProductRow>>({});
+  const [known, setKnown] = useState<Record<string, LinkedProduct & Partial<ProductRow>>>(Object.fromEntries((initial?.products ?? []).map((p) => [p.id, p])));
   const [q, setQ] = useState('');
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -173,6 +175,9 @@ export function ContentEditor({ kind, initial, space = SUPPLIER_SPACE }: { kind:
     setKnown((prev) => ({ ...prev, [p.id]: p }));
     setSelected(on ? [...selected, p.id] : selected.filter((x) => x !== p.id));
   };
+  // Снятые модератором и ещё не опубликованные: в материале покупатель их не видит, а в списке поиска их может и не быть
+  const offSale = selected.flatMap((id) => (known[id] && known[id].moderationStatus !== 'published' ? known[id] : []));
+  const takenDown = item?.status === 'rejected' && item.takenDown;
   const move = (i: number, d: -1 | 1) => {
     const next = [...selected];
     [next[i], next[i + d]] = [next[i + d], next[i]];
@@ -189,7 +194,7 @@ export function ContentEditor({ kind, initial, space = SUPPLIER_SPACE }: { kind:
           <div className="eyebrow">{space.editorial ? 'Журнал редакции' : 'Контент поставщика'}</div>
           <div className={e.titleRow}>
             <h1>{item ? (isArticle ? 'Редактировать статью' : 'Редактировать подборку') : isArticle ? 'Новая статья' : 'Новая подборка'}</h1>
-            {item && <Badge status={item.status}>{STATUS[item.status]}</Badge>}
+            {item && <Badge status={item.status}>{takenDown ? 'Снято модератором' : STATUS[item.status]}</Badge>}
           </div>
         </div>
         <div className={`${s.actions} ${e.actions}`}>{actions}</div>
@@ -197,7 +202,7 @@ export function ContentEditor({ kind, initial, space = SUPPLIER_SPACE }: { kind:
 
       <div className={e.stack}>
         {msg && <Alert tone={msg.tone}>{msg.text}</Alert>}
-        {item?.status === 'rejected' && item.rejectReason && <Alert tone="error">Модерация отклонила материал: {item.rejectReason}</Alert>}
+        {item?.status === 'rejected' && item.rejectReason && <Alert tone="error">{takenDown ? 'Модератор снял материал с публикации' : 'Модерация отклонила материал'}: {item.rejectReason.replace(/\.$/, '')}. {space.editorial ? 'Исправьте и опубликуйте снова.' : 'Исправьте и отправьте снова.'}</Alert>}
         {item?.status === 'published' && <Alert tone="success">{space.editorial ? 'Опубликовано. Правки видны в журнале сразу после сохранения.' : 'Опубликовано. Правки снова отправят материал на модерацию.'}</Alert>}
 
         <section className={`${s.panel} ${e.card}`}>
@@ -283,6 +288,25 @@ export function ContentEditor({ kind, initial, space = SUPPLIER_SPACE }: { kind:
               })}
             </div>
           </div>
+
+          {offSale.length > 0 && (
+            <div className={e.block}>
+              <div className="eyebrow">Сейчас не на витрине</div>
+              <p className={e.hint}>Эти товары выбраны, но покупатели их здесь не увидят, пока они не опубликованы.</p>
+              <ul className={e.order}>
+                {offSale.map((p) => (
+                  <li key={p.id}>
+                    <span className={e.orderTitle}>
+                      {p.title} — {(BADGE_LABELS[p.moderationStatus] ?? p.moderationStatus).toLowerCase()}
+                    </span>
+                    <button type="button" className={`${e.btn} ${e.btnOutline} ${e.btnSm}`} onClick={() => setSelected(selected.filter((x) => x !== p.id))} aria-label={`Убрать ${p.title}`}>
+                      Убрать
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {/* Порядок товаров в подборке (кадр .Partner-Content-Pop): позиция сохраняется на сервере */}
           {!isArticle && selected.length > 1 && (
