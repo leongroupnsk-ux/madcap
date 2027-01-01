@@ -569,11 +569,15 @@ export class ImportService implements OnModuleInit {
       const textChanged = (Object.keys(current) as (keyof typeof current)[]).some((k) => (current[k] ?? '') !== (next[k] ?? ''));
       const specChanged = product.specialties.map((s) => s.specialtyId).sort().join() !== [...g.specialtyIds].sort().join();
       if (!['published', 'hidden'].includes(product.moderationStatus)) {
-        // Статус — в условии: модератор мог опубликовать карточку, пока шла запись, и непроверенный текст попал бы на витрину
-        if (textChanged) await this.prisma.product.updateMany({ where: { id: product.id, moderationStatus: { notIn: ['published', 'hidden'] } }, data: text });
-        if (specChanged) {
-          await this.prisma.productSpecialty.deleteMany({ where: { productId: product.id } });
-          await this.prisma.productSpecialty.createMany({ data: g.specialtyIds.map((specialtyId) => ({ productId: product!.id, specialtyId })) });
+        // Статус — под замком строки: модератор мог опубликовать карточку, пока шла запись, и непроверенное попало бы на витрину
+        if (textChanged || specChanged) {
+          await this.prisma.$transaction(async (tx) => {
+            const { id } = product!;
+            await tx.$queryRaw`SELECT id FROM products WHERE id = ${id}::uuid FOR UPDATE`;
+            if (!(await tx.product.updateMany({ where: { id, moderationStatus: { notIn: ['published', 'hidden'] } }, data: text })).count || !specChanged) return;
+            await tx.productSpecialty.deleteMany({ where: { productId: id } });
+            await tx.productSpecialty.createMany({ data: g.specialtyIds.map((specialtyId) => ({ productId: id, specialtyId })) });
+          });
         }
       } else {
         if (textChanged || specChanged) {
