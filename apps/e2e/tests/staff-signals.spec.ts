@@ -71,6 +71,29 @@ test('фильтр заказов живёт в адресе: пункт мен�
   await item.click();
   await expect(chip('Требуют внимания')).toHaveAttribute('aria-pressed', 'true');
   await expect(search).toHaveValue('');
+  // Тот же адрес: поиск всё равно очищается
+  await search.fill('1000');
+  await item.click();
+  await expect(search).toHaveValue('');
+
+  // Ответ на прежний фильтр пришёл позже: под новым остаётся свой список
+  let late = () => {};
+  const held = new Promise<void>((go) => (late = go));
+  await page.route(/\/api\/admin\/orders\?q=&status=(cancelled)?$/, async (route) => {
+    if (route.request().url().endsWith('cancelled')) return route.fulfill({ json: [] });
+    await held;
+    return route.fulfill({ json: [{ number: '999999', createdAt: new Date().toISOString(), status: 'paid', paymentStatus: 'succeeded', total: 100, customer: 'Опоздавший', email: 'a@example.ru', shipments: [] }] });
+  });
+  const asked = page.waitForRequest(/status=$/);
+  await chip('Все').click();
+  await asked;
+  await chip('Отменены').click();
+  await expect(page.getByText('Заказов не найдено')).toBeVisible();
+  const answered = page.waitForResponse(/status=$/);
+  late();
+  await answered;
+  await expect(page.getByText('Опоздавший')).toHaveCount(0);
+  await expect(page.getByText('Заказов не найдено')).toBeVisible();
 
   await chip('Оплачены').click();
   await expect(page).toHaveURL(/status=paid$/);

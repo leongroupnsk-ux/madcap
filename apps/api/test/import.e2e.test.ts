@@ -187,9 +187,51 @@ describe('импорт каталога', () => {
       expect((await card(to)).moderationStatus).toBe('published');
       expect((await card(from)).variants.map((v) => v.sku)).toEqual(['MT-1101-M']);
     });
+
+    /** L уже ждёт переезда из опубликованной MT-1101 в MT-2202; следующий файл пишется, и тут модератор публикует MT-2202 */
+    it.each([
+      ['перед записью новой цены', 'MT-2202'],
+      ['а прежнюю карточку поставщик скрыл', 'MT-2202'],
+      ['а файл вернул вещь обратно', 'MT-1101'],
+    ])('публикация перенесла ждавшую вещь сама, %s: загрузка проходит, остатки записаны, вещь одна', async (when, home) => {
+      const second = (extra = {}) => row('MT-2202-S', 'S', 3, { 0: 'MT-2202', 1: 'Костюм «Терапевт»', ...extra });
+      const inSecond = (price = 4590) => second({ 7: 'MT-1101-L', 8: 'L', 11: price, 13: 1 });
+      await applied([row('MT-1101-M', 'M', 12), row('MT-1101-L', 'L', 1)]);
+      const from = await only();
+      await approve(from);
+      await applied([row('MT-1101-M', 'M', 12), second(), inSecond()]);
+      const to = (await prisma.product.findFirstOrThrow({ where: { externalId: 'MT-2202' } })).id;
+      const thing = await prisma.productVariant.findFirstOrThrow({ where: { sku: 'MT-1101-L', productId: from } });
+      expect(thing.movedToId).toBe(to);
+      await prisma.productVariant.update({ where: { id: thing.id }, data: { reserved: 1 } });
+      if (when.includes('скрыл')) await sup.post(`/api/supplier/products/${from}/hide`).set('Origin', ORIGIN).expect((r) => expect(r.status, JSON.stringify(r.body)).toBeLessThan(300));
+
+      const job = await upload(await xlsx(home === 'MT-1101' ? [row('MT-1101-M', 'M', 5), row('MT-1101-L', 'L', 1), second()] : [row('MT-1101-M', 'M', 5), second(), inSecond(4990)]));
+      let done = 0;
+      const publish = async () => {
+        done++;
+        await approve(to);
+      };
+      if (!when.startsWith('перед')) midway(publish);
+      else {
+        const real = prisma.$transaction.bind(prisma) as (x: unknown, o?: unknown) => Promise<unknown>;
+        vi.spyOn(prisma, '$transaction').mockImplementation((async (x: unknown, o?: unknown) => {
+          // Пачка записей, а не функция, — это цены. В MT-1101 они прежние, и пачка только у MT-2202
+          if (Array.isArray(x) && !done) await publish();
+          return real(x, o);
+        }) as never);
+      }
+      await apply(job.id);
+      vi.restoreAllMocks();
+      expect(done).toBe(1);
+      const rows = await prisma.productVariant.findMany({ where: { sku: 'MT-1101-L' } });
+      expect(rows.map((v) => [v.id, v.productId, v.stock, v.reserved, v.movedToId, v.price])).toEqual([[thing.id, home === 'MT-1101' ? from : to, 1, 1, null, home === 'MT-1101' ? 459000 : 499000]]);
+      expect((await prisma.productVariant.findFirstOrThrow({ where: { sku: 'MT-1101-M' } })).stock).toBe(5);
+      expect((await card(to)).moderationStatus).toBe('published');
+    });
   });
 
-  it('CSV с разделителем «;» и битые фото попадают в отчёт', async () => {
+    it('CSV с разделителем «;» и битые фото попадают в отчёт', async () => {
     const csv = [HEAD.join(';'), row('MT-1101-M', 'M', 5, { 18: `${server.base}/1.jpg|${server.base}/tiny.jpg|${server.base}/missing.jpg` }).join(';')].join('\n');
     const job = await upload(Buffer.from(csv, 'utf8'), 'catalog.csv');
     expect(job.status).toBe('checked');

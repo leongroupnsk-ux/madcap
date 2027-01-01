@@ -3,10 +3,10 @@
 import { ORDER_STATUS_LABEL, SHIPMENT_STATUS_LABEL, formatRub, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { ADMIN_MENU, api, isApiError } from '@/lib/api';
 
 type Row = { number: string; createdAt: string; status: string; paymentStatus: string; total: number; customer: string; email: string; shipments: { no: number; status: string; supplierId: string; supplier: string; problem: string | null }[] };
 type Rec = { checked: number; ok: number; mismatches: { number: string; problem: string }[] };
@@ -35,27 +35,30 @@ function Orders() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Фильтр выбрали кнопкой — поиск остаётся; пришли по ссылке — список целиком, как обещает счётчик в меню
-  const picked = useRef(asked);
+  // Фильтр выбрали кнопкой — поиск остаётся; пришли из меню — список целиком, как обещает счётчик, даже если адрес тот же
   useEffect(() => {
-    if (picked.current !== asked) setQ('');
-    picked.current = asked;
-  }, [asked]);
+    const all = () => setQ('');
+    window.addEventListener(ADMIN_MENU, all);
+    return () => window.removeEventListener(ADMIN_MENU, all);
+  }, []);
   const pick = (v: string) => {
-    picked.current = v || null;
     const next = new URLSearchParams({ ...(v && { status: v }), ...(supplier && { supplier }) }).toString();
     router.replace(next ? `/admin/orders?${next}` : '/admin/orders', { scroll: false });
   };
 
-  const load = useCallback(() => {
-    api<Row[]>(`/admin/orders?q=${encodeURIComponent(q)}&status=${status}${supplier && `&supplier=${encodeURIComponent(supplier)}`}`)
-      .then(setRows)
-      .catch((e) => setError(isApiError(e) ? e.message : 'Ошибка'));
-  }, [q, status, supplier]);
   useEffect(() => {
-    const t = setTimeout(load, 300);
-    return () => clearTimeout(t);
-  }, [load]);
+    // Ответ на прежний фильтр мог задержаться: показываем только последний
+    let last = true;
+    const t = setTimeout(() => {
+      api<Row[]>(`/admin/orders?q=${encodeURIComponent(q)}&status=${status}${supplier && `&supplier=${encodeURIComponent(supplier)}`}`)
+        .then((r) => last && (setRows(r), setError(null)))
+        .catch((e) => last && setError(isApiError(e) ? e.message : 'Ошибка'));
+    }, 300);
+    return () => {
+      last = false;
+      clearTimeout(t);
+    };
+  }, [q, status, supplier]);
 
   return (
     <>

@@ -609,15 +609,22 @@ export class ImportService implements OnModuleInit {
     // Вещи, которые были в другой карточке: переезжают сами или, пока эта не на витрине, продаются там
     const waiting: string[] = [];
     for (const { variant, from, now } of moved) {
-      const own = product.variants.find((v) => v.sku === variant.sku);
       if (!now) waiting.push(variant.id);
       else {
-        const id = product.id;
-        const [there, here] = [from.status, product.moderationStatus].map((x) => x === 'published');
-        const sold = there === here ? undefined : there ? variant.id : own?.id;
-        const { v, back } = await retryDeadlock(() => this.prisma.$transaction(async (tx) => ({ back: await reopenEmpty(tx, id), v: await (own ? mergeVariants(tx, variant.id, own.id, sold) : moveVariant(tx, variant.id, id)) })));
-        if (back) product.moderationStatus = 'published';
-        product.variants = [...product.variants.filter((x) => x.id !== v.id), v];
+        const { id } = product;
+        const { sku } = variant;
+        const { v, status } = await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
+          // Под замком обеих карточек и по свежим строкам: пока шла запись, публикация могла сама перенести или слить эту вещь
+          const cards = await tx.$queryRaw<{ id: string; status: string }[]>`SELECT id::text, "moderationStatus"::text AS status FROM products WHERE id IN (${from.id}::uuid, ${id}::uuid) ORDER BY id FOR NO KEY UPDATE`;
+          const rows = await tx.productVariant.findMany({ where: { productId: { in: [from.id, id] }, OR: [{ sku }, { id: variant.id }] } });
+          const [there, here] = [from.id, id].map((card) => ({ row: rows.find((r) => r.productId === card), sells: cards.find((c) => c.id === card)?.status === 'published' }));
+          if (!there.row) return { v: here.row };
+          const back = await reopenEmpty(tx, id);
+          const sold = there.sells === here.sells ? undefined : there.sells ? there.row.id : here.row?.id;
+          return { status: back ? ('published' as const) : undefined, v: await (here.row ? mergeVariants(tx, there.row.id, here.row.id, sold) : moveVariant(tx, there.row.id, id)) };
+        }));
+        if (status) product.moderationStatus = status;
+        product.variants = [...product.variants.filter((x) => x.sku !== sku && x.id !== v?.id), ...(v ? [v] : [])];
       }
     }
     const elsewhere = waiting.length ? await this.prisma.productVariant.findMany({ where: { id: { in: waiting } } }) : [];

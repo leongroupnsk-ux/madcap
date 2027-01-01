@@ -51,6 +51,8 @@ export async function mergeVariants(tx: Tx, from: string, into: string, sold?: s
 
 /** Новая карточка вышла на витрину — вещи, которые её ждали в прежней, переходят в неё. Описание вещи — новое, остаток и резерв — прежние */
 export async function settleMoves(tx: Tx, productId: string) {
+  // Импорт мог отметить вещь, когда она уже переехала: ждать ей нечего
+  await tx.productVariant.updateMany({ where: { movedToId: productId, productId }, data: { movedToId: null } });
   const waiting = await tx.productVariant.findMany({ where: { movedToId: productId }, orderBy: { id: 'asc' } });
   for (const v of waiting) {
     const draft = await tx.productVariant.findUnique({ where: { productId_sku: { productId, sku: v.sku } } });

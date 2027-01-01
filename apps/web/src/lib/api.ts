@@ -3,6 +3,8 @@ export type ApiError = { status: number; message: string; errors?: Record<string
 
 /** Событие окна: сотрудник что-то сделал в админке — меню пересчитывает, сколько ждёт решения */
 export const ADMIN_DONE = 'admin:done';
+/** Нажали пункт меню админки. Раздел, который уже открыт по этому же адресу, сам этого не заметит */
+export const ADMIN_MENU = 'admin:menu';
 
 export async function api<T = unknown>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST', extraHeaders?: Record<string, string>): Promise<T> {
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
