@@ -1,6 +1,6 @@
 'use client';
 
-import { commissionBpOf, dateRu, formatRub, mskInput, percentRu, mskParts, payoutDetailsSchema, timeRu } from '@aesculap/shared';
+import { commissionRu, dateRu, formatRub, mskInput, mskParts, payoutDetailsSchema, percentRu, timeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
@@ -135,34 +135,31 @@ export function Payouts() {
               </tr>
             </thead>
             <tbody>
-              {data.items.map((p) => {
-                const bp = commissionBpOf(p.commission, p.amountGoods);
-                return (
-                  <tr key={p.id}>
-                    <td data-label="Заказ">
-                      <Link href={`/supplier/orders/${p.shipmentId}`} className={s.orderNo}>
-                        {p.number}
-                      </Link>
-                      {p.kind === 'refund' && <span className={s.neg}> · возврат</span>}
-                    </td>
-                    <td data-label="Сумма товаров" className={p.amountGoods < 0 ? s.neg : undefined}>
-                      {formatRub(p.amountGoods)}
-                    </td>
-                    <td data-label="Комиссия" className={s.cashMuted}>
-                      {p.commission > 0 ? '−' : '+'}
-                      {formatRub(Math.abs(p.commission))} ({percentRu(bp)}{bp < p.baseBp ? ', акция' : ''})
-                    </td>
-                    <td data-label="Вам перечислено" className={`${s.cashStrong} ${p.transferred < 0 ? s.neg : ''}`}>
-                      {formatRub(p.transferred)}
-                    </td>
-                    <td data-label="Когда" className={s.cashFaint}>
-                      {when(p.createdAt)}
-                      {p.method === 'registry' && <div className={s.sub}>реестр № {p.registryNumber}</div>}
-                      {p.method === 'registry_pending' && <div className={s.sub}>ожидает реестра</div>}
-                    </td>
-                  </tr>
-                );
-              })}
+              {data.items.map((p) => (
+                <tr key={p.id}>
+                  <td data-label="Заказ">
+                    <Link href={`/supplier/orders/${p.shipmentId}`} className={s.orderNo}>
+                      {p.number}
+                    </Link>
+                    {p.kind === 'refund' && <span className={s.neg}> · возврат</span>}
+                  </td>
+                  <td data-label="Сумма товаров" className={p.amountGoods < 0 ? s.neg : undefined}>
+                    {formatRub(p.amountGoods)}
+                  </td>
+                  <td data-label="Комиссия" className={s.cashMuted}>
+                    {p.commission > 0 ? '−' : '+'}
+                    {formatRub(Math.abs(p.commission))} ({commissionRu(p.commission, p.amountGoods, p.baseBp)})
+                  </td>
+                  <td data-label="Вам перечислено" className={`${s.cashStrong} ${p.transferred < 0 ? s.neg : ''}`}>
+                    {formatRub(p.transferred)}
+                  </td>
+                  <td data-label="Когда" className={s.cashFaint}>
+                    {when(p.createdAt)}
+                    {p.method === 'registry' && <div className={s.sub}>реестр № {p.registryNumber}</div>}
+                    {p.method === 'registry_pending' && <div className={s.sub}>ожидает реестра</div>}
+                  </td>
+                </tr>
+              ))}
               {data.items.length > 0 && (
                 <tr className={s.cashTotal}>
                   <td data-label="">Итого за период</td>

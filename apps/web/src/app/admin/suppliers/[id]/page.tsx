@@ -14,7 +14,7 @@ import { StatusPanel } from './StatusPanel';
 import c from './suppliers.module.css';
 
 const day = (d: string) => dateRu(d, { day: 'numeric', month: 'long', year: 'numeric' });
-const INVITE = { none: 'пароль ещё не задан', sent: 'приглашение отправлено', expired: 'приглашение истекло' } as const;
+const INVITE = { none: 'почта не подтверждена', sent: 'приглашение отправлено', expired: 'приглашение истекло' } as const;
 
 /** Карточка поставщика (ТЗ §8): кто это, на каких условиях работает, что с его заказами — и решения площадки */
 export default function AdminSupplierPage() {

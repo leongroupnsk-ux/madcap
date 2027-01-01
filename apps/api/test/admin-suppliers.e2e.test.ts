@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { commissionRu } from '@aesculap/shared';
 import type { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PromotionsService } from '../src/promotions/promotions.service';
@@ -320,6 +321,16 @@ describe('поставщики в админке: список, карточка
     const line = (await post(agent(app), '/api/cart/check', { lines: [{ variantId: t.va, qty: 1 }] }).expect(200)).body.items[0];
     expect(line).toMatchObject({ price: 320000 });
     expect(line).not.toHaveProperty('commissionBp');
+  });
+
+  it('процент комиссии в кабинете: акция — только когда удержали меньше обычного, копейка округления и возврат одной доставки — не акция', () => {
+    expect(commissionRu(80000, 800000, 1000)).toBe('10%');
+    expect(commissionRu(-33, -333, 1000)).toBe('10%');
+    expect(commissionRu(1235, 9875, 1250)).toBe('12,5%');
+    expect(commissionRu(-70000, -800000, 1000)).toBe('8,75%, акция');
+    expect(commissionRu(0, 0, 1000)).toBe('10%');
+    // Прежние заказы в акции с комиссией выше обычной — показываем, сколько удержали
+    expect(commissionRu(8000, 100000, 500)).toBe('8%');
   });
 
   // ─── реквизиты ───────────────────────────────────────────────────────
