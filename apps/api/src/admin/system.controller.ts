@@ -1,5 +1,5 @@
 import { BadRequestException, Body, ConflictException, Controller, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
-import { STAFF_ROLES, platformSettingsSchema, securitySettingsSchema, staffInviteSchema, type PlatformSettings, type SecuritySettings, type StaffRoleId } from '@aesculap/shared';
+import { STAFF_ROLES, platformSettingsSchema, securitySettingsSchema, staffInviteSchema, supportSettingsSchema, type PlatformSettings, type SecuritySettings, type StaffRoleId, type SupportSettings } from '@aesculap/shared';
 import type { Prisma, User } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { randomUUID } from 'node:crypto';
@@ -12,6 +12,7 @@ import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
 import { SettingsService } from '../common/settings.service';
 import { ZodPipe } from '../common/zod.pipe';
+import { config } from '../config';
 
 const roleSchema = z.object({ staffRole: z.enum(['owner', 'moderator', 'editor', 'support']) });
 
@@ -107,6 +108,20 @@ export class SystemController {
     const after = await this.settings.set(body, admin.id);
     await this.audit.log(admin.id, 'settings.update', 'platform', undefined, { before, after } as unknown as Prisma.InputJsonValue);
     return after;
+  }
+
+  /** Контакты поддержки: сюда приходят ответы покупателей на письма, поэтому меняет их только владелец. defaults — значения из окружения */
+  @Get('settings/support')
+  async getSupport() {
+    return { value: await this.settings.supportSettings(), defaults: config.support };
+  }
+
+  @Put('settings/support')
+  async saveSupport(@Body(new ZodPipe(supportSettingsSchema)) body: SupportSettings, @CurrentUser() admin: User) {
+    const before = await this.settings.supportSettings();
+    const after = await this.settings.setSupport(body, admin.id);
+    await this.audit.log(admin.id, 'settings.support', 'platform', undefined, { before, after });
+    return { value: after, defaults: config.support };
   }
 
   /** Безопасность: роли, которым обязательна 2FA (владелец — всегда) */

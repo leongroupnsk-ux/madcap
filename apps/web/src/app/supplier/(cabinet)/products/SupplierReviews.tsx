@@ -5,6 +5,7 @@ import { REVIEW_FIT_LABEL } from '@aesculap/shared/reviews-labels';
 import { useEffect, useId, useState } from 'react';
 import { Stars } from '@/components/shop/Stars';
 import s from '@/components/supplier/cabinet.module.css';
+import { SupportText } from '@/components/support/Support';
 import { Alert, Button } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 
@@ -44,7 +45,9 @@ export function SupplierReviews({ productId }: { productId: string }) {
       {data.count === 0 ? (
         <p className={s.muted}>Опубликованных отзывов пока нет. Отзывы оставляют покупатели после доставки, публикует модератор.</p>
       ) : (
-        <p className={s.muted}>Можно ответить на отзыв один раз — ответ сразу появится на странице товара под отзывом. Исправить ответ — через поддержку.</p>
+        <p className={s.muted}>
+          <SupportText>Можно ответить на отзыв один раз — ответ сразу появится на странице товара под отзывом. Исправить ответ — через поддержку.</SupportText>
+        </p>
       )}
       {error && <Alert tone="error">{error}</Alert>}
       <div style={{ display: 'grid', gap: 12, marginTop: 12 }}>

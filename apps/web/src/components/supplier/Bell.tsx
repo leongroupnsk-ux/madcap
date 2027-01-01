@@ -4,6 +4,7 @@ import { dateRu, plural } from '@aesculap/shared/format';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { SupportHint } from '@/components/support/Support';
 import { api } from '@/lib/api';
 import s from './shell.module.css';
 
@@ -104,6 +105,7 @@ export function Bell() {
           )}
           <div className={s.panelFoot}>
             <Link href="/supplier/settings#notifications">Настроить уведомления →</Link>
+            <SupportHint className={s.footHint}>Нужна помощь? Напишите в поддержку.</SupportHint>
           </div>
         </div>
       )}

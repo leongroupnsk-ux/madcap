@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip, Field } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
+import { SupportSettings } from './SupportSettings';
 
 type Staff = { id: string; email: string; staffRole: StaffRoleId; activated: boolean; lastActiveAt: string; blocked: boolean; twoFactor: boolean };
 type Log = { id: string; at: string; actor: string; action: string; entity: string; entityId: string | null; data: unknown };
@@ -244,6 +245,8 @@ export default function AdminSystemPage() {
           </div>
         </section>
       )}
+
+      {tab === 'settings' && <SupportSettings />}
 
       {tab === 'settings' && security && (
         <section className={s.panel} style={{ marginTop: 16, maxWidth: 560 }}>

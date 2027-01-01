@@ -8,6 +8,7 @@ import { PremiumLogo } from '@/components/premium/PremiumLogo';
 import s from '@/components/premium/premium.module.css';
 import { QuizConflict } from '@/components/quiz/parts';
 import { readChoice, usePremiumQuiz, writeChoice, type CapsuleChoice } from '@/components/premium/usePremiumQuiz';
+import { SupportContacts } from '@/components/support/Support';
 import { useEscape } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 import x from './capsule.module.css';
@@ -99,6 +100,7 @@ export function CapsuleView() {
   const footer = (
     <footer className={`${s.container} ${s.capFooter}`}>
       <span>Медицинская одежда для светлого будущего</span>
+      <SupportContacts className={s.capSupport} />
       <span>- AESCULAP</span>
     </footer>
   );

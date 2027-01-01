@@ -1,0 +1,11 @@
+/* Цвет — от текста вокруг (сообщение об ошибке, подвал, тёмная карточка), отличие ссылки — подчёркивание */
+.link {
+  color: inherit;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+.hint {
+  margin: 12px 0 0;
+  font: 400 14px/20px var(--font-sans);
+  color: var(--c-text-muted);
+}

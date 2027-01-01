@@ -1,9 +1,10 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { NOTIFY_EVENTS, type NotifyEvent } from '@aesculap/shared';
+import { NOTIFY_EVENTS, SUPPORT_PHRASE, supportLine, type NotifyEvent } from '@aesculap/shared';
 import type { SupplierMemberRole, User } from '@prisma/client';
 import { MailTemplatesService } from '../common/mail-templates.service';
 import { PrismaService } from '../common/prisma.service';
 import { RateLimitService } from '../common/rate-limit.service';
+import { SettingsService } from '../common/settings.service';
 import { config } from '../config';
 import { TelegramService } from './telegram.service';
 
@@ -39,6 +40,7 @@ export class NotificationsService {
     private readonly mail: MailTemplatesService,
     readonly telegram: TelegramService,
     private readonly limits: RateLimitService,
+    private readonly platform: SettingsService,
   ) {}
 
   async notify(supplierId: string, event: NotifyEvent, p: NotifyPayload) {
@@ -47,6 +49,8 @@ export class NotificationsService {
         where: { supplierId, role: { in: ROLES[event] }, supplier: { status: { not: 'blocked' } }, user: { deletedAt: null, blockedAt: null } },
         include: { user: { include: { notificationSettings: { where: { supplierId } } } } },
       });
+      // В письме контакты поддержки есть всегда, а в Telegram «напишите в поддержку» без адреса — тупик
+      const support = SUPPORT_PHRASE.test(p.body ?? '') ? await this.platform.support() : null;
       for (const m of members) {
         await this.prisma.notification.create({ data: { userId: m.userId, supplierId, event, title: p.title, body: p.body ?? '', link: p.link } });
         const st = m.user.notificationSettings[0];
@@ -55,7 +59,7 @@ export class NotificationsService {
         if (st?.email ?? true) {
           await this.mail.later('supplier.notification', m.user.email, { title: p.title, body: p.body, link: url });
         }
-        if (st?.telegramChatId) await this.telegram.later(st.telegramChatId, [p.title, p.body, url].filter(Boolean).join('\n'));
+        if (st?.telegramChatId) await this.telegram.later(st.telegramChatId, [p.title, p.body, support && supportLine(support), url].filter(Boolean).join('\n'));
       }
     } catch (e) {
       this.logger.error(`notify ${event}: ${(e as Error).message}`);

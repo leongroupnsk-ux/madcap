@@ -9,6 +9,8 @@ import { ErrorAlertsService } from './monitoring/error-alerts.service';
 
 async function main() {
   assertProductionConfig();
+  // Без адреса поддержки стартует только демо-стенд: контакты можно задать и в админке
+  if (config.isProd && !config.support.email) new Logger('Config').warn('SUPPORT_EMAIL и OPERATOR_EMAIL пусты: пока контакты поддержки не заданы в админке, ссылок на неё нет');
   const app = await NestFactory.create(AppModule);
   setupApp(app);
   app.enableShutdownHooks();

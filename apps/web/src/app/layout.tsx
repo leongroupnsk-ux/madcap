@@ -1,6 +1,8 @@
 import type { Metadata } from 'next';
 import { fontFaces, fontVariables } from '@/fonts';
+import { SupportProvider } from '@/components/support/Support';
 import { BRAND } from '@/lib/brand';
+import { publicConfig } from '@/lib/public-config';
 import './globals.css';
 
 // Шрифты макета — локальные файлы (src/fonts): Prata, Playfair Display, Manrope, JetBrains Mono
@@ -11,10 +13,14 @@ export const metadata: Metadata = {
   description: 'Маркетплейс медицинской одежды: персональная капсула формы под специальность, размеры и бюджет.',
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const { support } = await publicConfig();
   return (
     <html lang="ru" className={fontVariables}>
-      <body>{children}</body>
+      <body>
+        {/* Контакты поддержки — в корне: они нужны витрине, кабинету, админке и экранам ошибок */}
+        <SupportProvider initial={support}>{children}</SupportProvider>
+      </body>
     </html>
   );
 }

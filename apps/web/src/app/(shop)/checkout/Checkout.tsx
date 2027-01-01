@@ -3,6 +3,7 @@
 import { formatRub, plural, recipientSchema, type AddressInput } from '@aesculap/shared';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SupportHint } from '@/components/support/Support';
 import { Alert } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 import { onCartChange, readCart, resetCart, type CartLine } from '@/lib/cart';
@@ -47,7 +48,7 @@ export function Checkout({
   const [drawer, setDrawer] = useState<{ supplierId: string; type: 'pvz' | 'courier' } | null>(null);
   const [recipient, setRecipient] = useState(initialRecipient);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ text: string; stuck?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [step, setStep] = useState<1 | 2>(1);
 
@@ -66,7 +67,7 @@ export function Checkout({
       // Тарифы и сумма посчитаны для прежней корзины: платить по ним нельзя
       if (onPayment.current) {
         setStep(1);
-        setMessage('Корзина изменилась — проверьте состав заказа и доставку.');
+        setMessage({ text: 'Корзина изменилась — проверьте состав заказа и доставку.' });
       }
       pending.current.clear();
       setQuotes({});
@@ -76,13 +77,13 @@ export function Checkout({
         .then((r) => {
           if (shown !== print) return;
           setItems(r.items);
-          setMessage((m) => (m === NOT_LOADED ? null : m));
+          setMessage((m) => (m?.text === NOT_LOADED ? null : m));
         })
         .catch(() => {
           if (shown !== print) return;
           // Прежний список показал бы не то, что попадёт в заказ
           setItems(null);
-          setMessage(NOT_LOADED);
+          setMessage({ text: NOT_LOADED, stuck: true });
         });
     };
     recheck.current = update;
@@ -221,15 +222,24 @@ export function Checkout({
         // Поля адреса — на шаге доставки, общее «Проверьте поля формы» на шаге оплаты ничего бы не объяснило
         const address = Object.entries(e.errors ?? {}).find(([k]) => k.startsWith('delivery.'))?.[1];
         if (address) setStep(1);
-        setMessage(address ? `Адрес доставки: ${address}` : e.message);
-      } else setMessage('Нет связи с сервером. Попробуйте ещё раз.');
+        setMessage(address ? { text: `Адрес доставки: ${address}` } : { text: e.message, stuck: !e.errors });
+      } else setMessage({ text: 'Нет связи с сервером. Попробуйте ещё раз.', stuck: true });
       // Правки корзины, пришедшие, пока создавался платёж
       recheck.current?.();
     }
   }
 
+  // stuck — дело не в том, что ввёл покупатель: сам он этого не исправит
+  const problem = (hint?: string) =>
+    message && (
+      <div>
+        <Alert tone="error">{message.text}</Alert>
+        {message.stuck && <SupportHint className={hint}>Не получается оформить заказ? Напишите в поддержку.</SupportHint>}
+      </div>
+    );
+
   if (!lines || !items)
-    return <section className={c.page}>{message ? <Alert tone="error">{message}</Alert> : <div className={c.spinner} style={{ marginTop: 80 }} />}</section>;
+    return <section className={c.page}>{message ? problem() : <div className={c.spinner} style={{ marginTop: 80 }} />}</section>;
 
   if (!groups.length || problems.length) {
     return (
@@ -304,7 +314,7 @@ export function Checkout({
                 <span>{formatRub(goodsTotal + deliveryTotal)}</span>
               </div>
             </div>
-            {message && <Alert tone="error">{message}</Alert>}
+            {problem()}
             <button type="button" className={c.primary} onClick={pay} disabled={busy || !canPay}>
               {busy ? 'Создаём платёж…' : `Перейти к оплате · ${formatRub(goodsTotal + deliveryTotal)}`}
             </button>
@@ -469,11 +479,7 @@ export function Checkout({
               <span>Итого</span>
               <span>{formatRub(goodsTotal + deliveryTotal)}</span>
             </div>
-            {message && (
-              <div style={{ marginTop: 16 }}>
-                <Alert tone="error">{message}</Alert>
-              </div>
-            )}
+            {message && <div style={{ marginTop: 16 }}>{problem(c.summaryHint)}</div>}
             <button type="button" className={c.accent} onClick={toPayment} disabled={!canPay}>
               Оплатить
             </button>

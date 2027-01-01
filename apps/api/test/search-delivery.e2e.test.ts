@@ -178,7 +178,7 @@ describe('поиск: синонимы, опечатки, журнал пуст�
     expect((await a.get(`/api/catalog/products/${p.slug}/delivery`)).status).toBe(429);
   });
 
-  it('публичный конфиг: без METRIKA_ID счётчика нет', async () => {
-    expect((await anon().get('/api/public-config')).body).toEqual({ metrikaId: null });
+  it('публичный конфиг: без METRIKA_ID счётчика нет, без контактов поддержки — ссылок на неё', async () => {
+    expect((await anon().get('/api/public-config')).body).toEqual({ metrikaId: null, support: null });
   });
 });

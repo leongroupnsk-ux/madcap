@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
+import { SupportContacts } from '@/components/support/Support';
 import { BRAND } from '@/lib/brand';
 import { api } from '@/lib/api';
 import s from './shell.module.css';
@@ -51,6 +52,7 @@ export function Sidebar({ role }: { role: Role }) {
         })}
       </nav>
       <div className={s.sideFoot}>
+        <SupportContacts className={s.sideSupport} />
         <Link href="/map">Карта платформы</Link>
         <button type="button" className={s.logout} onClick={() => void logout()}>
           Выйти

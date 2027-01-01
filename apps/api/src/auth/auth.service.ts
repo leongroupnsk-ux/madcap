@@ -17,6 +17,9 @@ import { config } from '../config';
 let dummyHash: Promise<string> | undefined;
 const getDummyHash = () => (dummyHash ??= argon2.hash('timing-equalizer', { type: argon2.argon2id }));
 
+/** Заблокированному — и при входе, и при новом пароле: без этого он получил бы сессию, которую сайт тут же не примет */
+const accountBlocked = () => new ForbiddenException({ message: 'Аккаунт заблокирован. Напишите в поддержку.', code: 'blocked' });
+
 export const publicUser = (u: User) => ({
   id: u.id,
   email: u.email,
@@ -79,7 +82,7 @@ export class AuthService {
     const ok = await argon2.verify(user?.passwordHash ?? (await getDummyHash()), input.password).catch(() => false);
     if (!user || !ok || user.deletedAt) throw new UnauthorizedException({ message: 'Неверный email или пароль' });
     // О блокировке говорим только после верного пароля — иначе это раскрывало бы наличие аккаунта.
-    if (user.blockedAt) throw new ForbiddenException({ message: 'Аккаунт заблокирован. Напишите в поддержку.', code: 'blocked' });
+    if (user.blockedAt) throw accountBlocked();
     if (user.totpEnabledAt && user.totpSecret) {
       // Пароль верный, нужен второй фактор: клиент показывает поле кода.
       if (!input.totp) throw new UnauthorizedException({ message: 'Введите код из приложения-аутентификатора', code: 'totp_required' });
@@ -119,13 +122,20 @@ export class AuthService {
 
   /** Новый пароль; все сессии пользователя закрываются. Возвращает пользователя для автовхода. */
   async resetPassword(token: string, password: string): Promise<User> {
-    const record = await this.consumeToken(token, 'password_reset');
-    const user = await this.prisma.user.update({
-      where: { id: record.userId },
-      data: { passwordHash: await argon2.hash(password, { type: argon2.argon2id }), emailVerifiedAt: new Date() },
-    });
+    const user = await this.setPassword(token, 'password_reset', password);
     await this.prisma.session.deleteMany({ where: { userId: user.id } });
     return user;
+  }
+
+  /** Пароль по ссылке из письма. Заблокированному — отказ, и транзакция откатывается: прежними остаются и пароль, и ссылка */
+  private setPassword(token: string, type: AuthTokenType, password: string): Promise<User> {
+    return this.prisma.$transaction(async (tx) => {
+      const { userId } = await this.consumeToken(token, type, tx);
+      const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
+      const { count } = await tx.user.updateMany({ where: { id: userId, blockedAt: null }, data: { passwordHash, emailVerifiedAt: new Date() } });
+      if (!count) throw accountBlocked();
+      return tx.user.findUniqueOrThrow({ where: { id: userId } });
+    });
   }
 
   /** Приглашение сотрудника админки: ссылка на установку пароля (тот же механизм, что сброс), живёт 7 дней. */
@@ -149,12 +159,8 @@ export class AuthService {
     await this.mail.later('supplier.invite', user.email, { 'supplier.name': supplierName, link: `${config.webOrigin}/supplier/invite?token=${token}` });
   }
 
-  async acceptInvite(token: string, password: string): Promise<User> {
-    const record = await this.consumeToken(token, 'supplier_invite');
-    return this.prisma.user.update({
-      where: { id: record.userId },
-      data: { passwordHash: await argon2.hash(password, { type: argon2.argon2id }), emailVerifiedAt: new Date() },
-    });
+  acceptInvite(token: string, password: string): Promise<User> {
+    return this.setPassword(token, 'supplier_invite', password);
   }
 
   /** Шаг 1 включения 2FA: секрет сохраняется, но не активен до подтверждения кодом. */
@@ -200,11 +206,11 @@ export class AuthService {
   }
 
   /** Атомарно: из двух одновременных запросов с одной ссылкой проходит только один. */
-  private async consumeToken(token: string, type: AuthTokenType) {
+  private async consumeToken(token: string, type: AuthTokenType, tx: Prisma.TransactionClient = this.prisma) {
     const tokenHash = sha256(token);
     const now = new Date();
-    const used = await this.prisma.authToken.updateMany({ where: { tokenHash, type, usedAt: null, expiresAt: { gt: now } }, data: { usedAt: now } });
+    const used = await tx.authToken.updateMany({ where: { tokenHash, type, usedAt: null, expiresAt: { gt: now } }, data: { usedAt: now } });
     if (used.count === 0) throw new BadRequestException({ message: 'Ссылка недействительна или устарела. Запросите новую.' });
-    return this.prisma.authToken.findUniqueOrThrow({ where: { tokenHash } });
+    return tx.authToken.findUniqueOrThrow({ where: { tokenHash } });
   }
 }

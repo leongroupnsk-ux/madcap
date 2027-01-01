@@ -15,7 +15,7 @@ export function operator() {
   return { ...o, complete: Object.values(o).every(Boolean) };
 }
 
-const R = ({ v, k }: { v: string | null; k: string }) => (v ? <>{v}</> : <mark title={`Задайте ${k}`}>[{k}]</mark>);
+const R = ({ v, k }: { v: string | null; k: string }) => (v ? <>{k === 'OPERATOR_EMAIL' ? <a href={`mailto:${v}`}>{v}</a> : v}</> : <mark title={`Задайте ${k}`}>[{k}]</mark>);
 
 export type LegalDoc = { title: string; updated: string; body: (o: ReturnType<typeof operator>) => ReactNode };
 

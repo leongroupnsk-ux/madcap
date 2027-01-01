@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import s from '@/components/auth/auth.module.css';
 import { AuthCard } from '@/components/auth/AuthCard';
+import { SupportHint } from '@/components/support/Support';
 import { Alert, ButtonLink } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 
@@ -36,6 +37,7 @@ export function ReviewInvitesUnsubscribe({ token }: { token: string }) {
       <AuthCard eyebrow="Отзывы" title="Ссылка не сработала">
         <div className={s.sent}>
           <Alert tone="error">{message}</Alert>
+          <SupportHint style={{ margin: 0 }}>Не получается отписаться? Напишите в поддержку.</SupportHint>
           <Link href="/" className={s.link}>
             ← На главную
           </Link>

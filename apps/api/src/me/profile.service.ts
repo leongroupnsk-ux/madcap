@@ -111,7 +111,7 @@ export class ProfileService {
   /** Отзыв согласия на фото удаляет все фото (ТЗ §6.5, §11). */
   async setConsent(user: User, type: ConsentType, granted: boolean, ip: string) {
     if (type === 'pdn' || type === 'offer') {
-      if (!granted) throw new BadRequestException({ message: 'Отзыв согласия на обработку ПДн — это удаление аккаунта. Напишите в поддержку.' });
+      if (!granted) throw new BadRequestException({ message: 'Отзыв согласия на обработку ПДн — это удаление аккаунта. Удалить его можно в профиле: «Удалить аккаунт».' });
     }
     const active = await this.prisma.consent.findFirst({ where: { userId: user.id, type, revokedAt: null } });
     if (granted && !active) await this.prisma.consent.create({ data: { userId: user.id, type, version: await this.legal.consentVersion(type), ip } });
