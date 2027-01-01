@@ -1,7 +1,7 @@
 'use client';
 
 import {
-  OPEN_RETURN, ORDER_STATUS_LABEL, RETURN_KIND_LABEL, RETURN_METHOD_LABEL, RETURN_STATUS_LABEL, SHIPMENT_EVENT_LABEL, SHIPMENT_STATUS_LABEL, cdekTrackUrl, dateRu, dateTimeRu, formatRub, sellerFault, type ReturnKind, type ReturnMethod,
+  OPEN_RETURN, ORDER_STATUS_LABEL, RETURN_KIND_LABEL, RETURN_METHOD_LABEL, RETURN_STATUS_LABEL, SHIPMENT_EVENT_LABEL, SHIPMENT_STATUS_LABEL, SUPPLIER_STATUS_LABEL, cdekTrackUrl, dateRu, formatRub, sellerFault, type SupplierStatusId,
 } from '@aesculap/shared';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -10,23 +10,12 @@ import s from '@/components/admin/admin.module.css';
 import { ApproveReturn } from '@/components/returns/ApproveReturn';
 import { Alert, Button, Field, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
+import { ParcelActions } from './ParcelActions';
+import { Recipient } from './Recipient';
+import { Journal, Letters, Notes } from './SupportPanels';
+import type { Order, ReturnRow, Shipment } from './types';
+import { when } from './useAction';
 
-type Item = { id: string; title: string; sku: string; size: string; color: string; price: number; qty: number; returnedQty: number; image: string | null };
-type ReturnRow = {
-  id: string; status: string; kind: ReturnKind; amount: number; withDelivery: boolean; reason: string; rejectReason: string | null; disputeReason: string | null; method: ReturnMethod | null; address: string | null; note: string | null;
-  trackNo: string | null; createdAt: string; sentAt: string | null; receivedAt: string | null; moneyUntil: string; canReceive: boolean; items: { itemId: string; qty: number; title: string }[];
-};
-type Shipment = {
-  no: number; supplier: string; status: string; deliveryType: string; address: string; entrance: string | null; comment: string | null; shipBy: string | null; handedOver: boolean; partialOpen: boolean; returnAddress: string; trackNo: string | null; cdekUuid: string | null; goodsTotal: number; deliveryPrice: number; commission: number;
-  items: Item[]; events: { status: string; note: string | null; at: string }[]; payouts: { kind: string; amountGoods: number; commission: number; transferred: number; createdAt: string }[];
-  returns: ReturnRow[];
-};
-type Order = {
-  number: string; status: string; paymentStatus: string; paymentId: string | null; paymentMethod: string | null; settlement: 'split' | 'registry'; createdAt: string; paidAt: string | null; expiresAt: string; cancelReason: string | null;
-  goodsTotal: number; deliveryTotal: number; total: number; customer: { email: string; name: string; phone: string; recipientEmail: string; deleted: boolean };
-  refunds: { id: string; amount: number; reason: string; status: string; providerRefundId: string | null; lastError: string | null; nextAttemptAt: string | null; createdAt: string; held: boolean }[]; shipments: Shipment[];
-};
-const when = (d: string) => dateTimeRu(d, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 /** Возврат ждёт ЮKassa: ещё не отправлен, отправлен без ответа или принят, но деньги не ушли */
 const refundState = (r: Order['refunds'][number]) => {
   if (r.status === 'succeeded') return 'возвращено';
@@ -63,7 +52,8 @@ export default function AdminOrderPage() {
     api<Order>(`/admin/orders/${number}`).then(setO).catch((e) => setError(isApiError(e) ? e.message : 'Ошибка'));
   }, [number]);
 
-  const run = async (fn: () => Promise<Order>, form?: number) => {
+  /** money — итог может быть в блоке «Деньги», даже если ответ не дошёл; form — номер формы возврата */
+  const run = async (fn: () => Promise<Order>, { money = false, form }: { money?: boolean; form?: number } = {}) => {
     setBusy(true);
     setError(null);
     try {
@@ -77,7 +67,7 @@ export default function AdminOrderPage() {
       const fresh = await api<Order>(`/admin/orders/${number}`).catch(() => null);
       if (fresh) setO(fresh);
       const text = isApiError(e) ? (e.errors ? Object.values(e.errors)[0] : e.message) : 'Нет связи с сервером';
-      setError(known ? text : `${text}. Проверьте блок «Деньги»: операция могла пройти.`);
+      setError(known || !money ? text : `${text.replace(/\.$/, '')}. Проверьте блок «Деньги»: операция могла пройти.`);
       return false;
     } finally {
       setBusy(false);
@@ -112,7 +102,7 @@ export default function AdminOrderPage() {
           </div>
         </div>
         {o.paymentId && (
-          <Button variant="outline" disabled={busy} onClick={() => run(() => api<Order>(`/admin/orders/${o.number}/sync-payment`, {}))}>
+          <Button variant="outline" disabled={busy} onClick={() => run(() => api<Order>(`/admin/orders/${o.number}/sync-payment`, {}), { money: true })}>
             Перечитать платёж
           </Button>
         )}
@@ -155,6 +145,19 @@ export default function AdminOrderPage() {
                 )}
                 {sh.cdekUuid && ` · uuid СДЭК ${sh.cdekUuid}`}
               </p>
+              <p className={s.muted}>
+                Поставщик: {sh.supplierContact.name ?? 'имя не указано'}
+                {sh.supplierContact.phone && (
+                  <>
+                    {', '}
+                    <a href={`tel:${sh.supplierContact.phone}`} className={s.link}>
+                      {sh.supplierContact.phone}
+                    </a>
+                  </>
+                )}
+                {sh.supplierContact.status !== 'active' && <span className={s.neg}> · {SUPPLIER_STATUS_LABEL[sh.supplierContact.status as SupplierStatusId]}</span>}
+              </p>
+              <ParcelActions o={o} sh={sh} onChange={setO} />
               {sh.shipBy && <p className={new Date(sh.shipBy) < new Date() ? s.neg : s.muted}>Поставщик должен сдать посылку в СДЭК до {dateRu(sh.shipBy)}</p>}
               {sh.partialOpen && (
                 <div className={s.notice} style={{ marginTop: 10 }}>
@@ -184,8 +187,14 @@ export default function AdminOrderPage() {
                       {r.trackNo && ` · трек ${r.trackNo}`}
                     </div>
                   )}
-                  {r.rejectReason && <div>Отказ: {r.rejectReason}</div>}
-                  {r.disputeReason && r.status === 'disputed' && <div className={s.neg}>{r.disputeReason}</div>}
+                  {r.rejectReason && (
+                    <div>
+                      {r.final ? 'Решение поддержки' : 'Отказ'}: {r.rejectReason}
+                    </div>
+                  )}
+                  {r.disputeReason && <div className={r.status === 'disputed' ? s.neg : s.muted}>{r.disputeReason}</div>}
+                  {r.paidApart && <div>Деньги за эти вещи возвращены отдельно от заявки.</div>}
+                  {r.sendBack && <div>{r.receivedAt ? 'Вещь у поставщика: он должен' : 'Вещь в пути к поставщику: когда придёт, он должен'} отправить её обратно покупателю.</div>}
                   {OPEN_RETURN.includes(r.status) && (
                     <>
                       <div>
@@ -247,29 +256,10 @@ export default function AdminOrderPage() {
               )}
             </section>
           ))}
+          <Journal o={o} />
         </div>
         <div className={s.detailSide}>
-          <section className={s.panel}>
-            <h2>Покупатель</h2>
-            <div className={s.kv}>
-              <div>
-                <span>Аккаунт</span>
-                <b style={{ wordBreak: 'break-all' }}>{o.customer.deleted ? 'удалён' : o.customer.email}</b>
-              </div>
-              <div>
-                <span>Получатель</span>
-                <b>{o.customer.name}</b>
-              </div>
-              <div>
-                <span>Телефон</span>
-                <a href={`tel:${o.customer.phone}`}>{o.customer.phone}</a>
-              </div>
-              <div>
-                <span>Email для чека</span>
-                <span style={{ wordBreak: 'break-all' }}>{o.customer.recipientEmail}</span>
-              </div>
-            </div>
-          </section>
+          <Recipient o={o} onChange={setO} />
           <section className={s.panel}>
             <h2>Деньги</h2>
             <div className={s.kv}>
@@ -299,10 +289,10 @@ export default function AdminOrderPage() {
                       {r.held && (
                         <>
                           {' '}
-                          <button type="button" className={s.link} disabled={busy} onClick={() => run(() => api<Order>(`/admin/orders/${o.number}/refunds/${r.id}/resolve`, { returned: true }))}>
+                          <button type="button" className={s.link} disabled={busy} onClick={() => run(() => api<Order>(`/admin/orders/${o.number}/refunds/${r.id}/resolve`, { returned: true }), { money: true })}>
                             Деньги уже вернули
                           </button>{' '}
-                          <button type="button" className={s.link} disabled={busy} onClick={() => run(() => api<Order>(`/admin/orders/${o.number}/refunds/${r.id}/resolve`, { returned: false }))}>
+                          <button type="button" className={s.link} disabled={busy} onClick={() => run(() => api<Order>(`/admin/orders/${o.number}/refunds/${r.id}/resolve`, { returned: false }), { money: true })}>
                             Отправить
                           </button>
                         </>
@@ -310,7 +300,7 @@ export default function AdminOrderPage() {
                       {r.status === 'pending' && !r.held && (
                         <>
                           {' '}
-                          <button type="button" className={s.link} disabled={busy} onClick={() => run(() => api<Order>(`/admin/orders/${o.number}/refunds/${r.id}/retry`, {}))}>
+                          <button type="button" className={s.link} disabled={busy} onClick={() => run(() => api<Order>(`/admin/orders/${o.number}/refunds/${r.id}/retry`, {}), { money: true })}>
                             Повторить
                           </button>
                         </>
@@ -321,6 +311,8 @@ export default function AdminOrderPage() {
               </ul>
             )}
           </section>
+          <Letters o={o} onChange={setO} />
+          <Notes o={o} onChange={setO} />
         </div>
       </div>
 
@@ -330,10 +322,10 @@ export default function AdminOrderPage() {
             Покупателю вернутся деньги за товары и доставку.{' '}
             {aboutParcel(o.shipments.find((x) => x.no === cancel.no)!)}
           </p>
-          <Field label="Причина" value={cancel.reason} onChange={(e) => setCancel({ ...cancel, reason: e.target.value })} />
+          <Field label="Причина" hint="Покупатель прочитает её в письме" value={cancel.reason} onChange={(e) => setCancel({ ...cancel, reason: e.target.value })} />
           {error && <Alert tone="error">{error}</Alert>}
           <div style={{ marginTop: 12 }}>
-            <Button disabled={busy || cancel.reason.trim().length < 3} onClick={async () => (await run(() => api<Order>(`/admin/orders/${o.number}/shipments/${cancel.no}/cancel`, { reason: cancel.reason, handedOver: o.shipments.find((x) => x.no === cancel.no)!.handedOver }))) && setCancel(null)}>
+            <Button disabled={busy || cancel.reason.trim().length < 3} onClick={async () => (await run(() => api<Order>(`/admin/orders/${o.number}/shipments/${cancel.no}/cancel`, { reason: cancel.reason, handedOver: o.shipments.find((x) => x.no === cancel.no)!.handedOver }), { money: true })) && setCancel(null)}>
               Отменить отправление
             </Button>
           </div>
@@ -348,7 +340,7 @@ export default function AdminOrderPage() {
           error={error}
           onClose={() => setApprove(null)}
           onSubmit={async (body) => {
-            if (await run(() => api<Order>(`/admin/orders/${o.number}/returns/${approve.r.id}/approve`, body))) setApprove(null);
+            if (await run(() => api<Order>(`/admin/orders/${o.number}/returns/${approve.r.id}/approve`, body), { money: body.method === 'keep' })) setApprove(null);
           }}
         />
       )}
@@ -380,7 +372,7 @@ export default function AdminOrderPage() {
               disabled={busy || (!decide.refund && decide.reason.trim().length < 3)}
               onClick={async () => {
                 const path = `/admin/orders/${o.number}/returns/${decide.r.id}`;
-                if (await run(() => (decide.refund ? api<Order>(`${path}/refund`, { withDelivery: decide.withDelivery }) : api<Order>(`${path}/reject`, { reason: decide.reason })))) setDecide(null);
+                if (await run(() => (decide.refund ? api<Order>(`${path}/refund`, { withDelivery: decide.withDelivery }) : api<Order>(`${path}/reject`, { reason: decide.reason })), { money: decide.refund })) setDecide(null);
               }}
             >
               {decide.refund ? 'Вернуть деньги' : 'Отказать'}
@@ -412,7 +404,7 @@ export default function AdminOrderPage() {
               <input type="checkbox" checked={refund.withDelivery} onChange={(e) => setRefund({ ...refund, withDelivery: e.target.checked })} />
               Вернуть доставку ({formatRub(refunding.deliveryPrice)})
             </label>
-            <Field label="Причина" value={refund.reason} onChange={(e) => setRefund({ ...refund, reason: e.target.value })} placeholder="Брак шва" />
+            <Field label="Причина" hint="Её увидит поставщик" value={refund.reason} onChange={(e) => setRefund({ ...refund, reason: e.target.value })} placeholder="Брак шва" />
             {error && <Alert tone="error">{error}</Alert>}
             <Button
               disabled={busy || refund.reason.trim().length < 3}
@@ -421,7 +413,7 @@ export default function AdminOrderPage() {
                   .filter(([, q]) => q > 0)
                   .map(([itemId, qty]) => ({ itemId, qty }));
                 const body = { requestId: formId(refund.no), items, withDelivery: refund.withDelivery, reason: refund.reason };
-                if (!(await run(() => api<Order>(`/admin/orders/${o.number}/shipments/${refund.no}/refund`, body), refund.no))) return;
+                if (!(await run(() => api<Order>(`/admin/orders/${o.number}/shipments/${refund.no}/refund`, body), { money: true, form: refund.no }))) return;
                 forms.current.delete(refund.no);
                 setRefund(null);
               }}
