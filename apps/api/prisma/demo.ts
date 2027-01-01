@@ -161,12 +161,12 @@ async function main() {
     if (a.coverKey) for (const k of coverFiles(a.coverKey)) await rm(resolve(ROOT, k), { force: true });
     await prisma.article.delete({ where: { id: a.id } });
   }
-  const demoPayout = { status: 'active' as const, payoutStatus: 'active' as const, shipDays: 1, contactPhone: '+79990000000', payoutLegalName: 'демо', payoutInn: DEMO_SUPPLIERS.msk.inn, payoutAccount: '40702810900000000001', payoutBik: '044525225' };
+  const demoPayout = { status: 'active' as const, payoutStatus: 'active' as const, shipDays: 1, contactName: 'Демо-поставщик', contactPhone: '+79990000000', payoutLegalName: 'демо', payoutInn: DEMO_SUPPLIERS.msk.inn, payoutAccount: '40702810900000000001', payoutBik: '044525225' };
   const supplier = await prisma.supplier.create({
-    data: { ...demoPayout, ...DEMO_SUPPLIERS.msk, warehouseAddress: 'Москва, Складочная 1с5', cdekCityCode: 44, cdekShipmentPoint: 'MSK65', description: 'Производитель медодежды' },
+    data: { ...demoPayout, ...DEMO_SUPPLIERS.msk, kpp: '771001001', contactEmail: DEMO_STAFF.msk, warehouseAddress: 'Москва, Складочная 1с5', cdekCityCode: 44, cdekShipmentPoint: 'MSK65', description: 'Производитель медодежды' },
   });
   const supplierSpb = await prisma.supplier.create({
-    data: { ...demoPayout, ...DEMO_SUPPLIERS.spb, warehouseAddress: 'Санкт-Петербург, Лиговский пр-т 50', cdekCityCode: 137, cdekShipmentPoint: 'SPB1', description: 'Халаты, блузы и обувь' },
+    data: { ...demoPayout, ...DEMO_SUPPLIERS.spb, kpp: '781001001', contactEmail: DEMO_STAFF.spb, warehouseAddress: 'Санкт-Петербург, Лиговский пр-т 50', cdekCityCode: 137, cdekShipmentPoint: 'SPB1', description: 'Халаты, блузы и обувь' },
   });
   // Входы в кабинеты демо-поставщиков — только для dev-стенда (пароль DEMO_PASSWORD, см. README).
   const passwordHash = await argon2.hash(DEMO_PASSWORD);

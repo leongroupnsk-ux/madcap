@@ -17,7 +17,7 @@ type ReturnRow = {
   trackNo: string | null; createdAt: string; sentAt: string | null; receivedAt: string | null; moneyUntil: string; canReceive: boolean; items: { itemId: string; qty: number; title: string }[];
 };
 type Shipment = {
-  no: number; supplier: string; status: string; deliveryType: string; address: string; entrance: string | null; comment: string | null; shipBy: string | null; handedOver: boolean; partialOpen: boolean; returnAddress: string; trackNo: string | null; cdekUuid: string | null; goodsTotal: number; deliveryPrice: number; commission: number;
+  no: number; supplierId: string; supplier: string; status: string; deliveryType: string; address: string; entrance: string | null; comment: string | null; shipBy: string | null; handedOver: boolean; partialOpen: boolean; returnAddress: string; trackNo: string | null; cdekUuid: string | null; goodsTotal: number; deliveryPrice: number; commission: number;
   items: Item[]; events: { status: string; note: string | null; at: string }[]; payouts: { kind: string; amountGoods: number; commission: number; transferred: number; createdAt: string }[];
   returns: ReturnRow[];
 };
@@ -125,7 +125,7 @@ export default function AdminOrderPage() {
             <section key={sh.no} className={`${s.panel} ${s.scroll}`}>
               <div className={s.head} style={{ marginBottom: 8 }}>
                 <h2 style={{ margin: 0 }}>
-                  {sh.no}. {sh.supplier}
+                  {sh.no}. <Link href={`/admin/suppliers/${sh.supplierId}`}>{sh.supplier}</Link>
                 </h2>
                 <div className={s.actions}>
                   <span className={`${s.badge} ${s[`b_s_${sh.status}`] ?? ''}`}>{SHIPMENT_STATUS_LABEL[sh.status]}</span>

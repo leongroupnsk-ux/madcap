@@ -185,6 +185,7 @@
 .b_s_overdue,
 .b_requested,
 .b_in_review,
+.b_paused,
 .b_o_pending_payment,
 .b_p_new {
   background: #fdf0e9;
@@ -202,6 +203,7 @@
   color: #666666;
 }
 .b_rejected,
+.b_blocked,
 .b_failed,
 .b_s_cancelled,
 .b_s_rejected,

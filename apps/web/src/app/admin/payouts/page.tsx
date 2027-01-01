@@ -1,9 +1,12 @@
 'use client';
 
+import { canAccess } from '@aesculap/shared';
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
+import type { SessionUser } from '@/lib/session';
 import { Registry } from './Registry';
 
 type Row = {
@@ -18,7 +21,12 @@ export default function AdminPayoutsPage() {
   const [ids, setIds] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const load = () => api<Row[]>('/admin/payouts').then(setRows).catch((e) => setError(isApiError(e) ? e.message : 'Ошибка'));
-  useEffect(() => void load(), []);
+  // ID получателя — куда уходят деньги поставщика: вносит его только владелец площадки
+  const [owner, setOwner] = useState(false);
+  useEffect(() => {
+    void load();
+    api<{ user: SessionUser }>('/auth/me').then(({ user }) => setOwner(canAccess(user.staffRole, 'supplierTerms'))).catch(() => undefined);
+  }, []);
 
   return (
     <>
@@ -29,7 +37,7 @@ export default function AdminPayoutsPage() {
         </div>
       </div>
       <p className={s.muted} style={{ marginBottom: 16 }}>
-        Поставщик заполняет реквизиты в кабинете, проходит проверку в ЮKassa и получает ID получателя (account_id). Внесите его здесь — выплаты включатся, товары появятся на витрине.
+        Поставщик заполняет реквизиты в кабинете, проходит проверку в ЮKassa и получает ID получателя (account_id). Владелец площадки вносит его здесь — выплаты включатся, товары появятся на витрине.
       </p>
       {error && <Alert tone="error">{error}</Alert>}
       <div className={s.tableCard}>
@@ -46,7 +54,9 @@ export default function AdminPayoutsPage() {
             {rows?.map((r) => (
               <tr key={r.id}>
                 <td>
-                  <b>{r.legalName}</b>
+                  <Link href={`/admin/suppliers/${r.id}`} className={s.link}>
+                    {r.legalName}
+                  </Link>
                   <div className={s.muted}>ИНН {r.inn}</div>
                 </td>
                 <td className={s.muted}>
@@ -64,25 +74,29 @@ export default function AdminPayoutsPage() {
                   <span className={`${s.badge} ${s[`b_${r.payoutStatus}`]}`}>{STATUS[r.payoutStatus]}</span>
                 </td>
                 <td>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <input className={s.input} placeholder={r.accountId ?? 'account_id'} value={ids[r.id] ?? ''} onChange={(e) => setIds({ ...ids, [r.id]: e.target.value })} aria-label={`ID получателя для ${r.legalName}`} />
-                    <Button
-                      variant="outline"
-                      disabled={!ids[r.id]?.trim()}
-                      onClick={async () => {
-                        setError(null);
-                        try {
-                          await api(`/admin/payouts/${r.id}/activate`, { accountId: ids[r.id] });
-                          setIds({ ...ids, [r.id]: '' });
-                          await load();
-                        } catch (e) {
-                          setError(isApiError(e) ? (e.errors ? Object.values(e.errors)[0] : e.message) : 'Ошибка');
-                        }
-                      }}
-                    >
-                      Подключить
-                    </Button>
-                  </div>
+                  {owner ? (
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input className={s.input} placeholder={r.accountId ?? 'account_id'} value={ids[r.id] ?? ''} onChange={(e) => setIds({ ...ids, [r.id]: e.target.value })} aria-label={`ID получателя для ${r.legalName}`} />
+                      <Button
+                        variant="outline"
+                        disabled={!ids[r.id]?.trim()}
+                        onClick={async () => {
+                          setError(null);
+                          try {
+                            await api(`/admin/payouts/${r.id}/activate`, { accountId: ids[r.id], requestedAt: r.requestedAt });
+                            setIds({ ...ids, [r.id]: '' });
+                            await load();
+                          } catch (e) {
+                            setError(isApiError(e) ? (e.errors ? Object.values(e.errors)[0] : e.message) : 'Ошибка');
+                          }
+                        }}
+                      >
+                        Подключить
+                      </Button>
+                    </div>
+                  ) : (
+                    (r.accountId ?? 'не указан')
+                  )}
                 </td>
               </tr>
             ))}

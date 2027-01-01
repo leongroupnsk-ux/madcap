@@ -1,6 +1,6 @@
 'use client';
 
-import { MEMBER_ROLE_LABEL, supplierSettingsSchema } from '@aesculap/shared';
+import { MEMBER_ROLE_LABEL, percentRu, supplierSettingsSchema, vatLabel } from '@aesculap/shared';
 import Link from 'next/link';
 import { useState } from 'react';
 import { useForm } from '@/components/auth/useForm';
@@ -88,11 +88,16 @@ function ProfileForm({ me }: { me: SupplierMe }) {
             </div>
             <div className={s.staticField}>Адрес для возвратов: {sup.returnAddress || 'тот же'}</div>
             <div className={s.staticField}>
-              ИНН {sup.inn} · комиссия {(sup.commissionBp / 100).toLocaleString('ru-RU')}% · отгрузка {sup.shipDays} дн.
+              Отгрузка: {sup.shipDays} дн.
               {sup.cdekShipmentPoint ? ` · пункт сдачи ${sup.cdekShipmentPoint}` : ''}
             </div>
+            <div className={s.staticField}>
+              ИНН {sup.inn}
+              {sup.kpp && ` · КПП ${sup.kpp}`} · комиссия {percentRu(sup.commissionBp)} · НДС в чеках: {vatLabel(sup.vatCode)}
+            </div>
+            {(sup.contact.name || sup.contact.phone || sup.contact.email) && <div className={s.staticField}>Контакт для площадки: {[sup.contact.name, sup.contact.phone, sup.contact.email].filter(Boolean).join(' · ')}</div>}
           </div>
-          <p className={s.setNote}>Код города обязателен — от него считаются тарифы СДЭК.</p>
+          <p className={s.setNote}>Код города обязателен — от него считаются тарифы СДЭК. Название, ИНН, комиссию, НДС и контакт меняет площадка: если что-то неверно, напишите в поддержку.</p>
         </>
       ) : (
         <form

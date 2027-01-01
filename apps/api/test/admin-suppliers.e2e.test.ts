@@ -66,6 +66,9 @@ describe('поставщики в админке: список, карточка
       expect(r.body).toMatchObject({ status: 'paused', statusReason: 'Не отвечает на заказы', counters: { onSale: 0, published: 1, inWork: 1 } });
       expect(r.body.statusAt).toBeTruthy();
       expect(await titles()).toEqual(['Халат']);
+      // Счётчик и порядок выдачи берутся из кэша каталога: смена статуса его сбрасывает
+      const found = async (query = '') => (await agent(app).get(`/api/catalog/products${query}`)).body.total;
+      expect([await found(), await found('?sort=price_asc')]).toEqual([1, 1]);
       expect((await agent(app).get(`/api/catalog/products/${slug}`)).status).toBe(404);
       await t.step(o.id, 'confirm', 'pack', 'waybill');
       expect(await t.load(o.id)).toMatchObject({ status: 'packed', cdekUuid: expect.any(String) });
@@ -73,6 +76,7 @@ describe('поставщики в админке: список, карточка
       const back = await status(support, 'paused', 'active', '').expect(200);
       expect(back.body).toMatchObject({ status: 'active', statusReason: null, statusAt: null });
       expect((await titles()).sort()).toEqual(['Костюм', 'Халат']);
+      expect([await found(), await found('?sort=price_asc')]).toEqual([2, 2]);
       expect((await log('supplier.status')).map((x) => x.data)).toEqual([{ from: 'active', to: 'paused', reason: 'Не отвечает на заказы' }, { from: 'paused', to: 'active' }]);
     } finally {
       process.env.CATALOG_CACHE = 'off';
@@ -108,6 +112,7 @@ describe('поставщики в админке: список, карточка
 
     from = mails(app).length;
     await status(owner, 'blocked', 'active', '').expect(200);
+    expect(t.mailsTo('a@sup.ru', from)[0]!.subject).toMatch(/^Кабинет снова открыт, продажи возобновлены/);
     expect(t.mailsTo('a@sup.ru', from)[0]!.text).toMatch(/Кабинет и API снова открыты\.[\s\S]*видны покупателям/);
   });
 

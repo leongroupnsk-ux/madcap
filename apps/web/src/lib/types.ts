@@ -10,7 +10,7 @@ export type SupplierMe = {
   user: { id: string; email: string; totpEnabled: boolean };
   role: 'owner' | 'catalog' | 'warehouse';
   supplier: {
-    id: string; legalName: string; inn: string; status: string; payoutStatus: 'not_connected' | 'in_review' | 'active';
+    id: string; legalName: string; inn: string; kpp: string; contact: { name: string; phone: string; email: string }; vatCode: number; status: string; payoutStatus: 'not_connected' | 'in_review' | 'active';
     commissionBp: number; description: string; warehouseAddress: string; returnAddress: string; cdekCityCode: number | null; shipDays: number; cdekShipmentPoint?: string; ymlFeedUrl: string | null;
   };
 };

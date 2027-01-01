@@ -25,22 +25,27 @@ const notFound = () => new NotFoundException({ message: 'Поставщик не
 const hiddenByPayouts = (s: { payoutStatus: string }) => config.storefrontRequirePayouts && s.payoutStatus !== 'active';
 
 type Change = Pick<SupplierStatusInput, 'from' | 'to'>;
-const TITLE = { active: 'Продажи возобновлены', paused: 'Продажи приостановлены', blocked: 'Кабинет поставщика заблокирован' } as const;
+const titleOf = ({ from, to }: Change) => {
+  if (to === 'blocked') return 'Кабинет поставщика заблокирован';
+  if (from === 'pending') return 'Кабинет поставщика открыт';
+  const sales = to === 'active' ? 'возобновлены' : 'приостановлены';
+  return from === 'blocked' ? `Кабинет снова открыт, продажи ${sales}` : `Продажи ${sales}`;
+};
 /** Что теперь с товарами, заказами и деньгами — для письма и колокольчика поставщика */
 function effects({ from, to }: Change, s: Supplier): string[] {
-  const opened = from === 'blocked' ? ['Кабинет и API снова открыты. Проверьте остатки и цены: пока кабинет был закрыт, они не обновлялись. Отменённые за это время заказы не восстановятся.'] : [];
+  const opened = from === 'pending' ? ['Кабинет и API открыты.'] : from === 'blocked' ? ['Кабинет и API снова открыты. Проверьте остатки и цены: пока кабинет был закрыт, они не обновлялись. Отменённые за это время заказы не восстановятся.'] : [];
   if (to === 'blocked') {
     return [
       'Товары сняты с витрины, кабинет и API закрыты.',
       'Заказы, которые не оплачены или вами ещё не подтверждены, отменятся, деньги вернутся покупателям. По подтверждённым, но не сданным в СДЭК заказам и по возвратам решение примет поддержка. Посылки, которые уже у СДЭК, доедут до покупателей.',
-      'Деньги, которые мы вам ещё не перечислили, удержаны, пока кабинет заблокирован.',
+      'Деньги, которые ещё не вошли в реестр выплат, удержаны, пока кабинет заблокирован.',
     ];
   }
   if (to === 'paused') {
     return [
       ...opened,
       'Товары не видны покупателям, новых заказов не будет.',
-      'Текущие заказы отправляйте как обычно. Заказы, которые уже оформлены, но не оплачены, покупатели ещё могут оплатить. Возвраты и выплаты идут как раньше.',
+      'Текущие заказы отправляйте как обычно. Заказы, которые уже оформлены, но не оплачены, покупатели ещё могут оплатить. Возвраты и выплаты идут как обычно.',
     ];
   }
   return [...opened, hiddenByPayouts(s) ? 'Товары появятся на витрине, когда будут подключены выплаты.' : 'Опубликованные товары, которые есть в наличии, видны покупателям.'];
@@ -213,11 +218,12 @@ export class AdminSuppliersService {
     const s = await this.prisma.supplier.findUniqueOrThrow({ where: { id } });
     const why = to === 'active' ? '' : `Причина: ${reason}`;
     const lines = effects({ from, to }, s);
+    const title = titleOf({ from, to });
     await this.notifications.tellOwners(
       id,
       'supplier.status_changed',
-      { title: TITLE[to], 'supplier.name': s.legalName, reason: why, effects: lines.join('\n'), cabinetUrl: to === 'blocked' ? '' : `${config.webOrigin}/supplier` },
-      to === 'blocked' ? null : { title: TITLE[to], body: [why && `${why.replace(/[.!?]$/, '')}.`, ...lines].filter(Boolean).join(' '), link: '/supplier' },
+      { title, 'supplier.name': s.legalName, reason: why, effects: lines.join('\n'), cabinetUrl: to === 'blocked' ? '' : `${config.webOrigin}/supplier` },
+      to === 'blocked' ? null : { title, body: [why && `${why.replace(/[.!?]$/, '')}.`, ...lines].filter(Boolean).join(' '), link: '/supplier' },
     );
     return this.card(id, admin);
   }

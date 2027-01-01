@@ -2,13 +2,13 @@
 
 import { ORDER_STATUS_LABEL, SHIPMENT_STATUS_LABEL, formatRub, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 
-type Row = { number: string; createdAt: string; status: string; paymentStatus: string; total: number; customer: string; email: string; shipments: { no: number; status: string; supplier: string; problem: string | null }[] };
+type Row = { number: string; createdAt: string; status: string; paymentStatus: string; total: number; customer: string; email: string; shipments: { no: number; status: string; supplierId: string; supplier: string; problem: string | null }[] };
 type Rec = { checked: number; ok: number; mismatches: { number: string; problem: string }[] };
 const FILTERS = [['', 'Все'], ['problem', 'Требуют внимания'], ['pending_payment', 'Ждут оплаты'], ['paid', 'Оплачены'], ['cancelled', 'Отменены']] as const;
 
@@ -23,7 +23,11 @@ export default function AdminOrdersPage() {
 
 function Orders() {
   // С главной админки сюда ведут ссылки с готовым фильтром
-  const asked = useSearchParams().get('status');
+  const params = useSearchParams();
+  const asked = params.get('status');
+  // Из карточки поставщика — только его заказы; название берём из самих заказов
+  const supplier = params.get('supplier') ?? '';
+  const router = useRouter();
   const [q, setQ] = useState('');
   const [status, setStatus] = useState<string>(FILTERS.find(([v]) => v === asked)?.[0] ?? '');
   const [rows, setRows] = useState<Row[]>([]);
@@ -32,10 +36,10 @@ function Orders() {
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
-    api<Row[]>(`/admin/orders?q=${encodeURIComponent(q)}&status=${status}`)
+    api<Row[]>(`/admin/orders?q=${encodeURIComponent(q)}&status=${status}${supplier && `&supplier=${encodeURIComponent(supplier)}`}`)
       .then(setRows)
       .catch((e) => setError(isApiError(e) ? e.message : 'Ошибка'));
-  }, [q, status]);
+  }, [q, status, supplier]);
   useEffect(() => {
     const t = setTimeout(load, 300);
     return () => clearTimeout(t);
@@ -82,6 +86,11 @@ function Orders() {
             {l}
           </Chip>
         ))}
+        {supplier && (
+          <Chip active title="Показать заказы всех поставщиков" onClick={() => router.replace('/admin/orders')}>
+            Поставщик: {rows.flatMap((o) => o.shipments).find((sh) => sh.supplierId === supplier)?.supplier ?? 'выбранный'} <span aria-hidden>×</span>
+          </Chip>
+        )}
       </div>
       <div className={s.filters}>
         <input className={s.input} style={{ flex: '1 1 300px', maxWidth: 420 }} placeholder="Номер, email, телефон, имя или трек СДЭК" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Поиск" />

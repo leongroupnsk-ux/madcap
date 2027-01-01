@@ -230,7 +230,7 @@ export class SupplierOrdersService {
     });
     const account = maskAccount(input.account);
     await this.audit.log(actor.id, 'supplier.payout_details', 'supplier', supplier.id, { inn: input.inn, bik: input.bik, account });
-    // Реквизиты мог сменить тот, кто узнал чужой пароль: об этом узнают все владельцы кабинета
+    // О новых реквизитах узнают все владельцы кабинета, а не только тот, кто их сохранил
     const effects = `Пока мы их проверяем, выплаты на этот счёт не идут${config.storefrontRequirePayouts ? ', а товары скрыты с витрины' : ''}.`;
     await this.notifications.tellOwners(
       supplier.id,

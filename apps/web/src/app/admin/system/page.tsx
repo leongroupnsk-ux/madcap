@@ -229,7 +229,7 @@ export default function AdminSystemPage() {
       {tab === 'settings' && settings && (
         <section className={s.panel} style={{ marginTop: 12, maxWidth: 560 }}>
           <div style={{ display: 'grid', gap: 12 }}>
-            <Field label="Комиссия для новых поставщиков, %" type="number" step="0.5" value={settings.defaultCommissionPct} error={errors.defaultCommissionPct} onChange={(e) => setSettings({ ...settings, defaultCommissionPct: e.target.value })} hint="Применяется при одобрении заявки; у действующих поставщиков не меняется" />
+            <Field label="Комиссия для новых поставщиков, %" type="number" step="0.5" value={settings.defaultCommissionPct} error={errors.defaultCommissionPct} onChange={(e) => setSettings({ ...settings, defaultCommissionPct: e.target.value })} hint="Применяется при одобрении заявки; у действующих поставщиков её меняют в карточке поставщика" />
             <Field label="Срок подтверждения заказа поставщиком, ч" type="number" value={settings.confirmHours} error={errors.confirmHours} onChange={(e) => setSettings({ ...settings, confirmHours: e.target.value })} hint="После — отмена отправления с возвратом денег; напоминание приходит через 24 ч" />
             <Field label="Срок оплаты заказа и резерв товара, мин" type="number" value={settings.payMinutes} error={errors.payMinutes} onChange={(e) => setSettings({ ...settings, payMinutes: e.target.value })} />
             <Button

@@ -279,6 +279,7 @@ test.describe('админка', () => {
   const PAGES: [string, string][] = [
     ['дашборд платформы', '/admin/dashboard'],
     ['заявки поставщиков', '/admin/applications'],
+    ['поставщики', '/admin/suppliers'],
     ['модерация товаров', '/admin/moderation'],
     ['модерация контента', '/admin/content'],
     ['модерация отзывов', '/admin/reviews'],
@@ -330,6 +331,7 @@ test.describe('админка', () => {
   });
 
   const CARDS: [string, string, RegExp][] = [
+    ['карточка поставщика', '/admin/suppliers', /^\/admin\/suppliers\/[^/?]+$/],
     ['юридическая страница', '/admin/legal', /^\/admin\/legal\/[^/?]+$/],
     ['статья журнала', '/admin/editorial', /^\/admin\/editorial\/articles\/(?!new)[^/?]+$/],
   ];

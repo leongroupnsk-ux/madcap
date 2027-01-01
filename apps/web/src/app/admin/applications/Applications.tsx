@@ -1,6 +1,7 @@
 'use client';
 
 import { dateTimeRu } from '@aesculap/shared/format';
+import Link from 'next/link';
 import { useState } from 'react';
 import { Badge } from '@/components/admin/Badge';
 import s from '@/components/admin/admin.module.css';
@@ -9,7 +10,7 @@ import { api, isApiError } from '@/lib/api';
 
 export type Application = {
   id: string; company: string; inn: string; contactName: string; phone: string; email: string; assortment: string;
-  status: 'new' | 'approved' | 'rejected'; rejectReason: string | null; createdAt: string;
+  status: 'new' | 'approved' | 'rejected'; rejectReason: string | null; createdAt: string; supplierId: string | null;
 };
 
 export function Applications({ initial }: { initial: Application[] }) {
@@ -68,6 +69,11 @@ export function Applications({ initial }: { initial: Application[] }) {
                   {a.rejectReason && <div className={s.muted}>{a.rejectReason}</div>}
                 </td>
                 <td style={{ whiteSpace: 'nowrap' }}>
+                  {a.supplierId && (
+                    <Link href={`/admin/suppliers/${a.supplierId}`} className={s.link} aria-label={`Открыть карточку: ${a.company}`}>
+                      Открыть карточку →
+                    </Link>
+                  )}
                   {a.status === 'new' && (
                     <span style={{ display: 'flex', gap: 8 }}>
                       <Button onClick={() => run(() => api(`/admin/applications/${a.id}/approve`, {}))}>Одобрить</Button>
