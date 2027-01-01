@@ -112,6 +112,15 @@ describe('поставщики, товары, модерация', () => {
     expect((await buyer.get('/api/auth/me')).body.user.emailVerified).toBe(true);
   });
 
+  it('сотрудника поставщика не пригласить в админку, даже если роль у аккаунта — покупатель: его кабинет не закрывается', async () => {
+    const owner = await makeSupplier(app, admin, 'owner@sup.ru', '7707083893');
+    const prisma = app.get(PrismaService);
+    await prisma.user.update({ where: { email: 'owner@sup.ru' }, data: { role: 'buyer' } });
+    const res = await admin.post('/api/admin/system/staff').set('Origin', ORIGIN).send({ email: 'owner@sup.ru', staffRole: 'support' });
+    expect([res.status, res.body.message]).toEqual([409, 'Этот email уже у сотрудника или поставщика']);
+    await owner.agent.get('/api/supplier/me').expect(200);
+  });
+
   it('доступы: покупатель не видит кабинет и админку, поставщики изолированы', async () => {
     const buyer = await makeUser(app, 'buyer@example.ru');
     expect((await buyer.get('/api/supplier/me')).status).toBe(403);

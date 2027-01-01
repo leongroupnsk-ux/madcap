@@ -375,6 +375,37 @@ describe('приостановка и блокировка поставщика'
       expect((await shop.buyer.get(`/api/orders/${o.number}`)).body.shipments[0].returns[0]).toMatchObject({ sendBack: true, sendBackBySupport: false });
     });
 
+    it('отказали ещё до блокировки: поддержка узнаёт о вещах, которые поставщик должен вернуть, при самой блокировке', async () => {
+      const refused = async (sent: boolean, decidedAt = new Date()) => {
+        const o = await delivered();
+        const rr = await askReturn(o);
+        await post(shop.supA.agent, `/supplier/returns/${rr.id}/approve`, { method: 'cdek', address: 'Тверь, Возвратная 7', note: '' }).expect(200);
+        if (sent) await post(shop.buyer, `/orders/${o.number}/returns/${rr.id}/sent`, { trackNo: '555' }).expect(200);
+        await post(shop.admin, `/admin/orders/${o.number}/returns/${rr.id}/reject`, { reason: 'Вещь носили' }).expect(200);
+        await shop.prisma.returnRequest.update({ where: { id: rr.id }, data: { decidedAt } });
+        return o;
+      };
+      const block = (from = 'active') => post(shop.admin, `/admin/suppliers/${A}/status`, { from, to: 'blocked', reason: REASON }).expect(200);
+      // Вещь осталась у покупателя; отказали давно — отправлять нечего
+      await refused(false);
+      await refused(true, new Date(Date.now() - 31 * DAY));
+      expect((await told(() => block())).support).toEqual([]);
+      await setStatus('active');
+
+      const a = await refused(true);
+      expect((await get(`/admin/suppliers/${A}/impact`, shop.admin)).toSendBack).toBe(1);
+      let t = await told(() => block());
+      expect(t.support).toEqual([{ subject: `Верните вещь покупателю, поставщик заблокирован: заказ ${a.number}-1`, text: expect.stringMatching(/ООО a@sup\.ru, \+79991234567\.\n\d+-1: вещь едет к поставщику$/), event: 'order_problem', link: `/admin/orders/${a.number}` }]);
+      expect((await shop.buyer.get(`/api/orders/${a.number}`)).body.shipments[0].returns[0]).toMatchObject({ sendBack: true, sendBackBySupport: true });
+
+      await setStatus('active');
+      const b = await refused(true);
+      t = await told(() => block());
+      expect(t.support).toHaveLength(1);
+      expect(t.support[0]).toMatchObject({ subject: `Верните вещь покупателю, поставщик заблокирован: заказ ${a.number}-1 и ещё 1`, link: `/admin/orders?supplier=${A}` });
+      for (const o of [a, b]) expect(t.support[0]!.text).toContain(`/admin/orders/${o.number}`);
+    });
+
     it('накладную удалили в СДЭК: приостановленному — уведомление, вместо заблокированного узнаёт поддержка', async () => {
       const shipping = app.get(ShippingService);
       const packed = async () => {

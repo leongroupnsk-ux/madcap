@@ -35,8 +35,9 @@ export class SystemController {
 
   @Post('staff')
   async invite(@Body(new ZodPipe(staffInviteSchema)) body: { email: string; staffRole: StaffRoleId }, @CurrentUser() admin: User) {
-    const existing = await this.prisma.user.findUnique({ where: { email: body.email } });
-    if (existing && existing.role !== 'buyer') throw new ConflictException({ message: 'Этот email уже у сотрудника или поставщика', errors: { email: 'Уже используется' } });
+    const existing = await this.prisma.user.findUnique({ where: { email: body.email }, include: { _count: { select: { supplierMembers: true } } } });
+    // Сотрудник поставщика бывает и с ролью покупателя: приглашение закрыло бы ему кабинет до нового пароля
+    if (existing && (existing.role !== 'buyer' || existing._count.supplierMembers)) throw new ConflictException({ message: 'Этот email уже у сотрудника или поставщика', errors: { email: 'Уже используется' } });
     if (existing && (await this.prisma.order.count({ where: { userId: existing.id } }))) {
       throw new ConflictException({ message: 'У покупателя с этим email есть заказы — для админки заведите отдельный рабочий email', errors: { email: 'Есть заказы' } });
     }

@@ -5,13 +5,14 @@ import {
 import { Prisma, type ShipmentStatus, type Supplier, type User } from '@prisma/client';
 import { accessOpen } from '../auth/access';
 import { AuthService } from '../auth/auth.service';
+import { AlertService } from '../common/alert.service';
 import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
 import { RateLimitService } from '../common/rate-limit.service';
 import { WAITING } from '../common/waiting';
 import { config } from '../config';
 import { NotificationsService } from '../notifications/notifications.service';
-import { OPEN_RETURNS, SUPPLIER_TURN, overdueWhere } from '../orders/return-view';
+import { OPEN_RETURNS, SEND_BACK_MS, SUPPLIER_TURN, overdueWhere, sendBack } from '../orders/return-view';
 import { visibleWhere } from '../storefront/catalog.service';
 import { HISTORY_ACTIONS, historyLine, termsChanges, type RequisitesField } from './supplier-history';
 
@@ -62,6 +63,7 @@ export class AdminSuppliersService {
     private readonly notifications: NotificationsService,
     private readonly auth: AuthService,
     private readonly limits: RateLimitService,
+    private readonly alerts: AlertService,
   ) {}
 
   // ─── просмотр ────────────────────────────────────────────────────────
@@ -180,7 +182,7 @@ export class AdminSuppliersService {
     if (!s) throw notFound();
     const shipment = { supplierId: id };
     const due = { supplierId: id, manual: true };
-    const [onSale, ready, unpaid, fresh, toShip, onTheWay, returns, requested, registry, formed, owners] = await Promise.all([
+    const [onSale, ready, unpaid, fresh, toShip, onTheWay, returns, requested, toSendBack, registry, formed, owners] = await Promise.all([
       this.prisma.product.count({ where: { AND: [{ supplierId: id }, visibleWhere()] } }),
       this.prisma.product.count({ where: { AND: [{ supplierId: id }, visibleWhere(s.status)] } }),
       this.prisma.order.count({ where: { status: 'pending_payment', shipments: { some: shipment } } }),
@@ -189,14 +191,40 @@ export class AdminSuppliersService {
       this.prisma.shipment.count({ where: { ...shipment, status: { in: ON_THE_WAY } } }),
       this.prisma.returnRequest.count({ where: { shipment, status: { in: OPEN_RETURNS } } }),
       this.prisma.returnRequest.count({ where: { shipment, status: 'requested' } }),
+      this.toSendBack(id),
       this.prisma.payout.aggregate({ where: { ...due, registryId: null }, _sum: { transferred: true } }),
       this.prisma.payout.aggregate({ where: { ...due, registry: { paidAt: null } }, _sum: { transferred: true } }),
       this.prisma.supplierMember.count({ where: { supplierId: id, role: 'owner', user: { deletedAt: null, blockedAt: null } } }),
     ]);
     return {
       status: s.status, onSale, ready, hiddenByPayouts: hiddenByPayouts(s), unpaid, fresh: { count: fresh._count, sum: (fresh._sum.goodsTotal ?? 0) + (fresh._sum.deliveryPrice ?? 0) },
-      toShip, onTheWay, returns, requested, registry: registry._sum.transferred ?? 0, formed: formed._sum.transferred ?? 0, owners,
+      toShip, onTheWay, returns, requested, toSendBack: toSendBack.length, registry: registry._sum.transferred ?? 0, formed: formed._sum.transferred ?? 0, owners,
     };
+  }
+
+  /** В возврате отказали, а вещь у поставщика или едет к нему: он должен отправить её обратно покупателю */
+  private async toSendBack(id: string) {
+    const rows = await this.prisma.returnRequest.findMany({
+      where: { shipment: { supplierId: id }, status: 'rejected', decidedAt: { gt: new Date(Date.now() - SEND_BACK_MS) }, OR: [{ sentAt: { not: null } }, { receivedAt: { not: null } }] },
+      include: { shipment: { include: { items: true, events: true, order: { select: { number: true } } } } },
+      orderBy: { decidedAt: 'asc' },
+    });
+    return rows.filter((r) => sendBack(r, r.shipment));
+  }
+
+  /** Покупателю в заказе уже сказано, что об отправке договорится поддержка, — значит, она должна об этом узнать */
+  private async tellSendBack(s: Supplier) {
+    const rows = await this.toSendBack(s.id);
+    if (!rows.length) return;
+    const number = (r: (typeof rows)[number]) => `${r.shipment.order.number}-${r.shipment.no}`;
+    const orders = [...new Set(rows.map((r) => r.shipment.order.number))];
+    await this.alerts.send(
+      `Верните вещь покупателю, поставщик заблокирован: заказ ${number(rows[0]!)}${rows.length > 1 ? ` и ещё ${rows.length - 1}` : ''}`,
+      `В возврате раньше отказали, и вещь должен был отправить обратно поставщик. Узнайте, отправил ли он её, и, если нет, договоритесь об отправке: ${s.legalName}${s.contactPhone ? `, ${s.contactPhone}` : ''}.\n${rows
+        .map((r) => `${number(r)}: вещь ${r.receivedAt ? 'у поставщика' : 'едет к поставщику'}${orders.length > 1 ? `\n${config.webOrigin}/admin/orders/${r.shipment.order.number}` : ''}`)
+        .join('\n')}`,
+      { event: 'order_problem', link: orders.length > 1 ? `/admin/orders?supplier=${s.id}` : `/admin/orders/${orders[0]}` },
+    );
   }
 
   // ─── решения ─────────────────────────────────────────────────────────
@@ -227,6 +255,7 @@ export class AdminSuppliersService {
       { title, 'supplier.name': s.legalName, reason: why, effects: lines.join('\n'), cabinetUrl: to === 'blocked' ? '' : `${config.webOrigin}/supplier` },
       to === 'blocked' ? null : { title, body: [why && `${why.replace(/[.!?]$/, '')}.`, ...lines].filter(Boolean).join(' '), link: '/supplier' },
     );
+    if (to === 'blocked') await this.tellSendBack(s);
     return this.card(id, admin);
   }
 

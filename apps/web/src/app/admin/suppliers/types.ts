@@ -33,5 +33,5 @@ export type Card = {
 /** Сколько чего затронет смена статуса */
 export type Impact = {
   status: SupplierStatusId; onSale: number; ready: number; hiddenByPayouts: boolean; unpaid: number; fresh: { count: number; sum: number }; toShip: number; onTheWay: number;
-  returns: number; requested: number; registry: number; formed: number; owners: number;
+  returns: number; requested: number; toSendBack: number; registry: number; formed: number; owners: number;
 };

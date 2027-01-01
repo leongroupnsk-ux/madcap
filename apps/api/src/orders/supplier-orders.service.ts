@@ -10,13 +10,11 @@ import { DeliveryService } from '../delivery/delivery.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { catalogChanged } from '../storefront/catalog-cache';
 import { OrdersService } from './orders.service';
-import { OPEN_RETURNS, SUPPLIER_TURN, returnView, sendBack, supplierTurn } from './return-view';
+import { OPEN_RETURNS, SEND_BACK_MS, SUPPLIER_TURN, returnView, sendBack, supplierTurn } from './return-view';
 import { ShippingService, entranceLine } from './shipping.service';
 
 const HOUR = 3600000;
 const CLOSED: ShipmentStatus[] = ['cancelled', 'rejected'];
-/** Столько после отказа в возврате поставщик видит контакты покупателя: вещь может ещё ехать к нему, и её нужно отправить обратно */
-const SEND_BACK_MS = 30 * 24 * HOUR;
 /** Не подтвердил за сутки или не отгрузил в срок */
 const isOverdue = (s: { status: ShipmentStatus; paidAt: Date | null; shipBy: Date | null }) =>
   s.status === 'new' ? !!s.paidAt && Date.now() - s.paidAt.getTime() > 24 * HOUR : ['confirmed', 'packed'].includes(s.status) && !!s.shipBy && s.shipBy < new Date();

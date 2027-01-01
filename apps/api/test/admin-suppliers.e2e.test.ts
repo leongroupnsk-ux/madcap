@@ -155,7 +155,7 @@ describe('поставщики в админке: список, карточка
     await t.prisma.payout.updateMany({ where: { shipmentId: done.id }, data: { manual: true } });
     const s = await t.load(fresh.id);
     expect((await support.get(`${url()}/impact`).expect(200)).body).toEqual({
-      status: 'active', onSale: 1, ready: 1, hiddenByPayouts: false, unpaid: 1, fresh: { count: 1, sum: s.goodsTotal + s.deliveryPrice }, toShip: 1, onTheWay: 1, returns: 1, requested: 1, registry: 720000, formed: 0, owners: 1,
+      status: 'active', onSale: 1, ready: 1, hiddenByPayouts: false, unpaid: 1, fresh: { count: 1, sum: s.goodsTotal + s.deliveryPrice }, toShip: 1, onTheWay: 1, returns: 1, requested: 1, toSendBack: 0, registry: 720000, formed: 0, owners: 1,
     });
     // Чужие заказы в счёт не идут
     expect((await support.get(`${url(t.supB.supplierId)}/impact`)).body).toMatchObject({ unpaid: 0, fresh: { count: 0, sum: 0 }, toShip: 0, onTheWay: 0, returns: 0, registry: 0 });

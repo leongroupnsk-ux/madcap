@@ -16,7 +16,7 @@ import { StorageService } from '../common/storage.service';
 import { config } from '../config';
 import { retryDeadlock } from '../common/deadlock';
 import { MediaService } from '../products/media.service';
-import { hideEmpty, mergeVariants, moveVariant, reopenEmpty } from '../products/variant-moves';
+import { hideEmpty, mergeVariants, moveVariant, reopenEmpty, settleMoves } from '../products/variant-moves';
 import { RestockService } from '../favorites/restock.service';
 import { pickText, type RevisionData } from '../products/products.service';
 import { fetchRemote, RemoteFetchError } from '../products/remote-fetch';
@@ -565,38 +565,44 @@ export class ImportService implements OnModuleInit {
       });
       product = { ...created, specialties: [], media: [], variants: [] };
     } else if (!product.manualOverride) {
-      const current = pickText(product);
-      // Премиум-коллекцию отмечают в кабинете, в фиде её нет: синк не должен её снимать
-      const next = { ...pickText(text as typeof product), premium: current.premium };
-      const textChanged = (Object.keys(current) as (keyof typeof current)[]).some((k) => (current[k] ?? '') !== (next[k] ?? ''));
-      const specChanged = product.specialties.map((s) => s.specialtyId).sort().join() !== [...g.specialtyIds].sort().join();
-      const changed = textChanged || specChanged;
-      if (changed && !live(product)) {
-        const { id } = product;
-        // Статус — под замком строки: модератор мог опубликовать карточку, пока шла запись, и непроверенное попало бы на витрину
-        const written = await this.prisma.$transaction(async (tx) => {
-          await tx.$queryRaw`SELECT id FROM products WHERE id = ${id}::uuid FOR UPDATE`;
-          if (!(await tx.product.updateMany({ where: { id, moderationStatus: { notIn: ['published', 'hidden'] } }, data: text })).count) return false;
-          if (specChanged) {
-            await tx.productSpecialty.deleteMany({ where: { productId: id } });
-            await tx.productSpecialty.createMany({ data: g.specialtyIds.map((specialtyId) => ({ productId: id, specialtyId })) });
+      const { id } = product;
+      const specs = [...g.specialtyIds].sort().join();
+      const compare = (p: KnownProduct) => {
+        const current = pickText(p);
+        // Премиум-коллекцию отмечают в кабинете, в фиде её нет: синк не должен её снимать
+        const next = { ...pickText(text as KnownProduct), premium: current.premium };
+        const specChanged = p.specialties.map((s) => s.specialtyId).sort().join() !== specs;
+        return { next, specChanged, changed: specChanged || (Object.keys(current) as (keyof typeof current)[]).some((k) => (current[k] ?? '') !== (next[k] ?? '')) };
+      };
+      if (compare(product).changed) {
+        // Под замком строки и по свежим данным: пока шла запись, карточку мог опубликовать модератор или исправить сам поставщик
+        const fresh = await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT id FROM products WHERE id = ${id}::uuid FOR NO KEY UPDATE`;
+          const p = await tx.product.findUnique({ where: { id }, include: WITH_VARIANTS });
+          if (!p || p.manualOverride) return p;
+          const { next, specChanged, changed } = compare(p);
+          if (!changed) return p;
+          if (!live(p)) {
+            await tx.product.update({ where: { id }, data: text });
+            if (specChanged) {
+              await tx.productSpecialty.deleteMany({ where: { productId: id } });
+              await tx.productSpecialty.createMany({ data: g.specialtyIds.map((specialtyId) => ({ productId: id, specialtyId })) });
+            }
+            return p;
           }
-          return true;
-        });
-        // Опубликовали — тогда это правка опубликованной карточки. Одобренные фото и отметка о ручной правке нужны свежие
-        if (!written) product = (await this.prisma.product.findUnique({ where: { id }, include: WITH_VARIANTS })) ?? product;
-      }
-      if (changed && live(product) && !product.manualOverride) {
-        const approved = product.media.filter((m) => m.approved).sort((a, b) => a.position - b.position);
-        const data: RevisionData = { ...next, specialtyIds: g.specialtyIds, media: { order: approved.map((m) => m.id), mainId: approved.find((m) => m.isMain)?.id ?? null, removed: [] } };
-        // Та же правка уже ждёт модератора или отклонена: каждый синк ставил бы её в очередь заново
-        const last = await this.prisma.productRevision.findFirst({ where: { productId: product.id, status: { in: ['pending', 'rejected'] } }, orderBy: { createdAt: 'desc' } });
-        const said = last?.data as unknown as RevisionData | undefined;
-        const same = said && (Object.keys(next) as (keyof typeof next)[]).every((k) => (said[k] ?? '') === (next[k] ?? '')) && [...said.specialtyIds].sort().join() === [...g.specialtyIds].sort().join();
-        if (!same) {
-          await this.prisma.productRevision.deleteMany({ where: { productId: product.id, status: { in: ['pending', 'rejected'] } } });
-          await this.prisma.productRevision.create({ data: { productId: product.id, data: data as unknown as Prisma.InputJsonValue } });
-        }
+          const approved = p.media.filter((m) => m.approved).sort((a, b) => a.position - b.position);
+          const data: RevisionData = { ...next, specialtyIds: g.specialtyIds, media: { order: approved.map((m) => m.id), mainId: approved.find((m) => m.isMain)?.id ?? null, removed: [] } };
+          // Та же правка уже ждёт модератора или отклонена: каждый синк ставил бы её в очередь заново
+          const last = await tx.productRevision.findFirst({ where: { productId: id, status: { in: ['pending', 'rejected'] } }, orderBy: { createdAt: 'desc' } });
+          const said = last?.data as unknown as RevisionData | undefined;
+          const same = said && (Object.keys(next) as (keyof typeof next)[]).every((k) => (said[k] ?? '') === (next[k] ?? '')) && [...said.specialtyIds].sort().join() === specs;
+          if (!same) {
+            await tx.productRevision.deleteMany({ where: { productId: id, status: { in: ['pending', 'rejected'] } } });
+            await tx.productRevision.create({ data: { productId: id, data: data as unknown as Prisma.InputJsonValue } });
+          }
+          return p;
+        }));
+        product = fresh ?? product;
       }
     }
 
@@ -650,6 +656,17 @@ export class ImportService implements OnModuleInit {
         return reopened;
       }));
       if (back) product.moderationStatus = 'published';
+    }
+
+    // Карточку опубликовали, пока вещи в неё записывались: публикация их не перенесла, и одна вещь продавалась бы в двух карточках
+    if (waiting.length) {
+      const { id } = product;
+      await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM products WHERE id = ${id}::uuid FOR NO KEY UPDATE`;
+        if (!(await tx.product.count({ where: { id, moderationStatus: { in: ['published', 'hidden'] } } }))) return;
+        await tx.productVariant.updateMany({ where: { id: { in: waiting }, productId: { not: id } }, data: { movedToId: id } });
+        await settleMoves(tx, id);
+      }));
     }
 
     // Фото: для товаров не на витрине и без ручных правок; качаются в фоне.

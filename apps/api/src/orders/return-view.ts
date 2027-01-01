@@ -40,6 +40,8 @@ export const paidApart = (r: Pick<ReturnRequest, 'id' | 'status' | 'items'>, s: 
   (s.events.some((e) => e.status === 'refund_manual' && e.returnId === r.id) || returnLines(r).every((x) => s.items.some((i) => i.id === x.itemId && i.returnedQty >= i.qty)));
 /** Вещи из отклонённой заявки ушли от покупателя, а деньги за них не вернули: поставщик должен отправить их обратно */
 export const sendBack = (r: Pick<ReturnRequest, 'id' | 'status' | 'sentAt' | 'receivedAt' | 'items'>, s: Around) => r.status === 'rejected' && Boolean(r.sentAt || r.receivedAt) && !paidApart(r, s);
+/** Столько после отказа в возврате вещь может ещё ехать или ждать отправки обратно: поставщик видит контакты покупателя */
+export const SEND_BACK_MS = 30 * DAY;
 
 /** Заявка на возврат на экранах покупателя, поставщика и поддержки */
 export function returnView(r: ReturnRequest, s: Shipment & { items: ShipmentItem[]; events: Around['events']; returns: { status: ReturnStatus }[]; supplier: { status: SupplierStatus } }) {

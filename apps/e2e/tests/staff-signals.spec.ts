@@ -51,6 +51,35 @@ test('новая заявка поставщика видна в меню сот
   await expect(item).toHaveAccessibleName(before ? new RegExp(`ждут: ${before}$`) : 'Заявки поставщиков', { timeout: 5_000 });
 });
 
+test('фильтр заказов живёт в адресе: пункт меню со счётчиком возвращает к ждущим, «Назад» из заказа — к своему фильтру', async ({ browser, baseURL }) => {
+  const ctx = await visitor(browser, baseURL!);
+  await post(ctx.request, baseURL!, '/auth/login', { email: ADMIN, password: process.env.E2E_DEMO_PASSWORD });
+  const page = await ctx.newPage();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route('**/api/admin/badges*', (route) => route.fulfill({ json: { orders: 3 } }));
+  await page.goto('/admin/orders');
+  const item = page.getByRole('navigation').getByRole('link', { name: /^Заказы и платежи.*ждут: 3$/ });
+  const chip = (name: string) => page.getByRole('button', { name, exact: true });
+  const search = page.getByLabel('Поиск');
+  await item.click();
+  await expect(page).toHaveURL(/\/admin\/orders\?status=problem$/);
+  await expect(chip('Требуют внимания')).toHaveAttribute('aria-pressed', 'true');
+  await search.fill('1000');
+  await chip('Все').click();
+  await expect(page).toHaveURL(/\/admin\/orders$/);
+  await expect(search).toHaveValue('1000');
+  await item.click();
+  await expect(chip('Требуют внимания')).toHaveAttribute('aria-pressed', 'true');
+  await expect(search).toHaveValue('');
+
+  await chip('Оплачены').click();
+  await expect(page).toHaveURL(/status=paid$/);
+  await page.getByRole('table').getByRole('link').first().click();
+  await expect(page).toHaveURL(/\/admin\/orders\/\d+/);
+  await page.goBack();
+  await expect(chip('Оплачены')).toHaveAttribute('aria-pressed', 'true');
+});
+
 test('ссылка из письма без входа: после входа открывается та же страница, а не начало админки', async ({ browser, baseURL }) => {
   const ctx = await visitor(browser, baseURL!);
   const page = await ctx.newPage();

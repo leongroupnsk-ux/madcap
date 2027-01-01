@@ -107,26 +107,86 @@ describe('импорт каталога', () => {
     expect(p.title).toBe('Название от поставщика вручную');
   });
 
-  it('карточку опубликовали, пока шла загрузка: новое описание и специальности становятся правкой на модерации', async () => {
-    const first = await upload(await xlsx([row('MT-1101-M', 'M', 12)]));
-    await sup.post(`/api/supplier/import/${first.id}/apply`).set('Origin', ORIGIN);
-    const { id } = await prisma.product.findFirstOrThrow();
-    const second = await upload(await xlsx([row('MT-1101-M', 'M', 12, { 5: 'Новый состав', 6: '' })]));
-    const service = app.get(ImportService) as unknown as { ensureBrand: (name: string) => Promise<string> };
-    const ensureBrand = service.ensureBrand.bind(service);
-    const spy = vi.spyOn(service, 'ensureBrand').mockImplementationOnce(async (name) => {
-      await admin.post(`/api/admin/moderation/products/${id}/approve`).set('Origin', ORIGIN).expect((r) => expect(r.status, JSON.stringify(r.body)).toBeLessThan(300));
-      return ensureBrand(name);
+  describe('пока шла запись, карточку изменил человек', () => {
+    const apply = async (id: string) => expect((await sup.post(`/api/supplier/import/${id}/apply`).set('Origin', ORIGIN).expect(200)).body).toMatchObject({ status: 'applied' });
+    const approve = (id: string) => admin.post(`/api/admin/moderation/products/${id}/approve`).set('Origin', ORIGIN).expect((r) => expect(r.status, JSON.stringify(r.body)).toBeLessThan(300));
+    const applied = async (rows: (string | number)[][]) => apply((await upload(await xlsx(rows))).id);
+    /** Сделать это, когда карточки уже прочитаны, а запись ещё не началась */
+    const midway = (act: () => Promise<unknown>) => {
+      const service = app.get(ImportService) as unknown as { ensureBrand: (name: string) => Promise<string> };
+      const ensureBrand = service.ensureBrand.bind(service);
+      return vi.spyOn(service, 'ensureBrand').mockImplementationOnce(async (name) => {
+        await act();
+        return ensureBrand(name);
+      });
+    };
+    const card = (id: string) => prisma.product.findUniqueOrThrow({ where: { id }, include: { specialties: true, revisions: true, media: true, variants: true } });
+    const only = async () => (await prisma.product.findFirstOrThrow()).id;
+    const changed = () => xlsx([row('MT-1101-M', 'M', 12, { 5: 'Из файла', 6: '' })]);
+
+    it('модератор опубликовал: новое описание и специальности становятся правкой на модерации', async () => {
+      await applied([row('MT-1101-M', 'M', 12)]);
+      const id = await only();
+      const job = await upload(await changed());
+      const spy = midway(() => approve(id));
+      await apply(job.id);
+      expect(spy).toHaveBeenCalled();
+      const p = await card(id);
+      expect(p).toMatchObject({ moderationStatus: 'published', description: 'Скраб-костюм' });
+      expect(p.specialties).toHaveLength(1);
+      expect(p.revisions).toHaveLength(1);
+      const data = p.revisions[0]!.data as { description: string; specialtyIds: string[]; media: { order: string[] } };
+      expect(data).toMatchObject({ description: 'Из файла', specialtyIds: [] });
+      expect([...data.media.order].sort()).toEqual(p.media.map((m) => m.id).sort());
     });
-    await sup.post(`/api/supplier/import/${second.id}/apply`).set('Origin', ORIGIN).expect(200);
-    expect(spy).toHaveBeenCalled();
-    const p = await prisma.product.findUniqueOrThrow({ where: { id }, include: { specialties: true, revisions: true, media: true } });
-    expect(p).toMatchObject({ moderationStatus: 'published', description: 'Скраб-костюм' });
-    expect(p.specialties).toHaveLength(1);
-    expect(p.revisions).toHaveLength(1);
-    const data = p.revisions[0]!.data as { description: string; specialtyIds: string[]; media: { order: string[] } };
-    expect(data).toMatchObject({ description: 'Новый состав', specialtyIds: [] });
-    expect([...data.media.order].sort()).toEqual(p.media.map((m) => m.id).sort());
+
+    it.each(['pending', 'published'])('поставщик сохранил свой текст (карточка %s): файл его не стирает', async (status) => {
+      await applied([row('MT-1101-M', 'M', 12)]);
+      const id = await only();
+      if (status === 'published') await approve(id);
+      const job = await upload(await changed());
+      const was = (await sup.get(`/api/supplier/products/${id}`).expect(200)).body;
+      const spy = midway(() => sup.put(`/api/supplier/products/${id}`).set('Origin', ORIGIN).send({ ...was, description: 'Написал поставщик', media: { order: was.media.map((m: { id: string }) => m.id), mainId: was.media[0].id } }).expect((r) => expect(r.status, JSON.stringify(r.body)).toBe(200)));
+      await apply(job.id);
+      expect(spy).toHaveBeenCalled();
+      const p = await card(id);
+      expect(p).toMatchObject({ moderationStatus: status, manualOverride: true, description: status === 'pending' ? 'Написал поставщик' : 'Скраб-костюм' });
+      expect(p.revisions.map((r) => (r.data as { description: string }).description)).toEqual(status === 'pending' ? [] : ['Написал поставщик']);
+      // Цены и остатки файл обновляет всегда
+      expect(p.variants[0]!.stock).toBe(12);
+    });
+
+    it.each(['до записи вещей', 'между ценами и новыми вещами'])('вещь переезжает в карточку, которую опубликовали %s: она одна, в новой карточке, с прежним резервом', async (when) => {
+      const second = (extra = {}) => row('MT-2202-S', 'S', 3, { 0: 'MT-2202', 1: 'Костюм «Терапевт»', ...extra });
+      await applied([row('MT-1101-M', 'M', 12), row('MT-1101-L', 'L', 1)]);
+      const from = await only();
+      await approve(from);
+      await applied([second()]);
+      const to = (await prisma.product.findFirstOrThrow({ where: { externalId: 'MT-2202' } })).id;
+      const thing = await prisma.productVariant.findFirstOrThrow({ where: { sku: 'MT-1101-L' } });
+      await prisma.productVariant.update({ where: { id: thing.id }, data: { reserved: 1 } });
+      const job = await upload(await xlsx([row('MT-1101-M', 'M', 12), second(), second({ 7: 'MT-1101-L', 8: 'L', 13: 1 })]));
+      if (when === 'до записи вещей') midway(() => approve(to));
+      else {
+        // Последнее перед созданием копии — запись цен: публикуем сразу после неё
+        const edits = prisma.$transaction.bind(prisma) as (x: unknown, o?: unknown) => Promise<unknown>;
+        let done = false;
+        vi.spyOn(prisma, '$transaction').mockImplementation((async (x: unknown, o?: unknown) => {
+          const res = await edits(x, o);
+          if (!done && Array.isArray(x) && (await prisma.productVariant.count({ where: { id: thing.id, movedToId: to } }))) {
+            done = true;
+            await approve(to);
+          }
+          return res;
+        }) as never);
+      }
+      await apply(job.id);
+      vi.restoreAllMocks();
+      const rows = await prisma.productVariant.findMany({ where: { sku: 'MT-1101-L' } });
+      expect(rows.map((v) => [v.id, v.productId, v.stock, v.reserved, v.movedToId])).toEqual([[thing.id, to, 1, 1, null]]);
+      expect((await card(to)).moderationStatus).toBe('published');
+      expect((await card(from)).variants.map((v) => v.sku)).toEqual(['MT-1101-M']);
+    });
   });
 
   it('CSV с разделителем «;» и битые фото попадают в отчёт', async () => {
