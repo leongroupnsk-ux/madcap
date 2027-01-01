@@ -6,7 +6,7 @@ import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 
 type View = {
   id: string; question: string; sharePhotos: boolean; status: 'open' | 'answered' | 'cancelled'; answer: string | null; createdAt: string; answeredAt: string | null; stylist: string | null;
@@ -27,10 +27,9 @@ export default function AdminStylistRequestPage() {
   const [d, setD] = useState<View | null>(null);
   const [answer, setAnswer] = useState('');
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
-  useEffect(() => {
-    api<View>(`/admin/stylist/${id}`).then(setD).catch((e) => setMsg({ tone: 'error', text: isApiError(e) ? e.message : 'Ошибка' }));
-  }, [id]);
-  if (!d) return msg ? <Alert tone="error">{msg.text}</Alert> : null;
+  const load = () => api<View>(`/admin/stylist/${id}`).then((x) => (setD(x), setMsg(null))).catch((e) => setMsg({ tone: 'error', text: errorText(e) }));
+  useEffect(() => void load(), [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!d) return msg ? <Alert tone="error" onRetry={load}>{msg.text}</Alert> : null;
   const pr = d.profile;
 
   return (

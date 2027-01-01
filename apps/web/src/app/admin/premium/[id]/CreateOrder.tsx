@@ -4,7 +4,7 @@ import { COURIER_COMMENT_MAX, formatRub } from '@aesculap/shared';
 import { useEffect, useId, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 
 type DraftItem = {
   slotLabel: string; variantId: string; title: string; brand: string; color: string; size: string; heightRange?: string | null; notes?: string[];
@@ -33,21 +33,23 @@ export function CreateOrder({ leadId, onCreated }: { leadId: string; onCreated: 
   /** failed — СДЭК не ответил: это не «не доставляет» */
   const [quotes, setQuotes] = useState<{ supplierId: string; options: Option[]; failed?: boolean }[]>([]);
   const [attempt, setAttempt] = useState(0);
-  const [points, setPoints] = useState<Point[]>([]);
+  /** null — СДЭК не ответил */
+  const [points, setPoints] = useState<Point[] | null>([]);
   const [delivery, setDelivery] = useState<Record<string, Delivery>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
+  const load = () =>
     api<Draft>(`/admin/premium/${leadId}/order-draft`)
       .then((d) => {
         setDraft(d);
         setRecipient(d.recipient);
         setPicked(d.items.filter((i) => i.available).map((i) => i.variantId));
+        setMsg(null);
       })
-      .catch((e) => setMsg({ tone: 'error', text: isApiError(e) ? e.message : 'Ошибка' }));
-  }, [leadId]);
+      .catch((e) => setMsg({ tone: 'error', text: errorText(e) }));
+  useEffect(() => void load(), [leadId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Подсказки города — как в оформлении, справочник СДЭК
   useEffect(() => {
@@ -65,10 +67,10 @@ export function CreateOrder({ leadId, onCreated }: { leadId: string; onCreated: 
         setDelivery((cur) => Object.fromEntries(q.map((x) => [x.supplierId, cur[x.supplierId] ?? { type: x.options[0]?.type ?? 'pvz', ...NO_ADDRESS }])));
       })
       .catch((e) => setMsg({ tone: 'error', text: isApiError(e) ? e.message : 'Не удалось посчитать доставку' }));
-    void api<Point[]>(`/delivery/points?cityCode=${city.code}`).then(setPoints).catch(() => setPoints([]));
+    void api<Point[]>(`/delivery/points?cityCode=${city.code}`).then(setPoints).catch(() => setPoints(null));
   }, [city, picked, leadId, attempt]);
 
-  if (!draft) return msg ? <Alert tone={msg.tone}>{msg.text}</Alert> : <p className={s.muted}>Загружаем состав…</p>;
+  if (!draft) return msg ? <Alert tone={msg.tone} onRetry={load}>{msg.text}</Alert> : <p className={s.muted}>Загружаем состав…</p>;
   const supplierName = (id: string) => draft.items.find((i) => i.supplier?.id === id)?.supplier?.name ?? 'Поставщик';
   const goods = draft.items.filter((i) => picked.includes(i.variantId)).reduce((sum, i) => sum + (i.price ?? 0), 0);
   /** У каждого отправления есть тариф на выбранный способ — иначе «Итого» было бы без доставки */
@@ -87,7 +89,7 @@ export function CreateOrder({ leadId, onCreated }: { leadId: string; onCreated: 
         delivery: Object.fromEntries(
           quotes.map((q) => {
             const d = delivery[q.supplierId];
-            const pt = points.find((p) => p.code === d.pvzCode);
+            const pt = points?.find((p) => p.code === d.pvzCode);
             return [q.supplierId, d.type === 'pvz' ? { type: 'pvz', cityCode: city.code, city: city.city, pvzCode: d.pvzCode, pvzAddress: pt?.address } : { type: 'courier', cityCode: city.code, city: city.city, street: d.street, flat: d.flat, entrance: d.entrance, floor: d.floor, intercom: d.intercom, comment: d.comment }];
           }),
         ),
@@ -201,12 +203,14 @@ export function CreateOrder({ leadId, onCreated }: { leadId: string; onCreated: 
                 {o.type === 'pvz' ? 'Пункт выдачи СДЭК' : 'Курьер СДЭК'} · {formatRub(o.price)} · {o.periodMin}–{o.periodMax} дн.
               </label>
             ))}
-            {d.type === 'pvz' ? (
+            {d.type === 'pvz' && !points ? (
+              <Alert tone="error" onRetry={() => setAttempt((x) => x + 1)}>СДЭК не ответил, список пунктов не загрузился</Alert>
+            ) : d.type === 'pvz' ? (
               <label style={{ display: 'grid', gap: 6 }}>
                 <span className={s.muted}>Пункт выдачи</span>
                 <select className={s.input} value={d.pvzCode} onChange={(e) => set({ pvzCode: e.target.value })}>
                   <option value="">— выберите —</option>
-                  {points.map((p) => (
+                  {points!.map((p) => (
                     <option key={p.code} value={p.code}>
                       {p.address} ({p.code})
                     </option>

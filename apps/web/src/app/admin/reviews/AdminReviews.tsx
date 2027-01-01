@@ -7,7 +7,7 @@ import { Stars } from '@/components/shop/Stars';
 import { Badge } from '@/components/admin/Badge';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip, Field, Modal } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 
 type Status = 'pending' | 'approved' | 'rejected';
 type Item = {
@@ -33,9 +33,8 @@ export function AdminReviews() {
   const load = useCallback(async () => {
     setData(await api<Queue>(`/admin/reviews?status=${tab}`));
   }, [tab]);
-  useEffect(() => {
-    load().catch((e) => setError(isApiError(e) ? e.message : 'Ошибка'));
-  }, [load]);
+  const first = useCallback(() => load().then(() => setError(null), (e) => (setData(null), setError(errorText(e)))), [load]);
+  useEffect(() => void first(), [first]);
 
   const run = async (fn: () => Promise<unknown>) => {
     setError(null);
@@ -64,7 +63,7 @@ export function AdminReviews() {
           </Chip>
         ))}
       </div>
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && <Alert tone="error" onRetry={data ? undefined : first}>{error}</Alert>}
       <div style={{ display: 'grid', gap: 12 }}>
         {data?.items.map((r) => (
           <section key={r.id} className={s.panel} aria-label={`Отзыв ${r.author} о товаре ${r.product.title}`}>

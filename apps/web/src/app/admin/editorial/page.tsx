@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { Badge } from '@/components/admin/Badge';
 import s from '@/components/admin/admin.module.css';
 import { ButtonLink } from '@/components/ui';
-import { serverApi } from '@/lib/server-api';
+import { pageData } from '@/lib/server-api';
 
 export const metadata: Metadata = { title: 'Журнал редакции' };
 
@@ -13,7 +13,7 @@ const STATUS: Record<string, string> = { draft: 'Черновик', published: '
 
 /** Материалы от имени площадки (ТЗ §8: «статьи редакции»): автор — площадка, публикация без модерации */
 export default async function EditorialPage() {
-  const rows = (await serverApi<Row[]>('/admin/editorial')).data ?? [];
+  const rows = await pageData<Row[]>('/admin/editorial');
   return (
     <>
       <div className={s.head}>

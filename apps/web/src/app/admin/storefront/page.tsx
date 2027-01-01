@@ -4,7 +4,7 @@ import { DEFAULT_STOREFRONT, menuSection, storefrontSchema, type MenuItem, type 
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 
 type P = { id: string; title: string; brand: string; image: string | null; visible: boolean };
 type Section = { slug: string; filled: boolean };
@@ -147,10 +147,9 @@ export default function AdminStorefrontPage() {
   const [d, setD] = useState<Data | null>(null);
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  useEffect(() => {
-    api<Data>('/admin/storefront').then(setD).catch((e) => setMsg({ tone: 'error', text: isApiError(e) ? e.message : 'Ошибка' }));
-  }, []);
-  if (!d) return msg ? <Alert tone="error">{msg.text}</Alert> : null;
+  const load = () => api<Data>('/admin/storefront').then((x) => (setD(x), setMsg(null))).catch((e) => setMsg({ tone: 'error', text: errorText(e) }));
+  useEffect(() => void load(), []);
+  if (!d) return msg ? <Alert tone="error" onRetry={load}>{msg.text}</Alert> : null;
   const st = d.settings;
   const set = (patch: Partial<StorefrontSettings>) => setD({ ...d, settings: { ...st, ...patch } });
 

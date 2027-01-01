@@ -131,9 +131,8 @@ function StatusModal({ card, move, onClose, onDone }: { card: Card; move: Move; 
   const [error, setError] = useState<string | null>(null);
   const [reasonError, setReasonError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    api<Impact>(`/admin/suppliers/${card.id}/impact`).then(setImpact).catch((e) => setError(isApiError(e) ? e.message : 'Не удалось посчитать, что затронет решение. Закройте окно и попробуйте ещё раз.'));
-  }, [card.id]);
+  const load = () => api<Impact>(`/admin/suppliers/${card.id}/impact`).then((x) => (setImpact(x), setError(null))).catch((e) => setError(isApiError(e) ? e.message : 'Не удалось посчитать, что затронет решение.'));
+  useEffect(() => void load(), [card.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const needReason = move.to !== 'active';
   return (
     <Modal eyebrow={card.legalName} title={move.title} onClose={onClose}>
@@ -154,7 +153,7 @@ function StatusModal({ card, move, onClose, onDone }: { card: Card; move: Move; 
           }
         }}
       >
-        {error && <Alert tone="error">{error}</Alert>}
+        {error && <Alert tone="error" onRetry={impact ? undefined : load}>{error}</Alert>}
         {impact ? (
           <dl className={c.effects}>
             {effects(card.status, move.to, impact).map(([what, then]) => (

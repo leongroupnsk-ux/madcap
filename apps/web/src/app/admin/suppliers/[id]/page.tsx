@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react';
 import { Badge } from '@/components/admin/Badge';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 import { PAYOUT_LABEL, type Card } from '../types';
 import { RequisitesModal, TermsModal } from './Forms';
 import { StatusPanel } from './StatusPanel';
@@ -23,9 +23,8 @@ export default function AdminSupplierPage() {
   const [failed, setFailed] = useState<string | null>(null);
   const [said, setSaid] = useState<Said>(null);
   const [edit, setEdit] = useState<'terms' | 'requisites' | null>(null);
-  useEffect(() => {
-    api<Card>(`/admin/suppliers/${id}`).then(setCard).catch((e) => setFailed(isApiError(e) ? (e.status === 400 ? 'Поставщик не найден' : e.message) : 'Ошибка'));
-  }, [id]);
+  const load = () => api<Card>(`/admin/suppliers/${id}`).then((x) => (setCard(x), setFailed(null))).catch((e) => setFailed(isApiError(e) && e.status === 400 ? 'Поставщик не найден' : errorText(e)));
+  useEffect(() => void load(), [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Сервер отвечает свежей карточкой: показываем её и говорим, что сделано, — в той панели, где нажали: карточка длинная */
   const saved = (at: Place, text: string) => (next: Card) => {
@@ -67,7 +66,7 @@ export default function AdminSupplierPage() {
         </div>
         {card && <Badge status={card.status}>{SUPPLIER_STATUS_LABEL[card.status]}</Badge>}
       </div>
-      {failed && <Alert tone="error">{failed}</Alert>}
+      {failed && <Alert tone="error" onRetry={load}>{failed}</Alert>}
       {card && (
         <div className={s.detail}>
           <div className={s.detailSide}>

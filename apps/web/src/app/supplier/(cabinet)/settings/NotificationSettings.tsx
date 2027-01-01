@@ -27,9 +27,8 @@ export function NotificationSettings({ email }: { email: string }) {
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
-  useEffect(() => {
-    api<Settings>('/supplier/notifications/settings').then(setSt).catch(() => setError('Не удалось загрузить настройки'));
-  }, []);
+  const load = () => api<Settings>('/supplier/notifications/settings').then((x) => (setSt(x), setError(null))).catch(() => setError('Не удалось загрузить настройки'));
+  useEffect(() => void load(), []);
 
   const run = async (fn: () => Promise<Settings>) => {
     setError(null);
@@ -48,7 +47,7 @@ export function NotificationSettings({ email }: { email: string }) {
     <section className={`${s.panel} ${s.setMain}`} id="notifications">
       <h2>Уведомления и каналы</h2>
       {!st ? (
-        error && <Alert tone="error">{error}</Alert>
+        error && <Alert tone="error" onRetry={load}>{error}</Alert>
       ) : (
         <>
           <div className={s.toggleList}>

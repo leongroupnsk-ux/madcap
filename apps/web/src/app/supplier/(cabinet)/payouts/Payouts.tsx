@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert, Button, Field, Modal } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 
 type Data = {
   payoutStatus: 'not_connected' | 'in_review' | 'active';
@@ -47,12 +47,8 @@ export function Payouts() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(() => {
-    api<Data>(`/supplier/payouts?from=${from}&to=${to}`)
-      .then(setData)
-      .catch((e) => setError(isApiError(e) ? e.message : 'Не удалось загрузить выплаты'));
-  }, [from, to]);
-  useEffect(load, [load]);
+  const load = useCallback(() => api<Data>(`/supplier/payouts?from=${from}&to=${to}`).then((d) => (setData(d), setError(null))).catch((e) => setError(errorText(e))), [from, to]);
+  useEffect(() => void load(), [load]);
   const [promo, setPromo] = useState<RunningPromo | null>(null);
   useEffect(() => {
     api<RunningPromo[]>('/supplier/promotions')
@@ -73,7 +69,7 @@ export function Payouts() {
     }
   };
 
-  if (!data) return error ? <Alert tone="error">{error}</Alert> : null;
+  if (!data) return error ? <Alert tone="error" onRetry={load}>{error}</Alert> : null;
   const sum = (k: 'amountGoods' | 'commission' | 'transferred') => data.items.reduce((acc, p) => acc + p[k], 0);
 
   const manual = data.items.some((p) => p.method && p.method !== 'split');

@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { MAX_PHOTO_MB, MIN_PHOTOS, clothesChart, sizeExample, sizeKind, normalizeVariant, sizeSpan, toKopecks, toRubles, type ProductCreateInput, type ProductSaveInput, type VariantInput } from '@aesculap/shared';
-import { Prisma, type ModerationStatus, type Product, type ProductMedia, type ProductRevision, type ProductVariant, type Supplier, type User } from '@prisma/client';
+import { ModerationStatus, Prisma, type Product, type ProductMedia, type ProductRevision, type ProductVariant, type Supplier, type User } from '@prisma/client';
 import { AuditService } from '../common/audit.service';
 import { retryDeadlock } from '../common/deadlock';
 import { repriceSales } from '../promotions/price';
@@ -9,6 +9,8 @@ import { formatOf } from '../common/images';
 import { PrismaService } from '../common/prisma.service';
 import { StockService } from '../common/stock.service';
 import { shortId, slugify } from '../common/slug';
+import { known } from '../common/known';
+import { int } from '../storefront/catalog-query';
 import { MediaService } from './media.service';
 import { LIVE, PENDING_REVISION, gapsOf, isLive, photosIn, takenDown, type Gap } from './moderation-rules';
 import { RestockService } from '../favorites/restock.service';
@@ -38,7 +40,7 @@ const include = {
   brand: { select: { name: true } },
 } satisfies Prisma.ProductInclude;
 
-export type ListQuery = { q?: string; status?: string; sort?: string; page?: number };
+type ListQuery = { q?: string; status?: string; sort?: string; page?: string };
 
 @Injectable()
 export class ProductsService {
@@ -54,13 +56,13 @@ export class ProductsService {
 
   async list(supplierId: string, query: ListQuery) {
     const take = 50;
-    const page = Math.max(1, Number(query.page) || 1);
+    const page = int(query.page, 1, 1_000_000);
     const where: Prisma.ProductWhereInput = { supplierId };
     if (query.status === 'revision') {
       where.moderationStatus = { in: LIVE };
       where.revisions = { some: { status: 'pending' } };
     } else if (query.status === 'out_of_stock') where.variants = { none: { available: { gt: 0 } } };
-    else if (query.status) where.moderationStatus = query.status as Product['moderationStatus'];
+    else where.moderationStatus = known(ModerationStatus, query.status);
     if (query.q?.trim()) {
       const q = query.q.trim();
       where.OR = [

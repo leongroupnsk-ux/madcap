@@ -52,3 +52,9 @@ export const mskMonthStart = (year: number, month: number) => new Date(Date.UTC(
 export const mskInput = (d: string | Date) => new Date(new Date(d).getTime() + MSK_MS).toISOString().slice(0, 16);
 /** Обратно: московское время из поля datetime-local */
 export const fromMskInput = (v: string) => new Date(`${v}:00+03:00`);
+
+/**
+ * Не длиннее max знаков. Эмодзи занимает два места в строке, и slice может разрезать его пополам. Такую половину не принимает
+ * ни PostgreSQL, ни encodeURIComponent: запрос заканчивался бы ответом 500.
+ */
+export const cut = (s: string, max: number) => s.slice(0, max).replace(/\p{Surrogate}$/u, '');

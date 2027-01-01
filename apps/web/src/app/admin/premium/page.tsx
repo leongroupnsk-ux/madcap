@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Chip } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText } from '@/lib/api';
 import t from './thread.module.css';
 
 type Row = { id: string; no: number; unread: number; telegramLinked: boolean; name: string; phone: string; contact: keyof typeof PREMIUM_CONTACTS; status: PremiumLeadStatus; title: string; total: number; count: number; createdAt: string };
@@ -21,12 +21,14 @@ export default function AdminPremiumPage() {
   const [status, setStatus] = useState<Filter>('waiting');
   const [data, setData] = useState<{ items: Row[]; counts: Counts; unreadTotal: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [again, setAgain] = useState(0);
   useEffect(() => {
     setData(null);
+    setError(null);
     api<{ items: Row[]; counts: Counts; unreadTotal: number }>(`/admin/premium${status === 'all' ? '' : `?status=${status}`}`)
       .then(setData)
-      .catch((e) => setError(isApiError(e) ? e.message : 'Ошибка'));
-  }, [status]);
+      .catch((e) => setError(errorText(e)));
+  }, [status, again]);
   return (
     <>
       <div className={s.head}>
@@ -47,7 +49,7 @@ export default function AdminPremiumPage() {
         Покупатель собрал премиум-капсулу и оставил контакты. Онлайн-оплаты нет: менеджер связывается удобным способом и подтверждает состав.
         {data?.unreadTotal ? <b> Непрочитанных сообщений клиентов: {data.unreadTotal}.</b> : null}
       </p>
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && <Alert tone="error" onRetry={() => setAgain((n) => n + 1)}>{error}</Alert>}
       <section className={s.tableCard}>
         <table className={s.table}>
           <thead>

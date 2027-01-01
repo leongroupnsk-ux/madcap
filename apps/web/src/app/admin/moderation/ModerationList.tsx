@@ -49,11 +49,11 @@ export function ModerationList() {
   useEffect(() => {
     let stale = false;
     setSelected(new Set());
+    setError(null);
     api<List>(`/admin/moderation?${query}`)
       .then((d) => {
         if (stale) return;
         setData({ ...d, query });
-        setError(null);
       })
       .catch((e) => !stale && setError(errorText(e)));
     return () => {
@@ -124,7 +124,7 @@ export function ModerationList() {
         )}
       </div>
 
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && <Alert tone="error" onRetry={() => setTurn((n) => n + 1)}>{error}</Alert>}
       {outcome && (
         <div ref={result} tabIndex={-1} className={m.outcome}>
           <BatchOutcome {...outcome} />

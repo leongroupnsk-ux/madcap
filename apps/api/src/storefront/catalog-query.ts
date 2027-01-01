@@ -1,3 +1,5 @@
+import { cut } from '@aesculap/shared';
+
 /** Фильтры каталога из адреса страницы. Значения приходят от посетителя, поэтому сначала — cleanQuery. */
 export type CatalogQuery = {
   category?: string;
@@ -51,11 +53,11 @@ export const isUuid = (v: string) => UUID.test(v);
 /** Одно значение: при повторе параметра (?q=a&q=b) — первое; вложенные объекты не принимаются */
 const one = (v: unknown): string | undefined => {
   const x = Array.isArray(v) ? v[0] : v;
-  return typeof x === 'string' && x.trim() ? x.trim().slice(0, 200) : undefined;
+  return typeof x === 'string' && x.trim() ? cut(x.trim(), 200) : undefined;
 };
 const many = (v: unknown, ok: (x: string) => boolean = () => true): string[] => {
   const raw = Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : [];
-  return [...new Set(raw.filter((x): x is string => typeof x === 'string').map((x) => x.trim().slice(0, 100)))].filter((x) => x && ok(x)).slice(0, 50);
+  return [...new Set(raw.filter((x): x is string => typeof x === 'string').map((x) => cut(x.trim(), 100)))].filter((x) => x && ok(x)).slice(0, 50);
 };
 /** Целое от 1 до max; всё остальное — fallback */
 export const int = (v: unknown, fallback: number, max: number): number => {

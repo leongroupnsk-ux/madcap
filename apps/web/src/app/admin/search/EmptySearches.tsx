@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText } from '@/lib/api';
 
 type Row = { query: string; count: number; firstAt: string; lastAt: string };
 type Data = { since: string; total: number; items: Row[] };
@@ -28,6 +28,7 @@ export function EmptySearches() {
   const [q, setQ] = useState('');
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [again, setAgain] = useState(0);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -36,10 +37,10 @@ export function EmptySearches() {
           setData(d);
           setError(null);
         })
-        .catch((e) => setError(isApiError(e) ? e.message : 'Нет связи с сервером'));
+        .catch((e) => (setData(null), setError(errorText(e))));
     }, 250);
     return () => clearTimeout(t);
-  }, [days, q]);
+  }, [days, q, again]);
 
   return (
     <>
@@ -66,10 +67,10 @@ export function EmptySearches() {
           <input className={s.input} type="search" value={q} maxLength={100} onChange={(e) => setQ(e.target.value)} placeholder="например, пижама" />
         </label>
       </div>
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && <Alert tone="error" onRetry={() => (setError(null), setAgain((n) => n + 1))}>{error}</Alert>}
       <section className={s.panel}>
         <p className={s.muted} aria-live="polite" style={{ marginTop: 0 }}>
-          {data ? `Запросов: ${data.total}${data.total > data.items.length ? ` (показаны первые ${data.items.length})` : ''} · с ${date(data.since)}` : 'Загружаем…'}
+          {data ? `Запросов: ${data.total}${data.total > data.items.length ? ` (показаны первые ${data.items.length})` : ''} · с ${date(data.since)}` : !error && 'Загружаем…'}
         </p>
         {data && data.items.length > 0 && (
           <div className={s.scroll} tabIndex={0} role="region" aria-label="Пустые запросы, таблица">

@@ -1,10 +1,11 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { dateRu, maskAccount, mskMonthStart, mskParts, shipDeadline, type PayoutDetailsInput, type ShipmentRejectInput } from '@aesculap/shared';
-import type { Prisma, ReturnRequest, ShipmentStatus, Supplier, User } from '@prisma/client';
+import { ShipmentStatus, type Prisma, type ReturnRequest, type Supplier, type User } from '@prisma/client';
 import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
 import { StorageService } from '../common/storage.service';
+import { known } from '../common/known';
 import { config } from '../config';
 import { DeliveryService } from '../delivery/delivery.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -47,7 +48,7 @@ export class SupplierOrdersService {
     if (q.status === 'action') where.AND = { OR: [{ status: { in: ['new', 'confirmed', 'packed'] } }, { returns: { some: SUPPLIER_TURN } }] };
     else if (q.status === 'returns') where.returns = { some: { status: { in: OPEN_RETURNS } } };
     else if (q.status === 'undelivered') where.status = { in: ['returning', 'returned', 'lost'] };
-    else if (q.status && q.status !== 'all') where.status = q.status as ShipmentStatus;
+    else where.status = known(ShipmentStatus, q.status) ?? where.status;
     const search = q.q?.trim();
     if (search) where.order = { OR: [{ number: { contains: search.split('-')[0] } }, { recipientName: { contains: search, mode: 'insensitive' } }] };
     const rows = await this.prisma.shipment.findMany({

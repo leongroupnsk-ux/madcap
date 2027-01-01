@@ -20,7 +20,7 @@ export class AdminController {
 
   @Area('suppliers')
   @Get('applications')
-  applications(@Query('status') status?: 'new' | 'approved' | 'rejected') {
+  applications(@Query('status') status?: string) {
     return this.suppliers.listApplications(status);
   }
 

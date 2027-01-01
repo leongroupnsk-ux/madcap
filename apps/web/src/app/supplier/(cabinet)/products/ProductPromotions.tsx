@@ -3,6 +3,7 @@
 import { PROMO_STATUS_LABEL, formatRub, percentRu, salePriceOf } from '@aesculap/shared';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { Alert } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 import { day, type Promo } from '../promotions/shared';
 import f from './form.module.css';
@@ -24,13 +25,15 @@ export function ProductPromotions({ productId }: { productId: string }) {
   const [error, setError] = useState<{ id: string; text: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
+  const [failed, setFailed] = useState(false);
   const load = () =>
     api<Row[]>(`/supplier/promotions/product/${productId}`)
       .then((r) => {
         setRows(r);
+        setFailed(false);
         setPct(Object.fromEntries(r.map((x) => [x.id, String(x.discountPct ?? x.minDiscountPct)])));
       })
-      .catch(() => setRows([]));
+      .catch(() => setFailed(true));
   useEffect(() => void load(), [productId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const act = async (p: Row, join: boolean) => {
@@ -47,6 +50,7 @@ export function ProductPromotions({ productId }: { productId: string }) {
     }
   };
 
+  if (failed && !rows) return <Alert tone="error" onRetry={load}>Не удалось загрузить акции</Alert>;
   if (!rows?.length) return null;
   return (
     <section className={`${f.box} ${f.boxSm}`}>

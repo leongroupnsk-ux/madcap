@@ -48,6 +48,8 @@ export function ContentEditor({ kind, initial, space = SUPPLIER_SPACE }: { kind:
   // Карточки уже выбранных товаров — чтобы показать порядок, даже если поиск их скрыл
   const [known, setKnown] = useState<Record<string, LinkedProduct & Partial<ProductRow>>>(Object.fromEntries((initial?.products ?? []).map((p) => [p.id, p])));
   const [q, setQ] = useState('');
+  const [lost, setLost] = useState(false);
+  const [again, setAgain] = useState(0);
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const editor = useRef<HTMLDivElement>(null);
@@ -59,6 +61,7 @@ export function ContentEditor({ kind, initial, space = SUPPLIER_SPACE }: { kind:
 
   const remember = (rows: ProductRow[]) => {
     setProducts(rows);
+    setLost(false);
     setKnown((prev) => ({ ...prev, ...Object.fromEntries(rows.map((p) => [p.id, p])) }));
   };
 
@@ -68,13 +71,13 @@ export function ContentEditor({ kind, initial, space = SUPPLIER_SPACE }: { kind:
         // Редакция привязывает любые опубликованные товары
         api<{ id: string; title: string; brand: string; image: string | null }[]>(`/admin/storefront/products?q=${encodeURIComponent(q)}`)
           .then((r) => remember(r.map((p) => ({ id: p.id, title: p.title, sku: p.brand, thumbUrl: p.image, moderationStatus: 'published' }))))
-          .catch(() => undefined);
+          .catch(() => setLost(true));
         return;
       }
-      api<{ items: ProductRow[] }>(`/supplier/products?q=${encodeURIComponent(q)}`).then((r) => remember(r.items)).catch(() => undefined);
+      api<{ items: ProductRow[] }>(`/supplier/products?q=${encodeURIComponent(q)}`).then((r) => remember(r.items)).catch(() => setLost(true));
     }, 250);
     return () => clearTimeout(t);
-  }, [q]);
+  }, [q, again]);
 
   async function run(fn: () => Promise<void>) {
     setBusy(true);
@@ -274,6 +277,7 @@ export function ContentEditor({ kind, initial, space = SUPPLIER_SPACE }: { kind:
               {selected.length > 0 && ` Выбрано: ${selected.length}.`}
             </p>
             <input className={`${e.input} ${e.search}`} placeholder="Поиск по названию или артикулу" value={q} onChange={(ev) => setQ(ev.target.value)} aria-label="Поиск товаров" />
+            {lost && <Alert tone="error" onRetry={() => setAgain((n) => n + 1)}>Список товаров не загрузился</Alert>}
             <div className={e.products}>
               {products.map((p) => {
                 const on = selected.includes(p.id);

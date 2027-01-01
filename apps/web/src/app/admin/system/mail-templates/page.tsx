@@ -1,7 +1,6 @@
 import Link from 'next/link';
 import s from '@/components/admin/admin.module.css';
-import { Alert } from '@/components/ui';
-import { serverApi } from '@/lib/server-api';
+import { pageData } from '@/lib/server-api';
 
 export const metadata = { title: 'Шаблоны писем' };
 
@@ -9,9 +8,8 @@ type Row = { key: string; group: string; title: string; description: string; cus
 
 /** Реестр писем системы: тема и текст каждого письма правятся владельцем, по умолчанию — текст из кода */
 export default async function MailTemplatesPage() {
-  const { data } = await serverApi<Row[]>('/admin/system/mail-templates');
   const groups = new Map<string, Row[]>();
-  for (const r of data ?? []) groups.set(r.group, [...(groups.get(r.group) ?? []), r]);
+  for (const r of await pageData<Row[]>('/admin/system/mail-templates')) groups.set(r.group, [...(groups.get(r.group) ?? []), r]);
   return (
     <>
       <div className={s.head}>
@@ -23,7 +21,6 @@ export default async function MailTemplatesPage() {
           <div className={s.muted}>Обычный текст с подстановками вида {'{{order.number}}'}, без HTML. Изменения — в журнале действий.</div>
         </div>
       </div>
-      {!data && <Alert tone="error">Не удалось загрузить шаблоны</Alert>}
       <div style={{ display: 'grid', gap: 16 }}>
         {[...groups].map(([group, rows]) => (
           <section key={group} className={s.panel}>

@@ -22,7 +22,7 @@ const refundSchema = z.object({
 });
 const resolveSchema = z.object({ returned: z.boolean() });
 const returnRefundSchema = z.object({ withDelivery: z.boolean().default(false) });
-const dateSchema = z.coerce.date();
+const periodSchema = z.object({ from: z.coerce.date().optional(), to: z.coerce.date().optional() });
 
 @Controller('admin/orders')
 @Roles('admin')
@@ -41,10 +41,8 @@ export class AdminOrdersController {
 
   /** Сверка с платёжкой за период (по умолчанию — двое суток) */
   @Get('reconcile')
-  reconcile(@Query('from') from?: string, @Query('to') to?: string) {
-    const end = to ? dateSchema.parse(to) : new Date();
-    const start = from ? dateSchema.parse(from) : new Date(end.getTime() - 2 * 86400000);
-    return this.svc.reconcile(start, end);
+  reconcile(@Query(new ZodPipe(periodSchema)) { from, to = new Date() }: z.infer<typeof periodSchema>) {
+    return this.svc.reconcile(from ?? new Date(to.getTime() - 2 * 86400000), to);
   }
 
   @Get(':number')

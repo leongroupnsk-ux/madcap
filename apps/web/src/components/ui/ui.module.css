@@ -166,6 +166,10 @@
   background: var(--c-chip);
   color: var(--c-primary);
 }
+.retry {
+  display: flex;
+  margin-top: 10px;
+}
 
 .overlay {
   position: fixed;

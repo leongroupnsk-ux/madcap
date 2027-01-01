@@ -7,7 +7,7 @@ import s from '@/components/supplier/cabinet.module.css';
 import { ApproveReturn } from '@/components/returns/ApproveReturn';
 import { SupportHint } from '@/components/support/Support';
 import { Alert, Button, Field, Modal } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 import { StatusBadge, nextAction } from '../OrdersTable';
 
 type ReturnRow = {
@@ -37,11 +37,8 @@ export function ShipmentDetail({ id }: { id: string }) {
   const [absent, setAbsent] = useState(true);
   const [gone, setGone] = useState<Set<string>>(new Set());
 
-  useEffect(() => {
-    api<Detail>(`/supplier/orders/${id}`)
-      .then(setD)
-      .catch((e) => setError(isApiError(e) ? e.message : 'Не удалось загрузить заказ'));
-  }, [id]);
+  const load = () => api<Detail>(`/supplier/orders/${id}`).then((x) => (setD(x), setError(null))).catch((e) => setError(errorText(e)));
+  useEffect(() => void load(), [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async (path: string, body: object = {}) => {
     setBusy(true);
@@ -57,7 +54,7 @@ export function ShipmentDetail({ id }: { id: string }) {
     }
   };
 
-  if (!d) return error ? <Alert tone="error">{error}</Alert> : null;
+  if (!d) return error ? <Alert tone="error" onRetry={load}>{error}</Alert> : null;
   const next = nextAction(d);
 
   const count = d.items.reduce((n, i) => n + i.qty, 0);

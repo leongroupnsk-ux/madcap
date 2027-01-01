@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip } from '@/components/ui';
-import { ADMIN_MENU, api, isApiError } from '@/lib/api';
+import { ADMIN_MENU, api, errorText } from '@/lib/api';
 
 type Row = { number: string; createdAt: string; status: string; paymentStatus: string; total: number; customer: string; email: string; shipments: { no: number; status: string; supplierId: string; supplier: string; problem: string | null }[] };
 type Rec = { checked: number; ok: number; mismatches: { number: string; problem: string }[] };
@@ -31,7 +31,7 @@ function Orders() {
   const router = useRouter();
   const [q, setQ] = useState('');
   const [again, setAgain] = useState(0);
-  const [rows, setRows] = useState<Row[]>([]);
+  const [rows, setRows] = useState<Row[] | null>(null);
   const [rec, setRec] = useState<Rec | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,7 +56,8 @@ function Orders() {
     const t = setTimeout(() => {
       api<Row[]>(`/admin/orders?q=${encodeURIComponent(q)}&status=${status}${supplier && `&supplier=${encodeURIComponent(supplier)}`}`)
         .then((r) => last && (setRows(r), setError(null)))
-        .catch((e) => last && setError(isApiError(e) ? e.message : 'Ошибка'));
+        // Прежние строки — не про этот фильтр, а «Заказов не найдено» было бы неправдой
+        .catch((e) => last && (setRows(null), setError(errorText(e))));
     }, 300);
     return () => {
       last = false;
@@ -79,7 +80,7 @@ function Orders() {
             try {
               setRec(await api<Rec>('/admin/orders/reconcile'));
             } catch (e) {
-              setError(isApiError(e) ? e.message : 'Ошибка');
+              setError(errorText(e));
             } finally {
               setBusy(false);
             }
@@ -88,7 +89,7 @@ function Orders() {
           {busy ? 'Сверяем…' : 'Сверка с ЮKassa за 2 дня'}
         </Button>
       </div>
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && <Alert tone="error" onRetry={rows ? undefined : () => setAgain((n) => n + 1)}>{error}</Alert>}
       {rec && (
         <Alert tone={rec.mismatches.length ? 'error' : 'success'}>
           Проверено платежей: {rec.checked}, совпадают: {rec.ok}.
@@ -107,7 +108,7 @@ function Orders() {
         ))}
         {supplier && (
           <Chip active title="Показать заказы всех поставщиков" onClick={() => router.replace(status ? `/admin/orders?status=${status}` : '/admin/orders', { scroll: false })}>
-            Поставщик: {rows.flatMap((o) => o.shipments).find((sh) => sh.supplierId === supplier)?.supplier ?? 'выбранный'} <span aria-hidden>×</span>
+            Поставщик: {rows?.flatMap((o) => o.shipments).find((sh) => sh.supplierId === supplier)?.supplier ?? 'выбранный'} <span aria-hidden>×</span>
           </Chip>
         )}
       </div>
@@ -128,7 +129,7 @@ function Orders() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((o) => (
+            {rows?.map((o) => (
               <tr key={o.number}>
                 <td style={{ whiteSpace: 'nowrap' }}>
                   <Link href={`/admin/orders/${o.number}`} className={s.link}>
@@ -156,7 +157,7 @@ function Orders() {
             ))}
           </tbody>
         </table>
-        {rows.length === 0 && <p className={s.empty}>Заказов не найдено.</p>}
+        {rows?.length === 0 && <p className={s.empty}>Заказов не найдено.</p>}
       </div>
     </>
   );

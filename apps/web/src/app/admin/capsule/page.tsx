@@ -4,7 +4,7 @@ import { BUDGETS, CAPSULE_SLOTS, CAPSULE_WEIGHTS, COLOR_TYPES, DEFAULT_CAPSULE_W
 import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
 import { Coverage } from './Coverage';
 
 type Group = { id: string; name: string; specialties: { id: string; name: string }[] };
@@ -26,16 +26,17 @@ export default function AdminCapsulePage() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
 
-  useEffect(() => {
-    api<CapsuleWeights>('/admin/capsule/weights').then((w) => setWeights(asText(w))).catch((e) => setMsg({ tone: 'error', text: isApiError(e) ? e.message : 'Ошибка' }));
-    api<{ specialtyGroups: Group[]; colors: { id: string; name: string }[] }>('/dictionaries')
-      .then((d) => {
+  const load = () =>
+    Promise.all([api<CapsuleWeights>('/admin/capsule/weights'), api<{ specialtyGroups: Group[]; colors: { id: string; name: string }[] }>('/dictionaries')])
+      .then(([w, d]) => {
         setGroups(d.specialtyGroups);
         setColors(d.colors);
+        setWeights(asText(w));
+        setMsg(null);
       })
-      .catch(() => setMsg({ tone: 'error', text: 'Справочники не загрузились — обновите страницу' }));
-  }, []);
-  if (!weights) return msg ? <Alert tone="error">{msg.text}</Alert> : null;
+      .catch((e) => setMsg({ tone: 'error', text: errorText(e) }));
+  useEffect(() => void load(), []);
+  if (!weights) return msg ? <Alert tone="error" onRetry={load}>{msg.text}</Alert> : null;
 
   const parsed = () => {
     const r = capsuleWeightsSchema.safeParse(weights);
