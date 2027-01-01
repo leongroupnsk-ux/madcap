@@ -125,7 +125,7 @@ test(`модератор: ролик (${which}) приготовился, пок
   await page.waitForLoadState('networkidle');
   await page.getByRole('link', { name: title }).click();
   const tile = page.getByRole('link', { name: /▶ видео/ }).first();
-  await expect(tile).toHaveText(before ? '▶ видео, готовится' : '▶ видео');
+  await expect(tile.getByText(/^▶/)).toHaveText(before ? '▶ видео, готовится' : '▶ видео');
   await expect(page.getByText('По нажатию откроется исходный файл')).toHaveCount(before ? 1 : 0);
   await audit(page);
   ready = true;
