@@ -61,6 +61,8 @@ model User {
   reviews              Review[]
   favorites            Favorite[]
   restockSubscriptions RestockSubscription[]
+  orderNotes           OrderNote[]
+  staffNotifications   StaffNotificationSetting?
 
   @@map("users")
 }
@@ -286,6 +288,9 @@ model Brand {
 enum SupplierStatus {
   pending
   active
+  /// Продажи приостановлены: товаров нет на витрине, кабинет работает, текущие заказы исполняются
+  paused
+  /// Кабинет и API закрыты, неотправленные заказы ведёт поддержка
   blocked
 }
 
@@ -301,6 +306,9 @@ model Supplier {
   inn               String         @unique
   kpp               String?
   status            SupplierStatus @default(pending)
+  /// Почему приостановлен или заблокирован: видят сотрудники и сам поставщик
+  statusReason      String?
+  statusAt          DateTime?
   /// Комиссия в базисных пунктах: 1000 = 10%
   commissionBp      Int            @default(1000)
   yookassaAccountId String?
@@ -430,6 +438,7 @@ model Product {
   @@index([title(ops: raw("gin_trgm_ops"))], type: Gin, map: "products_title_trgm_idx")
   @@index([supplierId])
   @@index([categoryId, moderationStatus])
+  @@index([moderationStatus, submittedAt])
   @@map("products")
 }
 
@@ -877,12 +886,28 @@ model Order {
   user        User         @relation(fields: [userId], references: [id])
   shipments   Shipment[]
   refunds     Refund[]
+  notes       OrderNote[]
   /// Заказ, созданный менеджером из премиум-заявки
   premiumLead PremiumLead?
 
   @@index([userId, createdAt])
   @@index([status, expiresAt])
   @@map("orders")
+}
+
+/// Заметка сотрудника к заказу. Покупатель и поставщик её не видят; правки и удаления нет — только новые
+model OrderNote {
+  id        String   @id @default(uuid()) @db.Uuid
+  orderId   String   @db.Uuid
+  authorId  String?  @db.Uuid
+  text      String
+  createdAt DateTime @default(now())
+
+  order  Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  author User? @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([orderId, createdAt])
+  @@map("order_notes")
 }
 
 enum Settlement {
@@ -932,6 +957,8 @@ model Shipment {
   goodsTotal        Int
   commissionBp      Int
   commission        Int
+  /// НДС поставщика на день заказа: чек возврата обязан повторить ставку чека оплаты. Пусто у старых заказов — берётся нынешняя
+  vatCode           Int?
   cdekUuid          String?        @unique
   /// Когда последний раз отправили заказ в СДЭК: второй запрос не уходит, пока не ясен итог первого
   waybillAskedAt    DateTime?
@@ -1337,6 +1364,37 @@ model NotificationSetting {
 
   @@id([userId, supplierId])
   @@map("notification_settings")
+}
+
+/// Сигнал сотрудникам: одно письмо о новом в разделе или сводка. Сами события — строки своих таблиц (заявки, товары…)
+model StaffSignal {
+  id        String    @id @default(uuid()) @db.Uuid
+  /// STAFF_EVENTS
+  event     String
+  /// Обо всём, что поступило до этого момента, сотрудникам уже сообщено
+  until     DateTime
+  title     String
+  body      String    @default("")
+  link      String
+  createdAt DateTime  @default(now())
+  /// Кому письмо уже поставлено в очередь: после сбоя второго они не получат
+  sentTo    String[]  @default([])
+  sentAt    DateTime?
+
+  @@unique([event, until])
+  @@index([sentAt])
+  @@map("staff_signals")
+}
+
+/// Какие сигналы сотрудник у себя выключил
+model StaffNotificationSetting {
+  userId      String   @id @db.Uuid
+  mutedEvents String[] @default([])
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("staff_notification_settings")
 }
 
 /// Настройки платформы, которые меняет админ без выкладки (ТЗ §8: комиссия по умолчанию, таймауты)

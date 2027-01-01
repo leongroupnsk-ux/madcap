@@ -18,6 +18,7 @@ const ROLES: Record<NotifyEvent, SupplierMemberRole[]> = {
   import_report: ['owner', 'catalog'],
   promotion: ['owner', 'catalog'],
   review: ['owner', 'catalog'],
+  account: ['owner'],
 };
 
 export type NotifyPayload = { title: string; body?: string; link?: string };

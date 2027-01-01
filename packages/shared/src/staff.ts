@@ -14,7 +14,9 @@ export type StaffRoleId = keyof typeof STAFF_ROLES;
 export const STAFF_AREAS = {
   dashboard: { label: 'Дашборд платформы', roles: ['support'] },
   orders: { label: 'Заказы и платежи', roles: ['support'] },
-  suppliers: { label: 'Заявки поставщиков', roles: ['moderator', 'support'] },
+  suppliers: { label: 'Поставщики и их заявки', roles: ['moderator', 'support'] },
+  supplierPause: { label: 'Приостановка продаж поставщика', roles: ['support'] },
+  supplierTerms: { label: 'Условия, реквизиты и блокировка поставщиков', roles: [] },
   moderation: { label: 'Модерация', roles: ['moderator', 'editor'] },
   catalog: { label: 'Справочники и витрина', roles: ['editor'] },
   editorial: { label: 'Журнал редакции', roles: ['editor'] },
@@ -31,6 +33,27 @@ export function canAccess(staffRole: StaffRoleId | null | undefined, area: Staff
   if (!staffRole || staffRole === 'owner') return true;
   return (STAFF_AREAS[area].roles as readonly StaffRoleId[]).includes(staffRole);
 }
+
+/**
+ * Сигналы сотрудникам: получает каждый, кому открыт раздел. Владельцу открыты все. Лишние каждый выключает у себя.
+ */
+export const STAFF_EVENTS = {
+  application: { label: 'Новая заявка поставщика', area: 'suppliers' },
+  requisites: { label: 'Поставщик сменил реквизиты', area: 'payouts' },
+  moderation: { label: 'Товары на модерации', area: 'moderation' },
+  content: { label: 'Статьи и подборки на модерации', area: 'moderation' },
+  review: { label: 'Отзывы на модерации', area: 'moderation' },
+  return_new: { label: 'Новая заявка на возврат', area: 'orders' },
+  return_dispute: { label: 'Возврат ждёт решения поддержки', area: 'orders' },
+  order_problem: { label: 'Проблема с заказом: не отгружен, не вручён, утерян, деньги не ушли', area: 'orders' },
+  premium: { label: 'Премиум-заявки и сообщения по ним', area: 'premium' },
+  stylist: { label: 'Вопросы стилисту', area: 'stylist' },
+} as const satisfies Record<string, { label: string; area: StaffArea }>;
+export type StaffEvent = keyof typeof STAFF_EVENTS;
+
+export const staffNotificationsSchema = z.object({
+  mutedEvents: z.array(z.enum(Object.keys(STAFF_EVENTS) as [StaffEvent, ...StaffEvent[]])).transform((e) => [...new Set(e)]),
+});
 
 export const staffInviteSchema = z.object({
   email: z.string().trim().toLowerCase().email('Проверьте email'),

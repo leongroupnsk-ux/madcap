@@ -41,6 +41,7 @@ export async function resetDb(app: INestApplication) {
   await prisma.article.deleteMany();
   await prisma.collection.deleteMany();
   await prisma.platformSetting.deleteMany();
+  await prisma.staffSignal.deleteMany();
   await prisma.legalVersion.deleteMany();
   await prisma.mailTemplate.deleteMany();
   app.get(SettingsService).invalidate();

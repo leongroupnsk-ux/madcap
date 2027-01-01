@@ -15,7 +15,17 @@ export class AuditService {
   ) {}
 
   async log(actorId: string | null, action: string, entity: string, entityId?: string, data?: Prisma.InputJsonValue) {
-    await this.prisma.auditLog.create({ data: { actorId, action, entity, entityId, data } });
+    await this.record(this.prisma, actorId, action, entity, entityId, data);
+    await this.applied(action);
+  }
+
+  /** Строка журнала в одной транзакции с действием: не бывает ни действия без записи, ни записи без действия. После фиксации вызовите applied */
+  async record(tx: Prisma.TransactionClient, actorId: string | null, action: string, entity: string, entityId?: string, data?: Prisma.InputJsonValue) {
+    await tx.auditLog.create({ data: { actorId, action, entity, entityId, data } });
+  }
+
+  /** Действие уже в базе: если от него зависит витрина, сбросить кэш каталога. До фиксации нельзя — кэш успеет наполниться старым */
+  async applied(action: string) {
     if (STOREFRONT_ACTIONS.test(action)) await catalogChanged(this.redis);
   }
 }

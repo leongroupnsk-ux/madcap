@@ -41,6 +41,58 @@ export const inviteMemberSchema = z.object({
   role: z.enum(['catalog', 'warehouse']),
 });
 
+// ─── поставщик в админке ───────────────────────────────────────────────
+
+export const SUPPLIER_STATUS_LABEL = {
+  pending: 'Не активирован',
+  active: 'Работает',
+  paused: 'Приостановлен',
+  blocked: 'Заблокирован',
+} as const;
+export type SupplierStatusId = keyof typeof SUPPLIER_STATUS_LABEL;
+/** Кабинет, API и фиды работают. На витрине — только active */
+export const SUPPLIER_WORKS = ['active', 'paused'] as const;
+export const supplierWorks = (status: string) => (SUPPLIER_WORKS as readonly string[]).includes(status);
+
+/** from — статус, который видел сотрудник: если его уже сменили, решение принимается заново */
+export const supplierStatusSchema = z
+  .object({
+    from: z.enum(['pending', 'active', 'paused', 'blocked']),
+    to: z.enum(['active', 'paused', 'blocked']),
+    reason: z.string().trim().max(500, 'До 500 символов').optional().default(''),
+  })
+  .refine((v) => v.from !== v.to, { path: ['to'], message: 'Статус уже такой' })
+  .refine((v) => v.to === 'active' || v.reason.length >= 3, { path: ['reason'], message: 'Укажите причину' });
+export type SupplierStatusInput = z.infer<typeof supplierStatusSchema>;
+
+/** Ставка НДС в чеке: код ЮKassa → название. Расчётные ставки (5/105, 22/122…) и отменённые 20% не предлагаем */
+export const VAT_LABEL: Record<number, string> = { 1: 'Без НДС', 2: '0%', 7: '5%', 8: '7%', 3: '10%', 11: '22%' };
+export const VAT_CODES = [1, 2, 7, 8, 3, 11];
+
+export const supplierTermsSchema = z.object({
+  commissionPct: z.coerce
+    .number({ error: 'Комиссия — число' })
+    .min(0, 'Комиссия — от 0%')
+    .max(30, 'Комиссия — до 30%')
+    .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, 'Не больше двух знаков после запятой'),
+  vatCode: z.coerce.number().refine((v) => VAT_CODES.includes(v), 'Выберите ставку НДС'),
+  /** Что показывала форма: условия мог сменить другой сотрудник */
+  was: z.object({ commissionBp: z.number().int(), vatCode: z.number().int() }),
+});
+export type SupplierTermsInput = z.infer<typeof supplierTermsSchema>;
+
+export const supplierRequisitesSchema = z
+  .object({
+    legalName: z.string().trim().min(2, 'Укажите название').max(200),
+    inn: innSchema,
+    kpp: z.string().trim().regex(/^(\d{9})?$/, 'КПП — 9 цифр').optional().default(''),
+    contactName: z.string().trim().min(2, 'Укажите контактное лицо').max(120),
+    contactPhone: phoneSchema,
+    contactEmail: emailSchema,
+  })
+  .refine((v) => v.inn.length !== 12 || !v.kpp, { path: ['kpp'], message: 'У ИП нет КПП' });
+export type SupplierRequisitesInput = z.infer<typeof supplierRequisitesSchema>;
+
 /** Профиль и склад поставщика (ТЗ §7.9). */
 export const supplierSettingsSchema = z.object({
   description: z.string().trim().max(500).optional().default(''),

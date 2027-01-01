@@ -52,6 +52,7 @@ export const NOTIFY_EVENTS = {
   import_report: 'Отчёты импорта',
   promotion: 'Акции платформы',
   review: 'Новые отзывы на товары',
+  account: 'Статус кабинета, условия и реквизиты',
 } as const;
 export type NotifyEvent = keyof typeof NOTIFY_EVENTS;
 
