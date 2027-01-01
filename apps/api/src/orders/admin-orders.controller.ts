@@ -1,11 +1,12 @@
-import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, ParseUUIDPipe, Post, Query } from '@nestjs/common';
-import { reasonSchema, returnApproveSchema, type ReturnApproveInput } from '@aesculap/shared';
+import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
+import { addressEditSchema, orderNoteSchema, reasonSchema, recipientEditSchema, returnApproveSchema, type AddressEditInput, type RecipientEditInput, type ReturnApproveInput } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth.guard';
 import { Area, Roles } from '../auth/roles.guard';
 import { ZodPipe } from '../common/zod.pipe';
 import { AdminOrdersService } from './admin-orders.service';
+import { OrderSupportService } from './order-support.service';
 import { ReturnsService } from './returns.service';
 
 /** handedOver — что видел сотрудник: СДЭК мог принять посылку, пока карточка была открыта */
@@ -30,6 +31,7 @@ export class AdminOrdersController {
   constructor(
     private readonly svc: AdminOrdersService,
     private readonly returns: ReturnsService,
+    private readonly support: OrderSupportService,
   ) {}
 
   @Get()
@@ -106,5 +108,39 @@ export class AdminOrdersController {
   @HttpCode(200)
   sync(@Param('number') number: string, @CurrentUser() admin: User) {
     return this.svc.syncPayment(number, admin);
+  }
+
+  @Put(':number/recipient')
+  async recipient(@Param('number') number: string, @Body(new ZodPipe(recipientEditSchema)) body: RecipientEditInput, @CurrentUser() admin: User) {
+    await this.support.recipient(number, body, admin);
+    return this.svc.view(number);
+  }
+
+  @Put(':number/shipments/:no/address')
+  async address(@Param('number') number: string, @Param('no', ParseIntPipe) no: number, @Body(new ZodPipe(addressEditSchema)) body: AddressEditInput, @CurrentUser() admin: User) {
+    await this.support.address(number, no, body, admin);
+    return this.svc.view(number);
+  }
+
+  @Post(':number/shipments/:no/refresh')
+  @HttpCode(200)
+  async refresh(@Param('number') number: string, @Param('no', ParseIntPipe) no: number, @CurrentUser() admin: User) {
+    await this.support.refresh(number, no, admin);
+    return this.svc.view(number);
+  }
+
+  /** id — из списка писем в карточке: событие отправления или «paid» */
+  @Post(':number/letters/:id/resend')
+  @HttpCode(200)
+  async resend(@Param('number') number: string, @Param('id') id: string, @CurrentUser() admin: User) {
+    await this.support.resend(number, id, admin);
+    return this.svc.view(number);
+  }
+
+  @Post(':number/notes')
+  @HttpCode(200)
+  async note(@Param('number') number: string, @Body(new ZodPipe(orderNoteSchema)) body: { text: string }, @CurrentUser() admin: User) {
+    await this.support.note(number, body.text, admin);
+    return this.svc.view(number);
   }
 }

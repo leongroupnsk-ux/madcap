@@ -254,8 +254,8 @@ export class RefundsService implements OnApplicationBootstrap {
     });
   }
 
-  /** Сотрудник проверил кабинет: деньги остановленного возврата уже вернулись там. Запроса в платёжку не будет. */
-  async settledByHand(id: string): Promise<void> {
+  /** Сотрудник проверил кабинет: деньги остановленного возврата уже вернулись там. Запроса в платёжку не будет. also — запись в журнал вместе с решением */
+  async settledByHand(id: string, also: (tx: Prisma.TransactionClient) => Promise<void>): Promise<void> {
     const r = await this.prisma.refund.findUniqueOrThrow({ where: { id } });
     await this.prisma.$transaction(async (tx) => {
       await this.lockOrder(tx, r.orderId);
@@ -266,6 +266,7 @@ export class RefundsService implements OnApplicationBootstrap {
       });
       if (!done.count) throw new ConflictException({ message: 'Состояние возврата изменилось — обновите страницу' });
       if (request?.payout) await tx.payout.create({ data: { ...request.payout, kind: 'refund' } });
+      await also(tx);
     });
   }
 

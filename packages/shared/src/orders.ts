@@ -21,29 +21,40 @@ export const recipientSchema = z.object({
   phone,
   email: z.string().trim().email('Проверьте email'),
 });
+/** Правка из карточки заказа: приходит только то, что меняют */
+export const recipientEditSchema = recipientSchema.partial();
+export type RecipientEditInput = z.infer<typeof recipientEditSchema>;
 
 /** В СДЭК уходит 255 символов, и первыми — подъезд с домофоном, если не поместились в адрес: столько комментария курьер увидит всегда */
 export const COURIER_COMMENT_MAX = 150;
 
-export const addressSchema = z
-  .object({
-    type: z.enum(['pvz', 'courier']),
-    cityCode: z.number().int().positive(),
-    city: z.string().trim().min(1).max(120),
-    street: z.string().trim().max(200).optional(),
-    flat: z.string().trim().max(20).optional(),
-    intercom: z.string().trim().max(20).optional(),
-    entrance: z.string().trim().max(20).optional(),
-    floor: z.string().trim().max(20).optional(),
-    comment: z.string().trim().max(COURIER_COMMENT_MAX, `Комментарий — до ${COURIER_COMMENT_MAX} символов`).optional(),
-    pvzCode: z.string().trim().max(40).optional(),
-    pvzAddress: z.string().trim().max(300).optional(),
-  })
-  .superRefine((a, ctx) => {
-    if (a.type === 'courier' && !a.street) ctx.addIssue({ code: 'custom', path: ['street'], message: 'Укажите улицу и дом' });
-    if (a.type === 'pvz' && !a.pvzCode) ctx.addIssue({ code: 'custom', path: ['pvzCode'], message: 'Выберите пункт выдачи' });
-  });
+const addressFields = z.object({
+  type: z.enum(['pvz', 'courier']),
+  cityCode: z.number().int().positive(),
+  city: z.string().trim().min(1).max(120),
+  street: z.string().trim().max(200).optional(),
+  flat: z.string().trim().max(20).optional(),
+  intercom: z.string().trim().max(20).optional(),
+  entrance: z.string().trim().max(20).optional(),
+  floor: z.string().trim().max(20).optional(),
+  comment: z.string().trim().max(COURIER_COMMENT_MAX, `Комментарий — до ${COURIER_COMMENT_MAX} символов`).optional(),
+  pvzCode: z.string().trim().max(40).optional(),
+  pvzAddress: z.string().trim().max(300).optional(),
+});
+/** Чего не хватает адресу: поле и подсказка */
+export const addressGap = (a: { type: string; street?: string; pvzCode?: string }) =>
+  a.type === 'courier' && !a.street ? { field: 'street', message: 'Укажите улицу и дом' } : a.type === 'pvz' && !a.pvzCode ? { field: 'pvzCode', message: 'Выберите пункт выдачи' } : null;
+export const addressSchema = addressFields.superRefine((a, ctx) => {
+  const gap = addressGap(a);
+  if (gap) ctx.addIssue({ code: 'custom', path: [gap.field], message: gap.message });
+});
 export type AddressInput = z.infer<typeof addressSchema>;
+/** Правка из карточки заказа. Города и способа доставки здесь нет: от них зависит цена заказа */
+export const addressEditSchema = addressFields.omit({ type: true, cityCode: true, city: true, pvzAddress: true });
+export type AddressEditInput = z.infer<typeof addressEditSchema>;
+
+export const ORDER_NOTE_MAX = 2000;
+export const orderNoteSchema = z.object({ text: z.string().trim().min(1, 'Напишите заметку').max(ORDER_NOTE_MAX, `Заметка — до ${ORDER_NOTE_MAX} символов`) });
 
 export const checkoutSchema = z.object({
   recipient: recipientSchema,
@@ -79,6 +90,7 @@ export const SHIPMENT_STATUS_LABEL: Record<string, string> = {
 export const SHIPMENT_EVENT_LABEL: Record<string, string> = {
   ...SHIPMENT_STATUS_LABEL,
   track: 'Трек-номер',
+  recipient_changed: 'Данные получателя изменены',
   waybill: 'Накладная СДЭК',
   waybill_dropped: 'Накладная СДЭК удалена',
   sent_anyway: 'СДЭК везёт отменённую посылку',
@@ -162,7 +174,7 @@ export const RETURN_STATUS_LABEL: Record<string, string> = {
   refunded: 'Деньги возвращены',
   rejected: 'Отклонён',
   disputed: 'Решает поддержка',
-  cancelled: 'Отменён покупателем',
+  cancelled: 'Отменён',
 };
 /** Заявка открыта: вторую по тому же отправлению подать нельзя */
 export const OPEN_RETURN = ['requested', 'approved', 'sent', 'received', 'disputed'];

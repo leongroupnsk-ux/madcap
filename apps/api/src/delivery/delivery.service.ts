@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { RedisService } from '../common/redis.service';
 import { DELIVERY_PROVIDER, type City, type DeliveryProvider, type Parcel, type Point, type Quote } from './delivery.provider';
 
@@ -46,6 +46,13 @@ export class DeliveryService {
 
   points(cityCode: number): Promise<Point[]> {
     return this.cached(`dlv:${this.provider.name}:points:${cityCode}`, 3600, () => this.provider.points(cityCode));
+  }
+
+  /** Пункт, который выбрал человек: он должен быть в том городе, по которому посчитан тариф. Адрес берём из СДЭК, а не из запроса */
+  async point(cityCode: number, city: string, code: string): Promise<Point> {
+    const point = (await this.points(cityCode)).find((p) => p.code === code);
+    if (!point) throw new BadRequestException({ message: `Пункт выдачи не найден в городе ${city} — выберите его заново` });
+    return point;
   }
 
   quote(from: number, to: number, parcel: Parcel): Promise<Quote[]> {

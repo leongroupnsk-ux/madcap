@@ -7,16 +7,20 @@ export type Parcel = { weightG: number; lengthCm: number; widthCm: number; heigh
 /** Цена — в копейках, вместе со страховым сбором и НДС; сроки — в календарных днях */
 export type Quote = { type: 'pvz' | 'courier'; tariffCode: number; price: number; periodMin: number; periodMax: number };
 
-export type CreateDeliveryOrder = {
+/** Кому и куда везти — эту часть заказа можно менять, пока СДЭК не принял посылку */
+export type DeliveryDestination = {
+  to: { type: 'pvz' | 'courier'; cityCode: number; pvzCode?: string | null; address?: string };
+  /** Что курьеру нужно знать, чтобы войти: домофон, пожелания покупателя */
+  comment?: string;
+  recipient: { name: string; phone: string; email: string };
+};
+
+export type CreateDeliveryOrder = DeliveryDestination & {
   /** Наш номер отправления: «100001-2» */
   number: string;
   tariffCode: number;
   /** Пункт СДЭК, куда поставщик сдаёт посылку */
   shipmentPoint: string;
-  to: { type: 'pvz' | 'courier'; cityCode: number; pvzCode?: string | null; address?: string };
-  /** Что курьеру нужно знать, чтобы войти: домофон, пожелания покупателя */
-  comment?: string;
-  recipient: { name: string; phone: string; email: string };
   seller: { name: string; inn: string; phone: string };
   parcel: Parcel;
   items: { name: string; sku: string; price: number; qty: number; weightG: number }[];
@@ -47,6 +51,12 @@ export type DeliveryOrderRemoval = 'removed' | 'pending' | 'taken';
 /** Проверка заказа СДЭК идёт уже после ответа на создание: pending — ещё не закончена */
 export type DeliveryOrderCheck = { state: 'ok' | 'pending' } | { state: 'invalid'; reason: string };
 
+/**
+ * Итог правки: pending — СДЭК ещё думает, taken — посылка уже принята, gone — заказа больше нет,
+ * moved — правка прошла, но СДЭК сам выбрал другой пункт: этот посылку не примет.
+ */
+export type DeliveryOrderUpdate = { state: 'updated' | 'pending' | 'taken' | 'gone' } | { state: 'invalid'; reason: string } | { state: 'moved'; point: string };
+
 /** Ошибки методов: ExternalUnavailable — итог неизвестен (таймаут, 5xx, мусор в ответе), ExternalRefused — явный отказ. */
 export interface DeliveryProvider {
   readonly name: 'fake' | 'cdek';
@@ -56,6 +66,8 @@ export interface DeliveryProvider {
   createOrder(input: CreateDeliveryOrder): Promise<{ uuid: string }>;
   /** Итог проверки созданного заказа; ждёт её недолго */
   checkOrder(uuid: string): Promise<DeliveryOrderCheck>;
+  /** Заменить получателя и адрес. Повторять безопасно: уходит всё целиком, а не только изменённое */
+  updateOrder(uuid: string, input: DeliveryDestination): Promise<DeliveryOrderUpdate>;
   /** Удалить заказ — можно, пока СДЭК не принял посылку. Уже удалённый — тоже removed */
   deleteOrder(uuid: string): Promise<DeliveryOrderRemoval>;
   /** Заказ по нашему номеру отправления — если ответ на создание не дошёл; null — такого нет */

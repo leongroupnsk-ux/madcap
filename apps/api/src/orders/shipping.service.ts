@@ -8,7 +8,7 @@ import { PrismaService } from '../common/prisma.service';
 import { StockService } from '../common/stock.service';
 import { config } from '../config';
 import { readCdekStatus } from '../delivery/cdek-statuses';
-import type { DeliveryOrderState } from '../delivery/delivery.provider';
+import type { DeliveryDestination, DeliveryOrderState } from '../delivery/delivery.provider';
 import { DeliveryService, parcelOf } from '../delivery/delivery.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ShipmentNewsService } from './shipment-news.service';
@@ -64,6 +64,20 @@ export function courierAddress(a: Address): { address: string; comment?: string 
   return { address: fits ? all : place, comment: [!fits && enter, a.comment].filter(Boolean).join('. ') || undefined };
 }
 
+type Recipient = Pick<Order, 'recipientName' | 'recipientPhone' | 'recipientEmail'>;
+/** Кому и куда везёт СДЭК: в новой накладной и при правке прежней — одинаково */
+export function destinationOf(s: Pick<Shipment, 'deliveryType' | 'cityCode' | 'pvzCode' | 'addressJson'>, r: Recipient): DeliveryDestination {
+  const door = s.deliveryType === 'courier' ? courierAddress((s.addressJson ?? {}) as Address) : null;
+  return {
+    to: { type: s.deliveryType, cityCode: s.cityCode, pvzCode: s.pvzCode, address: door?.address },
+    comment: door?.comment,
+    recipient: { name: r.recipientName, phone: r.recipientPhone, email: r.recipientEmail },
+  };
+}
+
+/** Накладную прямо сейчас создают: данные для неё уже могли уйти в СДЭК */
+export const waybillBusy = (s: Pick<Shipment, 'cdekUuid' | 'waybillAskedAt'>) => !s.cdekUuid && s.waybillAskedAt !== null && Date.now() - s.waybillAskedAt.getTime() < WAYBILL_BUSY_MS;
+
 /** Посылка: заказ в СДЭК, его статусы, удаление при отмене и сроки отгрузки (ТЗ §10). */
 @Injectable()
 export class ShippingService implements OnModuleInit {
@@ -109,29 +123,28 @@ export class ShippingService implements OnModuleInit {
    * Заказ в СДЭК ровно один. Идентификатор сохраняется сразу после ответа; ответ не дошёл — следующая попытка сначала
    * ищет заказ по нашему номеру. Второй одновременный запрос получает отказ, пока первый не закончился.
    */
-  private async createCdekOrder(s: WithOrder): Promise<string> {
+  private async createCdekOrder(known: WithOrder): Promise<string> {
     const provider = this.delivery.provider;
     const now = new Date();
-    const busy = s.waybillAskedAt && now.getTime() - s.waybillAskedAt.getTime() < WAYBILL_BUSY_MS;
     // Прежняя отметка — в условии: из двух одновременных запросов дальше пройдёт один
-    const taken = busy ? { count: 0 } : await this.prisma.shipment.updateMany({ where: { id: s.id, status: 'packed', cdekUuid: null, waybillAskedAt: s.waybillAskedAt }, data: { waybillAskedAt: now } });
+    const taken = waybillBusy(known) ? { count: 0 } : await this.prisma.shipment.updateMany({ where: { id: known.id, status: 'packed', cdekUuid: null, waybillAskedAt: known.waybillAskedAt }, data: { waybillAskedAt: now } });
     if (!taken.count) throw new ConflictException({ message: 'Накладная уже создаётся — обновите страницу через минуту' });
-    const number = `${s.order.number}-${s.no}`;
+    const number = `${known.order.number}-${known.no}`;
     let uuid: string | null = null;
     let asked = false;
     try {
-      if (s.waybillAskedAt) uuid = await provider.findOrder(number);
-      if (!uuid) {
+      // Заново, после отметки: пока поставщик смотрел на заказ, поддержка могла изменить получателя. Дальше отметка правок не пустит
+      const s = await this.prisma.shipment.findUniqueOrThrow({ where: { id: known.id }, include: { items: true, order: true, supplier: true } });
+      if (known.waybillAskedAt) uuid = await provider.findOrder(number);
+      if (uuid) await this.renewFound(s, uuid);
+      else {
         asked = true;
-        const door = s.deliveryType === 'courier' ? courierAddress(s.addressJson as Address) : null;
         uuid = (
           await provider.createOrder({
             number,
             tariffCode: s.tariffCode,
             shipmentPoint: s.supplier.cdekShipmentPoint ?? '',
-            to: { type: s.deliveryType, cityCode: s.cityCode, pvzCode: s.pvzCode, address: door?.address },
-            comment: door?.comment,
-            recipient: { name: s.order.recipientName, phone: s.order.recipientPhone, email: s.order.recipientEmail },
+            ...destinationOf(s, s.order),
             seller: { name: s.supplier.legalName, inn: s.supplier.inn, phone: s.supplier.contactPhone ?? '' },
             parcel: parcelOf(s.items),
             items: s.items.map((i) => ({ name: `${i.title}, ${i.size}`, sku: i.sku, price: i.price, qty: i.qty, weightG: i.weightG })),
@@ -142,14 +155,23 @@ export class ShippingService implements OnModuleInit {
       // Нет ответа на создание — заказ мог появиться в СДЭК не сразу: отметка держит повтор полторы минуты, потом ищем
       // его по номеру. Явный отказ — заказа нет, поправить данные и повторить можно тут же
       const unknown = asked && !(e instanceof ExternalRefused);
-      const free = unknown ? now : asked && !s.waybillAskedAt ? null : SEARCH_FIRST;
-      await this.prisma.shipment.updateMany({ where: { id: s.id, cdekUuid: null }, data: { waybillAskedAt: free } });
+      const free = unknown ? now : asked && !known.waybillAskedAt ? null : SEARCH_FIRST;
+      await this.prisma.shipment.updateMany({ where: { id: known.id, cdekUuid: null }, data: { waybillAskedAt: free } });
       throw e;
     }
-    await this.prisma.shipment.update({ where: { id: s.id }, data: { cdekUuid: uuid, cdekStatus: null, events: { create: { status: 'waybill', note: 'Создана накладная СДЭК' } } } });
+    await this.prisma.shipment.update({ where: { id: known.id }, data: { cdekUuid: uuid, cdekStatus: null, events: { create: { status: 'waybill', note: 'Создана накладная СДЭК' } } } });
     // Пока СДЭК отвечал, заказ отменили: накладной ещё не было, и отмена её не удалила
-    await this.dropCancelled(s.id);
+    await this.dropCancelled(known.id);
     return uuid;
+  }
+
+  /** Нашли заказ, ответ о котором когда-то не дошёл. Если получателя с тех пор меняли, в СДЭК остались прежние данные */
+  private async renewFound(s: WithOrder, uuid: string) {
+    if (!(await this.prisma.shipmentEvent.count({ where: { shipmentId: s.id, status: 'recipient_changed' } }))) return;
+    const r = await this.delivery.provider.updateOrder(uuid, destinationOf(s, s.order));
+    if (r.state === 'pending') throw new ConflictException({ message: 'СДЭК ещё проверяет новые данные получателя. Повторите через минуту' });
+    if (r.state === 'invalid') throw new BadGatewayException({ message: `СДЭК не принял новые данные получателя: ${r.reason}` });
+    if (r.state === 'moved') throw new BadGatewayException({ message: 'Пункт выдачи из заказа не может принять эту посылку. Напишите в поддержку: она выберет с покупателем другой' });
   }
 
   /** Накладной больше нет: отправление ждёт новой */
@@ -185,6 +207,12 @@ export class ShippingService implements OnModuleInit {
   async sync(shipmentId: string) {
     const s = await this.prisma.shipment.findUnique({ where: { id: shipmentId } });
     if (s?.cdekUuid) await this.readStatus(s);
+  }
+
+  /** Всё, что опрос делает с одной посылкой: статус, а у отменённой — ещё и удаление накладной, если оно не дошло. Принятую sync уже отметил, её удалять поздно */
+  async refresh(shipmentId: string) {
+    await this.sync(shipmentId);
+    await this.removeCancelled(shipmentId);
   }
 
   private async readStatus(s: Shipment) {
@@ -348,7 +376,7 @@ export class ShippingService implements OnModuleInit {
   /** Опрос раз в час — на случай потерянных вебхуков СДЭК. */
   async pollAll() {
     // Все, а не первые сколько-то: иначе посылка с потерянным вебхуком могла бы не попасть в опрос никогда
-    const find = (where: Prisma.ShipmentWhereInput) => this.prisma.shipment.findMany({ where: { cdekUuid: { not: null }, ...where }, select: { id: true, status: true }, orderBy: { id: 'asc' } });
+    const find = (where: Prisma.ShipmentWhereInput) => this.prisma.shipment.findMany({ where: { cdekUuid: { not: null }, ...where }, select: { id: true }, orderBy: { id: 'asc' } });
     const rows = [
       ...(await find({ status: { in: ['packed', 'handed_over', 'in_transit', 'ready_for_pickup', 'returning'] } })),
       ...(await find({ status: { in: CLOSED }, handedOverAt: null, cdekRemovedAt: null, updatedAt: { gt: new Date(Date.now() - WATCH_CANCELLED_MS) } })),
@@ -359,12 +387,7 @@ export class ShippingService implements OnModuleInit {
         NOT: [{ events: { some: { status: 'returned' } } }, { events: { some: { status: 'delivered_anyway' }, none: { status: 'delivered_partial' } } }],
       })),
     ];
-    const step = async (r: { id: string; status: ShipmentStatus }) => {
-      await this.sync(r.id);
-      // Удаление при отмене не дошло — повторяем; принятую посылку sync уже отметил, её удалять поздно
-      if (CLOSED.includes(r.status)) await this.removeCancelled(r.id);
-    };
-    const all = await eachUntilOutage(rows, step, (r, e) => this.logger.warn(`sync ${r.id}: ${e.message}`));
+    const all = await eachUntilOutage(rows, (r) => this.refresh(r.id), (r, e) => this.logger.warn(`sync ${r.id}: ${e.message}`));
     if (!all) this.logger.warn('СДЭК не отвечает, статусы дочитаем при следующем опросе');
     return rows.length;
   }
