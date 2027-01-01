@@ -103,9 +103,11 @@ function MenuEditor({ items, sections, errors, onChange }: { items: MenuItem[]; 
             {errors[`menu.${i}.label`] && <div style={ERR}>{errors[`menu.${i}.label`]}</div>}
           </div>
           <div style={{ flex: '2 1 200px' }}>
-            <input className={s.input} style={{ width: '100%' }} value={m.href} onChange={(e) => set(i, { href: e.target.value })} aria-label={`Ссылка пункта ${i + 1}`} placeholder="/catalog/halaty" />
+            <input className={s.input} style={{ width: '100%' }} value={m.href} onChange={(e) => set(i, { href: e.target.value })} aria-label={`Ссылка пункта ${i + 1}`} aria-describedby={`menu-hint-${i}`} placeholder="/catalog/halaty" />
             {errors[`menu.${i}.href`] && <div style={ERR}>{errors[`menu.${i}.href`]}</div>}
-            {menuHint(m.href, sections) && <div className={s.muted}>{menuHint(m.href, sections)}</div>}
+            <div id={`menu-hint-${i}`} className={s.muted}>
+              {menuHint(m.href, sections)}
+            </div>
           </div>
           <select className={s.input} value={m.tone} onChange={(e) => set(i, { tone: e.target.value as MenuItem['tone'] })} aria-label={`Цвет пункта ${i + 1}`}>
             {Object.entries(TONES).map(([v, l]) => (
