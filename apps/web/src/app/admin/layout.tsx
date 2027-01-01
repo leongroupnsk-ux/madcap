@@ -17,8 +17,8 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   // Обязательная 2FA не включена — вся админка, кроме страницы её настройки, закрыта (сервер отвечает twofa_setup_required)
   const setupOnly = Boolean(user.twofaSetupRequired);
   if (setupOnly && (await headers()).get('x-pathname') !== '/admin/security') redirect('/admin/security');
-  // Счётчик непрочитанных у «Заявки премиум» AdminNav запрашивает сам (GET /admin/premium/unread)
-  const items = NAV.filter((n) => !setupOnly && canAccess(user.staffRole, n.area)).map(({ href, label }) => ({ href, label }));
+  // Сами числа у пунктов AdminNav запрашивает из браузера (GET /admin/badges)
+  const items = NAV.filter((n) => !setupOnly && canAccess(user.staffRole, n.area)).map(({ href, label, badge }) => ({ href, label, badge }));
   return (
     <div className={sh.shell}>
       <AdminNav items={items} />

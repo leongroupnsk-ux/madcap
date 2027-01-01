@@ -158,7 +158,7 @@ describe('контакты поддержки', () => {
       const plain = await sendAll();
       await save(CONTACTS).expect(200);
       const sent = await sendAll();
-      expect(keys.filter(internal).sort()).toEqual(['auth.staff_invite', 'premium.lead_manager', 'premium.lead_message', 'system.alert']);
+      expect(keys.filter(internal).sort()).toEqual(['auth.staff_invite', 'premium.lead_manager', 'premium.lead_message', 'staff.signal', 'system.alert']);
       for (const k of keys) expect(sent[k], k).toEqual(internal(k) ? plain[k] : { ...plain[k], text: `${plain[k]!.text}\n\n${FOOT}`, replyTo: CONTACTS.email });
       // Просим ответить на письмо — значит, ответ дойдёт
       const asks = keys.filter((k) => /ответьте на (это |наше )?письмо/i.test(sent[k]!.text));

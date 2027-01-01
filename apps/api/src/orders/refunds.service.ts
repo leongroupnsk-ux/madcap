@@ -233,7 +233,8 @@ export class RefundsService implements OnApplicationBootstrap {
     const number = await this.orderNumber(r);
     await this.alerts.send(
       `Возврат по заказу ${number} засчитан по кабинету ЮKassa (${r.id.slice(0, 8)})`,
-      `Возврат ${formatRub(r.amount)} (${r.reason}) не проходил, а в кабинете нашёлся возврат ${found.id} на ту же сумму. Второй раз деньги не отправлены.\nПроверьте, что он за эти вещи. Если за другие — оформите возврат в карточке заказа.`,
+      `Возврат ${formatRub(r.amount)} не проходил, а в кабинете нашёлся возврат ${found.id} на ту же сумму. Второй раз деньги не отправлены.\nПроверьте, что он за эти вещи. Если за другие — оформите возврат в карточке заказа.`,
+      { event: 'order_problem', link: `/admin/orders/${number}` },
     );
   }
 
@@ -400,7 +401,8 @@ export class RefundsService implements OnApplicationBootstrap {
   private async alert(r: Refund, what: string, hint: string, state = 'не прошёл') {
     const number = await this.orderNumber(r);
     // Номер возврата — в теме: одинаковые темы дежурному не повторяются, а возвратов у заказа бывает несколько
-    await this.alerts.send(`Возврат по заказу ${number} ${state} (${r.id.slice(0, 8)})`, `Возврат ${formatRub(r.amount)} (${r.reason}) ${what}\n${hint}`);
+    // Причину не пересказываем: в ней бывают слова покупателя
+    await this.alerts.send(`Возврат по заказу ${number} ${state} (${r.id.slice(0, 8)})`, `Возврат ${formatRub(r.amount)} ${what}\n${hint}`, { event: 'order_problem', link: `/admin/orders/${number}` });
   }
 
   /** Раз в минуту: отправить ждущие возвраты и перечитать принятые */

@@ -85,8 +85,9 @@ export class MailTemplatesService implements OnModuleInit {
   /**
    * Письмо через очередь: запрос его не ждёт, а сбой почты до часа письмо переживает. Ошибок не бросает — письмо не
    * должно отменять уже сделанное. Записи в очереди не хранятся: в письмах бывают ссылки входа и личные данные.
+   * false — письмо не ушло и само не уйдёт: ни очередь, ни почта его не приняли.
    */
-  async later<K extends MailTemplateKey>(key: K, to: string, vars: MailVars<K>, opts: { headers?: Record<string, string> } = {}): Promise<void> {
+  async later<K extends MailTemplateKey>(key: K, to: string, vars: MailVars<K>, opts: { headers?: Record<string, string> } = {}): Promise<boolean> {
     try {
       const mail: Mail = { to, ...(await this.signed(key, await this.render(key, vars))), headers: opts.headers };
       await this.jobs.enqueue('mail.send', mail, { attempts: MAIL_ATTEMPTS, backoffMs: MAIL_BACKOFF_MS, drop: true }).catch(async (e: Error) => {
@@ -94,8 +95,10 @@ export class MailTemplatesService implements OnModuleInit {
         this.logger.warn(`письмо ${key} мимо очереди: ${e.message}`);
         await this.deliver(mail);
       });
+      return true;
     } catch (e) {
       this.logger.error(`письмо ${key} не отправлено: ${reasonOf(e)}`);
+      return false;
     }
   }
 

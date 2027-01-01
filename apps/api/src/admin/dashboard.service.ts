@@ -3,9 +3,9 @@ import { MODERATION_SLA_HOURS } from '@aesculap/shared';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
-import { problemWhere } from '../orders/return-view';
+import { QueuesService } from './queues.service';
 
-export const DASHBOARD_CACHE_KEY = 'admin:dashboard:v1';
+export const DASHBOARD_CACHE_KEY = 'admin:dashboard:v2';
 const CACHE_TTL = 300;
 /** Правка снятого с витрины товара решения не ждёт: проверяется вся карточка. То же условие у очереди — products/moderation-rules.ts PENDING_REVISION */
 const REVISIONS = Prisma.sql`FROM product_revisions r JOIN products p ON p.id = r."productId" WHERE r.status = 'pending' AND p."moderationStatus" IN ('published', 'hidden')`;
@@ -28,6 +28,7 @@ export class DashboardService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
+    private readonly waiting: QueuesService,
   ) {}
 
   async get(fresh = false) {
@@ -177,23 +178,19 @@ export class DashboardService {
     return { product: num(r.product), content: num(r.content), review: num(r.review) };
   }
 
-  /** Очереди «требуют внимания» — те же условия, что у фильтров разделов (заказы «с проблемами» — как фильтр в «Заказах») */
+  /** Очереди «требуют внимания»: числа — как в меню, и ещё три, которых в меню нет отдельно */
   private async queues(now: Date) {
     const day = new Date(now.getTime() - 24 * 3600000);
     const [r] = await this.prisma.$queryRaw<Record<string, unknown>[]>(Prisma.sql`
       SELECT
         (SELECT COUNT(*) FROM shipments WHERE status = 'new' AND "paidAt" < ${day})::int AS unconfirmed,
-        (SELECT COUNT(*) FROM supplier_applications WHERE status = 'new')::int AS applications,
-        ((SELECT COUNT(*) FROM products WHERE "moderationStatus" = 'pending') + (SELECT COUNT(*) ${REVISIONS}))::int AS "moderationProducts",
-        ((SELECT COUNT(*) FROM articles WHERE status = 'pending') + (SELECT COUNT(*) FROM collections WHERE status = 'pending'))::int AS "moderationContent",
-        (SELECT COUNT(*) FROM reviews WHERE status = 'pending')::int AS "moderationReviews",
         (SELECT COUNT(*) FROM premium_leads WHERE status = 'new')::int AS premium,
         (SELECT COUNT(*) FROM return_requests WHERE status = 'disputed')::int AS returns`);
-    const problemOrders = await this.prisma.order.count({ where: { shipments: { some: problemWhere(this.prisma, now) } } });
-    return Object.fromEntries(Object.entries({ ...r, problemOrders }).map(([k, v]) => [k, num(v)])) as Record<
-      'problemOrders' | 'unconfirmed' | 'applications' | 'moderationProducts' | 'moderationContent' | 'moderationReviews' | 'premium' | 'returns',
-      number
-    >;
+    const q = await this.waiting.counts(now);
+    return {
+      problemOrders: q.orders, unconfirmed: num(r.unconfirmed), returns: num(r.returns), applications: q.applications, payouts: q.payouts,
+      moderationProducts: q.moderation, moderationContent: q.content, moderationReviews: q.reviews, promotions: q.promotions, stylist: q.stylist, premium: num(r.premium),
+    };
   }
 
   /** Сброс кэша (тесты) */

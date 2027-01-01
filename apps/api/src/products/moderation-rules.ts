@@ -12,6 +12,9 @@ export const takenDown = (p: Pick<Product, 'moderationStatus' | 'publishedAt'>) 
 /** Правка ждёт решения, только пока сам товар опубликован: у снятого модератором проверяется вся карточка */
 export const PENDING_REVISION = { status: 'pending', product: { moderationStatus: { in: LIVE } } } satisfies Prisma.ProductRevisionWhereInput;
 
+/** Отправлен на модерацию раньше before. Отправленные до появления submittedAt ждут с последней правки — так же считает дашборд */
+export const sentBefore = (before: Date) => ({ OR: [{ submittedAt: { lt: before } }, { submittedAt: null, updatedAt: { lt: before } }] }) satisfies Prisma.ProductWhereInput;
+
 /** Что нужно знать о карточке, чтобы принять решение и честно о нём написать */
 export const CARD = {
   supplier: { select: { legalName: true, status: true, payoutStatus: true } },

@@ -5,8 +5,9 @@ import { CARD_WIDTHS, thumbOf, variantKey } from '../common/image-keys';
 import { JobsService } from '../common/jobs.service';
 import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
+import { WAITING } from '../common/waiting';
 import { MediaService } from './media.service';
-import { LIVE, PENDING_REVISION, gapTexts, photosIn, takenDown, versionOf } from './moderation-rules';
+import { LIVE, PENDING_REVISION, gapTexts, photosIn, sentBefore, takenDown, versionOf } from './moderation-rules';
 import { pickText, type RevisionData } from './products.service';
 
 const HOUR = 3_600_000;
@@ -50,11 +51,11 @@ export class ModerationQueueService {
 
   /** Страница очереди: всё, что нужно для решения, не открывая карточку. Запросов к базе столько же и на три товара, и на сотню */
   async list(q: ModerationQuery) {
-    const where: Prisma.ProductWhereInput = { AND: [{ moderationStatus: q.tab === 'new' ? 'pending' : { in: LIVE } }, q.supplierId ? { supplierId: q.supplierId } : {}, found(q.q)] };
+    const where: Prisma.ProductWhereInput = { AND: [q.tab === 'new' ? WAITING.product : { moderationStatus: { in: LIVE } }, q.supplierId ? { supplierId: q.supplierId } : {}, found(q.q)] };
     const before = q.wait ? new Date(Date.now() - q.wait * HOUR) : null;
     const [news, revisions, live, suppliers] = await Promise.all([
-      this.prisma.product.count({ where: { moderationStatus: 'pending' } }),
-      this.prisma.productRevision.count({ where: PENDING_REVISION }),
+      this.prisma.product.count({ where: WAITING.product }),
+      this.prisma.productRevision.count({ where: WAITING.revision }),
       this.prisma.product.count({ where: { moderationStatus: { in: LIVE } } }),
       this.suppliers(q),
     ]);
@@ -69,15 +70,14 @@ export class ModerationQueueService {
         ? await this.prisma.$queryRaw<{ id: string; n: number }[]>`
             SELECT p."supplierId"::text AS id, COUNT(*)::int AS n FROM product_revisions r JOIN products p ON p.id = r."productId"
             WHERE r.status = 'pending' AND p."moderationStatus" IN ('published', 'hidden') GROUP BY 1`
-        : (await this.prisma.product.groupBy({ by: ['supplierId'], where: { moderationStatus: tab === 'new' ? 'pending' : { in: LIVE } }, _count: { _all: true } })).map((r) => ({ id: r.supplierId, n: r._count._all }));
+        : (await this.prisma.product.groupBy({ by: ['supplierId'], where: tab === 'new' ? WAITING.product : { moderationStatus: { in: LIVE } }, _count: { _all: true } })).map((r) => ({ id: r.supplierId, n: r._count._all }));
     const count = new Map(rows.map((r) => [r.id, r.n]));
     const names = await this.prisma.supplier.findMany({ where: { id: { in: [...count.keys(), ...(supplierId ? [supplierId] : [])] } }, select: { id: true, legalName: true }, orderBy: { legalName: 'asc' } });
     return names.map((s) => ({ id: s.id, name: s.legalName, count: count.get(s.id) ?? 0 }));
   }
 
   private async products(tab: 'new' | 'live', where: Prisma.ProductWhereInput, before: Date | null, asked: number) {
-    // Отправленные до появления submittedAt ждут с последней правки — так же считает дашборд
-    if (tab === 'new' && before) where = { AND: [where, { OR: [{ submittedAt: { lt: before } }, { submittedAt: null, updatedAt: { lt: before } }] }] };
+    if (tab === 'new' && before) where = { AND: [where, sentBefore(before)] };
     const total = await this.prisma.product.count({ where });
     const at = place(total, asked);
     const rows = await this.prisma.product.findMany({ where, include: ROW, orderBy: tab === 'new' ? [{ submittedAt: 'asc' }, { id: 'asc' }] : [{ publishedAt: 'desc' }, { id: 'asc' }], ...at.slice });

@@ -153,6 +153,7 @@ export class PrivacyService implements OnApplicationBootstrap {
       this.prisma.address.deleteMany({ where: { userId: user.id } }),
       this.prisma.notification.deleteMany({ where: { userId: user.id } }),
       this.prisma.notificationSetting.deleteMany({ where: { userId: user.id } }),
+      this.prisma.staffNotificationSetting.deleteMany({ where: { userId: user.id } }),
       this.prisma.session.deleteMany({ where: { userId: user.id } }),
       this.prisma.authToken.deleteMany({ where: { userId: user.id } }),
       this.prisma.supplierMember.deleteMany({ where: { userId: user.id } }),

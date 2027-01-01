@@ -375,7 +375,7 @@ export const MAIL_TEMPLATES = {
     group: 'Премиум и стилист',
     internal: true,
     title: 'Премиум-заявка менеджеру',
-    description: 'На ALERT_EMAIL при новой заявке из премиум-капсулы.',
+    description: 'Сотрудникам раздела «Заявки премиум» при новой заявке. Если их нет — на ALERT_EMAIL.',
     vars: { 'lead.name': 'Имя', 'lead.phone': 'Телефон', 'lead.contact': 'Как связаться', capsule: 'Капсула, вариант, размер', items: 'Вещи с ценами (строки)', total: 'Итого', adminUrl: 'Заявка в админке' },
     required: ['adminUrl'],
     sample: {
@@ -399,7 +399,7 @@ export const MAIL_TEMPLATES = {
     group: 'Премиум и стилист',
     internal: true,
     title: 'Премиум-заявка: сообщение клиента',
-    description: 'На ALERT_EMAIL, когда клиент написал в Telegram по заявке (одно письмо, пока сообщения не прочитаны).',
+    description: 'Сотрудникам раздела «Заявки премиум», когда клиент написал в Telegram (одно письмо, пока сообщения не прочитаны). Если их нет — на ALERT_EMAIL.',
     vars: { 'lead.name': 'Имя клиента', 'lead.no': 'Номер заявки', text: 'Текст сообщения', adminUrl: 'Заявка в админке' },
     required: ['adminUrl'],
     sample: { 'lead.name': 'Елена', 'lead.no': '№ 12', text: 'А можно халат на размер больше?', adminUrl: 'https://example.ru/admin/premium/TEST' },
@@ -437,6 +437,20 @@ export const MAIL_TEMPLATES = {
     sample: {},
     subject: 'Фото удалены — {{brand}}',
     text: 'Вы не заходили в аккаунт больше года, поэтому фото из анкеты удалены, как обещано в согласии. Профиль и заказы сохранены.',
+  }),
+  'staff.signal': def({
+    group: 'Сотрудники',
+    internal: true,
+    title: 'Сигнал сотруднику',
+    description: 'Новая заявка поставщика, товары на модерации, возврат, смена реквизитов и другое. Сотрудникам, которым открыт раздел; если их нет — на ALERT_EMAIL.',
+    vars: { title: 'Что случилось', body: 'Подробности (может быть пусто)', link: 'Раздел или карточка в админке', settingsUrl: 'Где выключить лишние сигналы' },
+    required: ['title', 'link'],
+    sample: {
+      title: 'Новая заявка поставщика: ООО «МедТекс»', body: 'Ассортимент: медицинские костюмы и халаты.\nКонтакты — в заявке.',
+      link: 'https://example.ru/admin/applications', settingsUrl: 'https://example.ru/admin/security#notifications',
+    },
+    subject: '[{{brand}}] {{title}}',
+    text: '{{title}}\n\n{{body}}\n\nОткрыть: {{link}}\n\n—\nКакие письма получать: {{settingsUrl}}',
   }),
   'system.alert': def({
     group: 'Система',

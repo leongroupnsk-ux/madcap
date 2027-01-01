@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { RETURN_KIND_LABEL, UNDELIVERED_SHIPMENT, formatRub, type NotifyEvent } from '@aesculap/shared';
+import { RETURN_ANSWER_DAYS, RETURN_KIND_LABEL, UNDELIVERED_SHIPMENT, formatRub, plural, type NotifyEvent, type StaffEvent } from '@aesculap/shared';
 import { AlertService } from '../common/alert.service';
 import { MAIL_TEMPLATES } from '../common/mail-templates';
 import { MailTemplatesService } from '../common/mail-templates.service';
@@ -7,6 +7,7 @@ import { PrismaService } from '../common/prisma.service';
 import { config } from '../config';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NEWS, buyerLetter, letterTopic, newsFacts, stillTrue, type Letter, type News } from './buyer-letters';
+import { APPEALED } from './return-view';
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -77,7 +78,7 @@ export class ShipmentNewsService {
   private async tell(e: News, status: Announced): Promise<unknown> {
     const { s, r, number, closed, paidBack, gone, deadline, money, partly, part, before, refund } = newsFacts(e);
     const supplier = (event: NotifyEvent, title: string, body: string) => this.notifications.notify(s.supplierId, event, { title, body, link: `/supplier/orders/${s.id}` });
-    const support = (subject: string, text: string) => this.alerts.send(subject, `${text}\n${config.webOrigin}/admin/orders/${s.order.number}`);
+    const support = (subject: string, text: string, event: StaffEvent = 'order_problem') => this.alerts.send(subject, text, { event, link: `/admin/orders/${s.order.number}` });
     const payBy = deadline ? `верните деньги до ${deadline}` : 'сразу верните деньги: законный срок уже прошёл';
     /** Деньги вернули за всё, а посылка едет к покупателю: не зовём её забирать, остановить может только поддержка */
     const stop = (where: string) => support(`Деньги возвращены, а посылка ${where}: заказ ${number}`, 'Покупателю вернули деньги за всё отправление. Оформите возврат посылки отправителю в личном кабинете СДЭК.');
@@ -135,7 +136,14 @@ export class ShipmentNewsService {
       }
       case 'return_requested':
         if (!r) return;
-        return supplier('return', `Заявка на возврат по заказу № ${number}`, `${RETURN_KIND_LABEL[r.kind]}: ${r.reason}. К возврату ${formatRub(money)}. Ответьте в течение 3 дней, иначе решит поддержка.`);
+        await supplier('return', `Заявка на возврат по заказу № ${number}`, `${RETURN_KIND_LABEL[r.kind]}: ${r.reason}. К возврату ${formatRub(money)}. Ответьте в течение 3 дней, иначе решит поддержка.`);
+        // Кабинет закрыт, отвечать некому: через минуту заявка перейдёт к поддержке, и письмо будет уже об этом
+        if (s.supplier.status === 'blocked') return;
+        return support(
+          `Новая заявка на возврат: заказ ${number}`,
+          `${RETURN_KIND_LABEL[r.kind]}. К возврату ${formatRub(money)}. Сейчас делать ничего не нужно: сначала отвечает поставщик. Если он промолчит ${RETURN_ANSWER_DAYS} ${plural(RETURN_ANSWER_DAYS, 'день', 'дня', 'дней')}, решать будете вы — придёт отдельное письмо.`,
+          'return_new',
+        );
       case 'return_accepted':
         if (!r || !e.bySupport) return;
         return supplier(
@@ -158,9 +166,15 @@ export class ShipmentNewsService {
         const held = Boolean(e.return?.sentAt || e.return?.receivedAt);
         return supplier('return', `Поддержка вернула деньги по заказу № ${number}`, `Покупателю возвращено ${formatRub(refund.amount)}. Стоимость вещей удержим из ваших выплат, сумма — в разделе «Выплаты».${held ? ' Вещь, в возврате которой отказали, обратно покупателю не отправляйте.' : ''}`);
       }
-      case 'return_disputed':
+      case 'return_disputed': {
         await supplier('return', `Возврат по заказу № ${number} решает поддержка`, `${r?.disputeReason ?? e.note ?? ''}. Если есть что добавить, напишите в поддержку.`);
-        return support(`Возврат по заказу ${number} ждёт вашего решения`, `${r?.disputeReason ?? e.note ?? ''}${r ? `\n${RETURN_KIND_LABEL[r.kind]}: ${r.reason}. К возврату ${formatRub(money)}, ${deadline ? `по закону не позже ${deadline}` : 'законный срок уже прошёл'}.` : ''}`);
+        const why = r?.disputeReason ?? e.note ?? '';
+        return support(
+          `Возврат по заказу ${number} ждёт вашего решения`,
+          `${why.startsWith(APPEALED) ? `${APPEALED} — его слова в карточке заказа` : why}.${r ? `\n${RETURN_KIND_LABEL[r.kind]}. К возврату ${formatRub(money)}, ${deadline ? `по закону не позже ${deadline}` : 'законный срок уже прошёл'}.` : ''}`,
+          'return_dispute',
+        );
+      }
       case 'return_cancelled':
         return supplier('return', `Покупатель отменил возврат по заказу № ${number}`, 'Делать ничего не нужно.');
     }

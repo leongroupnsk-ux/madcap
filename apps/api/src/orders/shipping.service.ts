@@ -49,8 +49,15 @@ function canMove(from: ShipmentStatus, to: ShipmentStatus) {
 /** Отправление в сигнале поддержке: чьё, как позвонить, что открыть */
 const forSupport = (s: { no: number; order: { number: string }; supplier: Supplier; shipBy?: Date | null }) => {
   const by = `${s.supplier.legalName}${s.supplier.status === 'blocked' ? ' (заблокирован)' : ''}${s.supplier.contactPhone ? `, ${s.supplier.contactPhone}` : ''}`;
-  return `${s.order.number}-${s.no}: ${by}${s.shipBy ? `, срок ${dateRu(s.shipBy, {})}` : ''}\n${config.webOrigin}/admin/orders/${s.order.number}`;
+  return `${s.order.number}-${s.no}: ${by}${s.shipBy ? `, срок ${dateRu(s.shipBy, {})}` : ''}`;
 };
+/** Номер заказа или отправления («100123-1») — письмо ведёт в карточку заказа */
+const problem = (number: string) => ({ event: 'order_problem' as const, link: `/admin/orders/${number.replace(/-\d+$/, '')}` });
+/** Один заказ — письмо ведёт сразу в него; у нескольких ссылка при каждом, а общая — на «Требуют внимания» */
+const listed = (rows: Parameters<typeof forSupport>[0][]) =>
+  rows.length === 1
+    ? { text: forSupport(rows[0]!), staff: problem(rows[0]!.order.number) }
+    : { text: rows.map((s) => `${forSupport(s)}\n${config.webOrigin}/admin/orders/${s.order.number}`).join('\n'), staff: { event: 'order_problem' as const, link: '/admin/orders?status=problem' } };
 const andMore = (rows: { no: number; order: { number: string } }[]) => `${rows[0].order.number}-${rows[0].no}${rows.length > 1 ? ` и ещё ${rows.length - 1}` : ''}`;
 
 type WithOrder = Shipment & { items: ShipmentItem[]; order: Order; supplier: Supplier };
@@ -332,7 +339,7 @@ export class ShippingService implements OnModuleInit {
     const number = `${full.order.number}-${s.no}`;
     // Кабинет закрыт: создать новую накладную поставщик не может и о прежней не узнает
     if (full.supplier.status === 'blocked') {
-      return this.alerts.send(`Накладная ${what} в СДЭК, а поставщик заблокирован: заказ ${number}`, `Посылка ещё у поставщика и без новой накладной не уедет. Отмените отправление или верните поставщику доступ.\n${forSupport(full)}`);
+      return this.alerts.send(`Накладная ${what} в СДЭК, а поставщик заблокирован: заказ ${number}`, `Посылка ещё у поставщика и без новой накладной не уедет. Отмените отправление или верните поставщику доступ.\n${forSupport(full)}`, problem(number));
     }
     await this.notifications.notify(s.supplierId, 'order_problem', {
       title: `Накладная по заказу № ${number} ${what} в СДЭК`,
@@ -349,7 +356,8 @@ export class ShippingService implements OnModuleInit {
     if ((st.status !== null || st.acceptedAt) && !s.handedOverAt) await this.sentAnyway(s, at);
     // Отменили после невручения, а СДЭК его отозвал. Прежний код уже заменён новым, поэтому сигнал один
     if (data.cdekStatus && s.cdekStatus && undelivered(readCdekStatus(s.cdekStatus).status ?? '') && ['in_transit', 'ready_for_pickup'].includes(st.status ?? '')) {
-      await this.alerts.send(`Деньги возвращены, а посылка снова едет к покупателю: заказ ${await this.number(s)}`, 'Заказ отменён после невручения, но СДЭК снова везёт посылку. Оформите её возврат отправителю в личном кабинете СДЭК.');
+      const number = await this.number(s);
+      await this.alerts.send(`Деньги возвращены, а посылка снова едет к покупателю: заказ ${number}`, 'Заказ отменён после невручения, но СДЭК снова везёт посылку. Оформите её возврат отправителю в личном кабинете СДЭК.', problem(number));
     }
     if (st.status === 'lost') return this.endParcel(s, 'lost', st.reason ?? undefined);
     if (st.status === 'delivered') {
@@ -373,7 +381,8 @@ export class ShippingService implements OnModuleInit {
       return true;
     });
     if (!first) return;
-    await this.alerts.send(`Отменённый заказ ${await this.number(s)} уехал в СДЭК`, 'Заказ отменён, деньги покупателю возвращаются, а СДЭК принял посылку. Оформите её возврат отправителю в личном кабинете СДЭК.');
+    const number = await this.number(s);
+    await this.alerts.send(`Отменённый заказ ${number} уехал в СДЭК`, 'Заказ отменён, деньги покупателю возвращаются, а СДЭК принял посылку. Оформите её возврат отправителю в личном кабинете СДЭК.', problem(number));
   }
 
   private async number(s: { orderId: string; no: number }) {
@@ -418,7 +427,8 @@ export class ShippingService implements OnModuleInit {
     let reminded = 0;
     const stuck = soon.filter((s) => s.supplier.status === 'blocked');
     if (stuck.length) {
-      await this.alerts.send(`Сегодня последний день отгрузки, а поставщик заблокирован: заказ ${andMore(stuck)}`, `Сам поставщик заказ уже не отправит. Отмените отправление или верните поставщику доступ.\n${stuck.map(forSupport).join('\n')}`);
+      const { text, staff } = listed(stuck);
+      await this.alerts.send(`Сегодня последний день отгрузки, а поставщик заблокирован: заказ ${andMore(stuck)}`, `Сам поставщик заказ уже не отправит. Отмените отправление или верните поставщику доступ.\n${text}`, staff);
     }
     // Отметка — после сообщения: сбой между ними повторит его, а не потеряет
     for (const s of soon) {
@@ -454,7 +464,8 @@ export class ShippingService implements OnModuleInit {
       if (await this.prisma.shipment.count({ where: { id: s.id, ...open } })) missed.push(s);
     }
     if (missed.length) {
-      await this.alerts.send(`Не отгружен в срок заказ ${andMore(missed)}`, `Свяжитесь с поставщиком, при необходимости предупредите покупателя.\n${missed.map(forSupport).join('\n')}`);
+      const { text, staff } = listed(missed);
+      await this.alerts.send(`Не отгружен в срок заказ ${andMore(missed)}`, `Свяжитесь с поставщиком, при необходимости предупредите покупателя.\n${text}`, staff);
     }
     for (const s of missed) {
       await this.notifications.notify(s.supplierId, 'order_overdue', {

@@ -60,6 +60,9 @@ export function returnView(r: ReturnRequest, s: Shipment & { items: ShipmentItem
   };
 }
 
+/** Начало причины спора, дальше — слова покупателя: в письма сотрудникам их не берём, в них бывают имена и телефоны */
+export const APPEALED = 'Покупатель не согласен с отказом';
+
 const hurry = (now: Date) => new Date(now.getTime() - RETURN_HURRY_DAYS * DAY);
 /** Срок денег подходит, а вещь в пути, у поставщика или ждёт его курьера. Не отправил сам покупатель — ждём его */
 export const moneyLate = (now: Date) => ({ createdAt: { lt: hurry(now) }, OR: [{ status: { in: ['sent', 'received'] } }, { status: 'approved', method: 'pickup' }] }) satisfies Prisma.ReturnRequestWhereInput;

@@ -53,6 +53,20 @@ export const STAFF_EVENTS = {
 } as const satisfies Record<string, { label: string; area: StaffArea }>;
 export type StaffEvent = keyof typeof STAFF_EVENTS;
 
+/** Счётчики в меню админки: сколько ждёт решения в разделе. Сотрудник получает только счётчики своих разделов */
+export const STAFF_BADGES = {
+  orders: 'orders',
+  applications: 'suppliers',
+  moderation: 'moderation',
+  content: 'moderation',
+  reviews: 'moderation',
+  stylist: 'stylist',
+  premium: 'premium',
+  promotions: 'promotions',
+  payouts: 'payouts',
+} as const satisfies Record<string, StaffArea>;
+export type StaffBadge = keyof typeof STAFF_BADGES;
+
 export const staffNotificationsSchema = z.object({
   mutedEvents: z.array(z.enum(Object.keys(STAFF_EVENTS) as [StaffEvent, ...StaffEvent[]])).transform((e) => [...new Set(e)]),
 });

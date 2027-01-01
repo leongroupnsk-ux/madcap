@@ -48,7 +48,7 @@ export function Applications({ initial }: { initial: Application[] }) {
           </thead>
           <tbody>
             {apps.map((a) => (
-              <tr key={a.id}>
+              <tr key={a.id} id={a.id}>
                 <td>
                   <b>{a.company}</b>
                   <div className={s.muted}>ИНН {a.inn}</div>

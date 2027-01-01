@@ -1,6 +1,9 @@
 /** Клиентские запросы к API через /api (тот же origin). */
 export type ApiError = { status: number; message: string; errors?: Record<string, string>; code?: string };
 
+/** Событие окна: сотрудник что-то сделал в админке — меню пересчитывает, сколько ждёт решения */
+export const ADMIN_DONE = 'admin:done';
+
 export async function api<T = unknown>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST', extraHeaders?: Record<string, string>): Promise<T> {
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
   const json = body === undefined || isForm ? undefined : { 'Content-Type': 'application/json' };
@@ -11,6 +14,7 @@ export async function api<T = unknown>(path: string, body?: unknown, method = bo
     body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
     credentials: 'same-origin',
   });
+  if (res.ok && method !== 'GET' && path.startsWith('/admin/')) window.dispatchEvent(new Event(ADMIN_DONE));
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

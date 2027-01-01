@@ -3,7 +3,6 @@ import { STAFF_ROLES, platformSettingsSchema, securitySettingsSchema, staffInvit
 import type { Prisma, User } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { randomUUID } from 'node:crypto';
-import { z } from 'zod';
 import { CurrentUser } from '../auth/auth.guard';
 import { AuthService } from '../auth/auth.service';
 import { Area, Roles } from '../auth/roles.guard';
@@ -14,7 +13,7 @@ import { SettingsService } from '../common/settings.service';
 import { ZodPipe } from '../common/zod.pipe';
 import { config } from '../config';
 
-const roleSchema = z.object({ staffRole: z.enum(['owner', 'moderator', 'editor', 'support']) });
+const roleSchema = staffInviteSchema.pick({ staffRole: true });
 
 /** Сотрудники, журнал действий и настройки платформы (ТЗ §8) — только владелец. */
 @Controller('admin/system')
@@ -79,6 +78,8 @@ export class SystemController {
     const u = await this.other(id, admin);
     await this.keepOwner(u.id);
     await this.prisma.user.update({ where: { id }, data: { role: 'buyer', staffRole: null } });
+    // Пригласят снова — выключенные когда-то сигналы не должны молча остаться выключенными
+    await this.prisma.staffNotificationSetting.deleteMany({ where: { userId: id } });
     await this.sessions.destroyAllForUser(id);
     await this.audit.log(admin.id, 'staff.revoke', 'user', id, { email: u.email });
     return this.staff();

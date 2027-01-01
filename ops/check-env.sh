@@ -98,7 +98,7 @@ else
   elif [[ -n "$domain" && "$from" != *"$domain"* ]]; then
     warn "MAIL_FROM не на домене $domain — проверьте SPF/DKIM для домена отправителя"
   fi
-  need ALERT_EMAIL "сбои вебхука ЮKassa и премиум-заявки"
+  need ALERT_EMAIL "сбои вебхука ЮKassa и сигналы, которые некому из сотрудников получить"
 
   # Реквизиты оператора — на страницах /legal/*
   need OPERATOR_NAME "юридические страницы"; need OPERATOR_ADDRESS; need OPERATOR_EMAIL

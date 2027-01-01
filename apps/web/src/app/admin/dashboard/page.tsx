@@ -18,7 +18,7 @@ type Dashboard = {
   days: Day[];
   funnel: { quizStarted: number; quizCompleted: number; capsulesBuilt: number; capsuleToCart: number | null; orders: number; capsuleOrders: number; capsuleShare: number };
   moderation: { slaHours: number; rows: ModRow[] };
-  queues: Record<'problemOrders' | 'unconfirmed' | 'applications' | 'moderationProducts' | 'moderationContent' | 'moderationReviews' | 'premium' | 'returns', number>;
+  queues: Record<'problemOrders' | 'unconfirmed' | 'applications' | 'moderationProducts' | 'moderationContent' | 'moderationReviews' | 'premium' | 'returns' | 'payouts' | 'promotions' | 'stylist', number>;
 };
 
 const dayLabel = (iso: string, opts: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short' }) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('ru-RU', { ...opts, timeZone: 'UTC' });
@@ -154,6 +154,9 @@ export default async function AdminDashboardPage() {
     ['Модерация контента', q.moderationContent, '/admin/content', false],
     ['Модерация отзывов', q.moderationReviews, '/admin/reviews', false],
     ['Премиум-заявки «новые»', q.premium, '/admin/premium', q.premium > 0],
+    ['Реквизиты на проверке', q.payouts, '/admin/payouts', q.payouts > 0],
+    ['Вопросы стилисту', q.stylist, '/admin/stylist', false],
+    ['Заявки на акции', q.promotions, '/admin/promotions', false],
   ];
   const computed = new Date(data.computedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
 
