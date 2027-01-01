@@ -109,7 +109,7 @@ describe('поставщики, товары, модерация', () => {
 
     expect((await sup.post(`/api/supplier/products/${product.id}/submit`).set('Origin', ORIGIN)).body.moderationStatus).toBe('pending');
     const queue = (await admin.get('/api/admin/moderation')).body;
-    expect(queue).toMatchObject([{ kind: 'product', productId: product.id }]);
+    expect(queue).toMatchObject({ counts: { new: 1, revisions: 0, live: 0 }, items: [{ id: product.id, productId: product.id }] });
     expect((await admin.post(`/api/admin/moderation/products/${product.id}/approve`).set('Origin', ORIGIN)).status).toBe(204);
     const live = await prisma.product.findUniqueOrThrow({ where: { id: product.id }, include: { media: true } });
     expect(live.moderationStatus).toBe('published');
@@ -136,8 +136,8 @@ describe('поставщики, товары, модерация', () => {
     expect(live.variants[0].price).toBe(399000);
     expect(live.variants[0].stock).toBe(5);
 
-    const rev = (await admin.get('/api/admin/moderation')).body[0];
-    expect(rev.kind).toBe('revision');
+    const rev = (await admin.get('/api/admin/moderation?tab=revisions')).body.items[0];
+    expect(rev).toMatchObject({ productId: product.id, title: 'Костюм «Хирург Про»' });
     const details = (await admin.get(`/api/admin/moderation/products/${product.id}`)).body;
     expect(details.live.title).toBe('Костюм «Хирург»');
     expect(details.revision.title).toBe('Костюм «Хирург Про»');
@@ -149,7 +149,7 @@ describe('поставщики, товары, модерация', () => {
     const withPhoto = await upload(sup, product.id, 7);
     const newMedia = withPhoto.media.find((m: { approved: boolean }) => !m.approved);
     await sup.put(`/api/supplier/products/${product.id}`).set('Origin', ORIGIN).send({ ...body, title: 'Костюм «Хирург Про»', variants: withPhoto.variants, media: { order: withPhoto.media.map((m: { id: string }) => m.id), mainId: newMedia.id } });
-    const rev2 = (await admin.get('/api/admin/moderation')).body[0];
+    const rev2 = (await admin.get('/api/admin/moderation?tab=revisions')).body.items[0];
     await admin.post(`/api/admin/moderation/revisions/${rev2.id}/reject`).set('Origin', ORIGIN).send({ reason: 'Фото с водяным знаком' });
     expect(await prisma.productMedia.count({ where: { productId: product.id } })).toBe(3);
     const after = (await sup.get(`/api/supplier/products/${product.id}`)).body;

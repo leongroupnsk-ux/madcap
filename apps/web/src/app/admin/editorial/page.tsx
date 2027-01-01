@@ -8,7 +8,7 @@ import { serverApi } from '@/lib/server-api';
 
 export const metadata: Metadata = { title: 'Журнал редакции' };
 
-type Row = { kind: 'article' | 'collection'; id: string; title: string; status: string; products: number; updatedAt: string };
+type Row = { kind: 'article' | 'collection'; id: string; title: string; status: string; takenDown: boolean; rejectReason: string | null; products: number; updatedAt: string };
 const STATUS: Record<string, string> = { draft: 'Черновик', published: 'Опубликовано', pending: 'На модерации', rejected: 'Отклонено' };
 
 /** Материалы от имени площадки (ТЗ §8: «статьи редакции»): автор — площадка, публикация без модерации */
@@ -53,7 +53,8 @@ export default async function EditorialPage() {
                 <td>{r.kind === 'article' ? 'Статья' : 'Подборка'}</td>
                 <td>{r.products}</td>
                 <td>
-                  <Badge status={r.status}>{STATUS[r.status]}</Badge>
+                  <Badge status={r.status}>{r.takenDown ? 'Снято модератором' : STATUS[r.status]}</Badge>
+                  {r.status === 'rejected' && r.rejectReason && <div className={s.muted}>Причина: {r.rejectReason}</div>}
                 </td>
                 <td className={s.muted}>{dateTimeRu(r.updatedAt)}</td>
               </tr>

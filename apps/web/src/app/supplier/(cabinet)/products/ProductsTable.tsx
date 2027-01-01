@@ -2,33 +2,33 @@
 
 import { formatRub } from '@aesculap/shared/format';
 import Link from 'next/link';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
+import { BatchOutcome, type BatchResult } from '@/components/BatchOutcome';
 import { Badge } from '@/components/supplier/Badge';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert, Button, ButtonLink } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api, errorText, isApiError } from '@/lib/api';
+import { useListParams } from '@/lib/useListParams';
 
 type Row = {
   id: string; title: string; brand: string; sku: string; thumbUrl: string | null; priceFrom: number | null; sizes: string;
-  stock: number; moderationStatus: string; hasPendingRevision: boolean; source: 'manual' | 'file' | 'yml';
+  stock: number; moderationStatus: string; takenDown: boolean; rejectReason: string | null; hasPendingRevision: boolean; source: 'manual' | 'file' | 'yml';
 };
 type ListResponse = { total: number; page: number; pages: number; items: Row[] };
 
 const SOURCE = { manual: 'Вручную', file: 'Файл', yml: 'YML-фид' } as const;
 const STATUSES = [
   ['', 'Все'], ['published', 'Опубликованы'], ['pending', 'На модерации'], ['revision', 'Правки на модерации'],
-  ['draft', 'Черновики'], ['rejected', 'Отклонены'], ['hidden', 'Сняты с витрины'], ['out_of_stock', 'Нет в наличии'],
+  ['draft', 'Черновики'], ['rejected', 'Отклонены и сняты модератором'], ['hidden', 'Сняты с витрины'], ['out_of_stock', 'Нет в наличии'],
 ] as const;
 
 export function ProductsTable() {
-  const router = useRouter();
-  const path = usePathname();
-  const params = useSearchParams();
+  const { params, setParam, q, setQ } = useListParams();
   const [data, setData] = useState<ListResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [q, setQ] = useState(params.get('q') ?? '');
+  const [outcome, setOutcome] = useState<(BatchResult & { verb: string }) | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
     api<ListResponse>(`/supplier/products?${params.toString()}`)
@@ -40,19 +40,20 @@ export function ProductsTable() {
   }, [params]);
   useEffect(load, [load]);
 
-  const setParam = (key: string, value: string) => {
-    const next = new URLSearchParams(params);
-    if (value) next.set(key, value);
-    else next.delete(key);
-    if (key !== 'page') next.delete('page');
-    router.replace(`${path}?${next}`);
+  const bulk = async (run: (ids: string[]) => Promise<typeof outcome>) => {
+    setBusy(true);
+    setError(null);
+    setOutcome(null);
+    try {
+      setOutcome(await run([...selected]));
+      setSelected(new Set());
+      load();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
   };
-
-  useEffect(() => {
-    const t = setTimeout(() => (q !== (params.get('q') ?? '') ? setParam('q', q) : undefined), 350);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q]);
 
   const toggle = (id: string) => setSelected((prev) => {
     const next = new Set(prev);
@@ -91,21 +92,31 @@ export function ProductsTable() {
           <option value="title">По названию</option>
         </select>
         {selected.size > 0 && (
-          <Button
-            variant="outline"
-            onClick={async () => {
-              const res = await api<{ hidden: number }>('/supplier/products/bulk-hide', { ids: [...selected] });
-              setSelected(new Set());
-              alert(`Снято с витрины: ${res.hidden}`);
-              load();
-            }}
-          >
-            Снять с витрины ({selected.size})
-          </Button>
+          <>
+            <Button
+              disabled={busy}
+              onClick={() =>
+                bulk(async (ids) => {
+                  const res = await api<{ submitted: number; skipped: BatchResult['skipped'] }>('/supplier/products/bulk-submit', { ids });
+                  return { verb: 'Отправлено на модерацию', done: res.submitted, skipped: res.skipped };
+                })
+              }
+            >
+              Отправить на модерацию ({selected.size})
+            </Button>
+            <Button variant="outline" disabled={busy} onClick={() => bulk(async (ids) => ({ verb: 'Снято с витрины', done: (await api<{ hidden: number }>('/supplier/products/bulk-hide', { ids })).hidden, skipped: [] }))}>
+              Снять с витрины ({selected.size})
+            </Button>
+          </>
         )}
       </div>
 
       {error && <Alert tone="error">{error}</Alert>}
+      {outcome && (
+        <div style={{ marginBottom: 16 }}>
+          <BatchOutcome {...outcome} />
+        </div>
+      )}
       <div className={s.tableCard}>
         <table className={s.table}>
           <thead>
@@ -141,7 +152,8 @@ export function ProductsTable() {
                 <td>{p.sizes || '—'}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>{p.stock === 0 ? 'Нет в наличии' : `${p.stock} шт.`}</td>
                 <td>
-                  {p.moderationStatus === 'published' && p.stock === 0 ? <Badge status="hidden">Скрыт · нет остатка</Badge> : <Badge status={p.moderationStatus} />}
+                  {p.moderationStatus === 'published' && p.stock === 0 ? <Badge status="hidden">Скрыт · нет остатка</Badge> : <Badge status={p.moderationStatus}>{p.takenDown ? 'Снят модератором' : undefined}</Badge>}
+                  {p.moderationStatus === 'rejected' && p.rejectReason && <div className={s.sub}>Причина: {p.rejectReason}</div>}
                   {p.hasPendingRevision && (
                     <div style={{ marginTop: 4 }}>
                       <Badge status="revision" />

@@ -569,7 +569,8 @@ export class ImportService implements OnModuleInit {
       const textChanged = (Object.keys(current) as (keyof typeof current)[]).some((k) => (current[k] ?? '') !== (next[k] ?? ''));
       const specChanged = product.specialties.map((s) => s.specialtyId).sort().join() !== [...g.specialtyIds].sort().join();
       if (!['published', 'hidden'].includes(product.moderationStatus)) {
-        if (textChanged) await this.prisma.product.update({ where: { id: product.id }, data: text });
+        // Статус — в условии: модератор мог опубликовать карточку, пока шла запись, и непроверенный текст попал бы на витрину
+        if (textChanged) await this.prisma.product.updateMany({ where: { id: product.id, moderationStatus: { notIn: ['published', 'hidden'] } }, data: text });
         if (specChanged) {
           await this.prisma.productSpecialty.deleteMany({ where: { productId: product.id } });
           await this.prisma.productSpecialty.createMany({ data: g.specialtyIds.map((specialtyId) => ({ productId: product!.id, specialtyId })) });

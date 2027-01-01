@@ -252,7 +252,7 @@ export function ProductForm({ dict, initial }: Props) {
       </Link>
       <div className={f.eyebrowRow}>
         <div className="eyebrow">Каталог поставщика</div>
-        {status && <Badge status={status} />}
+        {status && <Badge status={status}>{product?.takenDown ? 'Снят модератором' : undefined}</Badge>}
         {product?.revision?.status === 'pending' && <Badge status="revision" />}
       </div>
       <div className={s.head} style={{ alignItems: 'center' }}>
@@ -294,7 +294,7 @@ export function ProductForm({ dict, initial }: Props) {
         <p className={f.progress} role="status">
           {progress}
         </p>
-        {status === 'rejected' && product?.rejectReason && <Alert tone="error">Модерация отклонила товар: {product.rejectReason}. Исправьте и отправьте снова.</Alert>}
+        {status === 'rejected' && product?.rejectReason && <Alert tone="error">{product.takenDown ? 'Модератор снял товар с витрины' : 'Модерация отклонила товар'}: {product.rejectReason.replace(/\.$/, '')}. Исправьте и отправьте снова.</Alert>}
         {status === 'pending' && <div className={f.note}>Товар на модерации — обычно до 24 часов. Правки можно вносить, они попадут к модератору.</div>}
         {live && <div className={f.note}>⚠&nbsp; Правки названия, фото, видео и описания уйдут на модерацию; цены и остатки обновляются сразу.</div>}
         {product?.revision?.status === 'rejected' && <Alert tone="error">Последние правки отклонены: {product.revision.rejectReason}. На витрине прежняя версия.</Alert>}

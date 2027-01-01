@@ -1,7 +1,7 @@
 import { NotificationsService } from '../notifications/notifications.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import type { ArticleSaveInput, CollectionSaveInput } from '@aesculap/shared';
-import type { Article, Collection, Supplier, User } from '@prisma/client';
+import type { ArticleSaveInput, CollectionSaveInput, ContentQuery } from '@aesculap/shared';
+import type { Article, Collection, ContentStatus, Prisma, Supplier, User } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import sanitizeHtml from 'sanitize-html';
 import { AuditService } from '../common/audit.service';
@@ -29,6 +29,14 @@ export function cleanHtml(html: string): string {
 const plain = (html: string) => sanitizeHtml(html, { allowedTags: [], allowedAttributes: {} }).replace(/\s+/g, ' ').trim();
 
 type Kind = 'article' | 'collection';
+type Shown = { status: ContentStatus; publishedAt: Date | null };
+
+/** Сколько опубликованных материалов каждого вида отдаём в список модератору; остальные — поиском */
+const PUBLISHED_LIMIT = 100;
+/** Снят модератором с публикации, а не просто отклонён: отказ дату публикации стирает (decide) */
+const takenDown = (m: Shown) => m.status === 'rejected' && m.publishedAt !== null;
+
+const LINKED = { products: { orderBy: { position: 'asc' as const }, include: { product: { select: { id: true, title: true, moderationStatus: true } } } } };
 
 @Injectable()
 export class ContentService {
@@ -61,32 +69,35 @@ export class ContentService {
       this.prisma.collection.findMany({ where: { supplierId }, include: { _count: { select: { products: true } } }, orderBy: { updatedAt: 'desc' } }),
     ]);
     return [
-      ...articles.map((a) => ({ kind: 'article' as const, id: a.id, title: a.title, status: a.status, rejectReason: a.rejectReason, products: a._count.products, blocks: (a.body.match(/<(p|h2|h3|ul|ol)\b/g) ?? []).length, updatedAt: a.updatedAt })),
-      ...collections.map((c) => ({ kind: 'collection' as const, id: c.id, title: c.title, status: c.status, rejectReason: c.rejectReason, products: c._count.products, blocks: 0, updatedAt: c.updatedAt })),
+      ...articles.map((a) => ({ kind: 'article' as const, id: a.id, title: a.title, status: a.status, takenDown: takenDown(a), rejectReason: a.rejectReason, products: a._count.products, blocks: (a.body.match(/<(p|h2|h3|ul|ol)\b/g) ?? []).length, updatedAt: a.updatedAt })),
+      ...collections.map((c) => ({ kind: 'collection' as const, id: c.id, title: c.title, status: c.status, takenDown: takenDown(c), rejectReason: c.rejectReason, products: c._count.products, blocks: 0, updatedAt: c.updatedAt })),
     ].sort((a, b) => +b.updatedAt - +a.updatedAt);
   }
 
-  /** Поставщик привязывает только свои товары, редакция — любые опубликованные */
-  private async ownProducts(supplierId: string | null, ids: string[]) {
-    const own = await this.prisma.product.count({ where: { id: { in: ids }, ...(supplierId ? { supplierId } : { moderationStatus: 'published' }) } });
+  /**
+   * Поставщик привязывает только свои товары, редакция — любые опубликованные. linked — товары, которые в материале уже есть:
+   * снятый с витрины товар покупатель в нём не увидит, а запрет не дал бы сохранить и остальные правки.
+   */
+  private async ownProducts(supplierId: string | null, ids: string[], linked: string[] = []) {
+    const own = await this.prisma.product.count({ where: { id: { in: ids }, ...(supplierId ? { supplierId } : { OR: [{ moderationStatus: 'published' }, { id: { in: linked } }] }) } });
     if (own !== new Set(ids).size) throw new BadRequestException({ message: supplierId ? 'Можно привязать только свои товары' : 'Можно привязать только опубликованные товары' });
   }
 
   async getArticle(supplierId: string | null, id: string) {
-    const a = await this.prisma.article.findFirst({ where: { id, supplierId }, include: { products: { orderBy: { position: 'asc' } } } });
+    const a = await this.prisma.article.findFirst({ where: { id, supplierId }, include: LINKED });
     if (!a) throw new NotFoundException();
-    return { id: a.id, title: a.title, lead: a.lead ?? '', coverKey: a.coverKey, coverUrl: this.storage.publicUrl(a.coverKey), body: a.body, status: a.status, rejectReason: a.rejectReason, productIds: a.products.map((p) => p.productId), slug: a.slug };
+    return { id: a.id, title: a.title, lead: a.lead ?? '', coverKey: a.coverKey, coverUrl: this.storage.publicUrl(a.coverKey), body: a.body, status: a.status, takenDown: takenDown(a), rejectReason: a.rejectReason, productIds: a.products.map((p) => p.productId), products: a.products.map((p) => p.product), slug: a.slug };
   }
 
   async getCollection(supplierId: string | null, id: string) {
-    const c = await this.prisma.collection.findFirst({ where: { id, supplierId }, include: { products: { orderBy: { position: 'asc' } } } });
+    const c = await this.prisma.collection.findFirst({ where: { id, supplierId }, include: LINKED });
     if (!c) throw new NotFoundException();
-    return { id: c.id, title: c.title, description: c.description ?? '', coverKey: c.coverKey, coverUrl: this.storage.publicUrl(c.coverKey), status: c.status, rejectReason: c.rejectReason, productIds: c.products.map((p) => p.productId), slug: c.slug };
+    return { id: c.id, title: c.title, description: c.description ?? '', coverKey: c.coverKey, coverUrl: this.storage.publicUrl(c.coverKey), status: c.status, takenDown: takenDown(c), rejectReason: c.rejectReason, productIds: c.products.map((p) => p.productId), products: c.products.map((p) => p.product), slug: c.slug };
   }
 
   /** Правка опубликованного материала снова отправляет его на модерацию — так проще, чем ревизии, и статей мало. */
   async saveArticle(owner: string | null, id: string | null, input: ArticleSaveInput, actor: User) {
-    await this.ownProducts(owner, input.productIds);
+    await this.ownProducts(owner, input.productIds, id ? (await this.prisma.articleProduct.findMany({ where: { articleId: id, article: { supplierId: owner } } })).map((p) => p.productId) : []);
     const data = { title: input.title, lead: input.lead || null, coverKey: input.coverKey, body: cleanHtml(input.body) };
     let article: Article;
     if (!id) {
@@ -104,7 +115,7 @@ export class ContentService {
   }
 
   async saveCollection(owner: string | null, id: string | null, input: CollectionSaveInput, actor: User) {
-    await this.ownProducts(owner, input.productIds);
+    await this.ownProducts(owner, input.productIds, id ? (await this.prisma.collectionProduct.findMany({ where: { collectionId: id, collection: { supplierId: owner } } })).map((p) => p.productId) : []);
     const data = { title: input.title, description: input.description || null, coverKey: input.coverKey };
     let collection: Collection;
     if (!id) {
@@ -147,8 +158,10 @@ export class ContentService {
   async publishEditorial(kind: Kind, id: string, publish: boolean, actor: User) {
     if (publish) await this.ready(null, kind, id);
     const data = publish ? { status: 'published' as const, publishedAt: new Date(), rejectReason: null } : { status: 'draft' as const };
-    const res = kind === 'article' ? await this.prisma.article.updateMany({ where: { id, supplierId: null }, data }) : await this.prisma.collection.updateMany({ where: { id, supplierId: null }, data });
-    if (!res.count) throw new NotFoundException();
+    // Снимаем только опубликованное: на открытой давно странице кнопка стёрла бы решение модератора вместе с причиной
+    const where = { id, supplierId: null, ...(publish ? {} : { status: 'published' as const }) };
+    const res = kind === 'article' ? await this.prisma.article.updateMany({ where, data }) : await this.prisma.collection.updateMany({ where, data });
+    if (!res.count) throw publish ? new NotFoundException() : new BadRequestException({ message: 'Материал уже не опубликован — обновите страницу' });
     await this.audit.log(actor.id, `content.editorial.${publish ? 'publish' : 'unpublish'}`, kind, id);
     return kind === 'article' ? this.getArticle(null, id) : this.getCollection(null, id);
   }
@@ -162,15 +175,22 @@ export class ContentService {
 
   // ─── модерация ───────────────────────────────────────────────────────
 
-  async queue() {
-    const [articles, collections] = await Promise.all([
-      this.prisma.article.findMany({ where: { status: 'pending' }, include: { supplier: true }, orderBy: { submittedAt: 'asc' } }),
-      this.prisma.collection.findMany({ where: { status: 'pending' }, include: { supplier: true }, orderBy: { submittedAt: 'asc' } }),
-    ]);
-    return [
-      ...articles.map((a) => ({ kind: 'article' as const, id: a.id, title: a.title, supplier: a.supplier?.legalName ?? 'Редакция', since: a.submittedAt ?? a.updatedAt })),
-      ...collections.map((c) => ({ kind: 'collection' as const, id: c.id, title: c.title, supplier: c.supplier?.legalName ?? 'Редакция', since: c.submittedAt ?? c.updatedAt })),
-    ];
+  /** Очередь — все, кто ждёт, сначала давние; опубликованные — свежие сверху, чтобы снять с публикации нужный */
+  async queue({ status, q }: ContentQuery) {
+    // Из ссылки на страницу журнала нужен только её последний кусок
+    const slug = /\/(?:journal|collections)\/([\w-]+)/.exec(q)?.[1];
+    const where = { status, ...(slug ? { slug } : q ? { title: { contains: q, mode: 'insensitive' as const } } : {}) };
+    const query = {
+      where,
+      include: { supplier: { select: { legalName: true } } },
+      orderBy: status === 'pending' ? { submittedAt: 'asc' as const } : { publishedAt: 'desc' as const },
+      ...(status === 'published' ? { take: PUBLISHED_LIMIT } : {}),
+    };
+    const count = async (where: Prisma.ArticleWhereInput & Prisma.CollectionWhereInput) => (await this.prisma.article.count({ where })) + (await this.prisma.collection.count({ where }));
+    const [articles, collections, pending, published, total] = await Promise.all([this.prisma.article.findMany(query), this.prisma.collection.findMany(query), count({ status: 'pending' }), count({ status: 'published' }), count(where)]);
+    const row = (kind: Kind, m: (typeof articles)[number] | (typeof collections)[number]) => ({ kind, id: m.id, title: m.title, supplier: m.supplier?.legalName ?? 'Редакция', since: (status === 'pending' ? m.submittedAt : m.publishedAt) ?? m.updatedAt });
+    const items = [...articles.map((a) => row('article', a)), ...collections.map((c) => row('collection', c))].sort((a, b) => (status === 'pending' ? +a.since - +b.since : +b.since - +a.since));
+    return { counts: { pending, published }, total, items };
   }
 
   async adminPreview(kind: Kind, id: string) {
@@ -179,12 +199,21 @@ export class ContentService {
       : await this.prisma.collection.findUnique({ where: { id }, include: { supplier: true, products: { orderBy: { position: 'asc' } } } });
     if (!item) throw new NotFoundException();
     const ids = item.products.map((p) => p.productId);
-    const products = await this.prisma.product.findMany({ where: { id: { in: ids } }, select: { id: true, title: true, moderationStatus: true } });
+    const [products, past] = await Promise.all([
+      this.prisma.product.findMany({ where: { id: { in: ids } }, select: { id: true, title: true, moderationStatus: true } }),
+      // При повторной отправке причина у материала стирается, а модератору важно, за что его уже возвращали
+      this.prisma.auditLog.findFirst({ where: { entity: kind, entityId: id, action: { in: [`moderation.${kind}.takedown`, `moderation.${kind}.reject`] } }, orderBy: { at: 'desc' } }),
+    ]);
     return {
       kind,
       id: item.id,
+      slug: item.slug,
       title: item.title,
       status: item.status,
+      takenDown: takenDown(item),
+      rejectReason: item.rejectReason,
+      past: past && { takedown: past.action.endsWith('.takedown'), reason: (past.data as { reason?: string } | null)?.reason ?? '', at: past.at },
+      editorial: item.supplierId === null,
       supplier: item.supplier?.legalName ?? 'Редакция',
       coverUrl: this.storage.publicUrl(item.coverKey),
       lead: 'lead' in item ? item.lead : null,
@@ -196,7 +225,7 @@ export class ContentService {
 
   async decide(kind: Kind, id: string, approve: boolean, reason: string | null, admin: User) {
     const where = { id, status: 'pending' as const };
-    const data = approve ? { status: 'published' as const, publishedAt: new Date(), rejectReason: null } : { status: 'rejected' as const, rejectReason: reason };
+    const data = approve ? { status: 'published' as const, publishedAt: new Date(), rejectReason: null } : { status: 'rejected' as const, rejectReason: reason, publishedAt: null };
     const res = kind === 'article' ? await this.prisma.article.updateMany({ where, data }) : await this.prisma.collection.updateMany({ where, data });
     if (!res.count) throw new BadRequestException({ message: 'Материал не ждёт модерации' });
     await this.audit.log(admin.id, `moderation.${kind}.${approve ? 'approve' : 'reject'}`, kind, id, { reason });
@@ -206,6 +235,25 @@ export class ContentService {
         title: approve ? `«${item.title}» опубликовано в журнале` : `«${item.title}» не прошло модерацию`,
         body: approve ? 'Материал виден в журнале.' : `Причина: ${reason}`,
         link: '/supplier/content',
+      });
+    }
+  }
+
+  /** Снять с публикации — и материал поставщика, и статью редакции: редактор увидит причину и сможет опубликовать снова */
+  async takedown(kind: Kind, id: string, reason: string, admin: User) {
+    const where = { id, status: 'published' as const };
+    const data = { status: 'rejected' as const, rejectReason: reason };
+    const item = await this.prisma.$transaction(async (tx) => {
+      const res = kind === 'article' ? await tx.article.updateMany({ where, data }) : await tx.collection.updateMany({ where, data });
+      if (!res.count) throw new BadRequestException({ message: 'Материал не опубликован — обновите страницу' });
+      await this.audit.record(tx, admin.id, `moderation.${kind}.takedown`, kind, id, { reason });
+      return kind === 'article' ? tx.article.findUniqueOrThrow({ where: { id } }) : tx.collection.findUniqueOrThrow({ where: { id } });
+    });
+    if (item.supplierId) {
+      await this.notifications.notify(item.supplierId, 'moderation', {
+        title: `«${item.title}» снято с публикации`,
+        body: `Причина: ${reason}\nИсправьте материал и отправьте на модерацию.`,
+        link: `/supplier/content/${kind}s/${id}`,
       });
     }
   }
