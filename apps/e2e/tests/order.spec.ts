@@ -126,3 +126,31 @@ test.describe.serial('Заказ гостя и подтверждение пос
     await expect(row.getByRole('button', { name: 'Упаковано' })).toBeVisible();
   });
 });
+
+test('сохранённый адрес больше не подходит: открывается его форма с причиной, после правки адрес выбирается', async ({ page }) => {
+  await page.goto(MSK_PRODUCT);
+  await page.getByRole('button', { name: 'Добавить в корзину' }).click();
+  await expect(page.getByRole('link', { name: /Добавлено в корзину/ })).toBeVisible();
+  await page.goto('/register?next=/checkout');
+  await register(page, uniqueEmail(), newPassword());
+  await expect(page).toHaveURL(/\/checkout$/);
+  await page.getByRole('button', { name: /^Курьер СДЭК · \d/ }).click();
+  const drawer = page.getByRole('dialog', { name: 'Адрес доставки' });
+  await drawer.getByLabel('Улица и дом').fill('ул. Тверская, д. 1');
+  // Раньше комментарий бывал до 500 символов: сервер отдаёт такой адрес
+  await page.route('**/api/me/addresses', async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: { ...(await res.json()), comment: 'Звонить за час. '.repeat(20) + 'Код калитки 1234' } });
+  });
+  await drawer.getByRole('button', { name: 'Сохранить' }).click();
+  await expect(drawer.getByRole('radio', { checked: true })).toBeVisible();
+  await page.unroute('**/api/me/addresses');
+  await drawer.getByRole('button', { name: 'Привезти сюда' }).click();
+  await expect(drawer.getByText('Комментарий — до 150 символов')).toBeVisible();
+  await audit(page);
+  await drawer.getByLabel('Комментарий курьеру').fill('Код калитки 1234');
+  await drawer.getByRole('button', { name: 'Сохранить' }).click();
+  await drawer.getByRole('button', { name: 'Привезти сюда' }).click();
+  await expect(drawer).toBeHidden();
+  await expect(page.getByRole('button', { name: /^Курьер СДЭК доставка/ })).toBeVisible();
+});

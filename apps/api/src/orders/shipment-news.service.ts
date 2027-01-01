@@ -12,7 +12,7 @@ const DAY = 86_400_000;
 
 /** О каких событиях отправления узнают покупатель, поставщик или поддержка. Остальные только в истории заказа */
 const ANNOUNCED = [
-  'cancelled', 'rejected', 'handed_over', 'ready_for_pickup', 'delivered', 'delivered_partial', 'delivered_anyway', 'returning', 'returned', 'lost',
+  'cancelled', 'rejected', 'handed_over', 'in_transit', 'ready_for_pickup', 'delivered', 'delivered_partial', 'delivered_anyway', 'returning', 'returned', 'lost',
   'return_requested', 'return_accepted', 'return_sent', 'return_refunded', 'return_rejected', 'return_disputed', 'return_cancelled', 'return_reopened', 'refund_manual', 'refund_refused',
 ] as const;
 type Announced = (typeof ANNOUNCED)[number];
@@ -95,6 +95,11 @@ export class ShipmentNewsService {
     const payBy = deadline ? `верните деньги до ${deadline}` : 'сразу верните деньги: законный срок уже прошёл';
     const money = r ? r.amount + (r.withDelivery ? s.deliveryPrice : 0) : 0;
 
+    /** Деньги вернули за всё, а посылка едет к покупателю: не зовём её забирать, остановить может только поддержка */
+    const stop = (where: string) => support(`Деньги возвращены, а посылка ${where}: заказ ${number}`, 'Покупателю вернули деньги за всё отправление. Оформите возврат посылки отправителю в личном кабинете СДЭК.');
+    const partly = s.events.some((x) => x.status === 'delivered_partial');
+    const before = s.events.filter((x) => x.at < e.at && ([...SHIPMENT_FLOW, ...UNDELIVERED_SHIPMENT] as string[]).includes(x.status)).at(-1)?.status ?? '';
+
     switch (status) {
       case 'cancelled':
       case 'rejected': {
@@ -105,7 +110,6 @@ export class ShipmentNewsService {
         });
         // О своём отказе поставщик и так знает
         if (status === 'rejected') return;
-        const before = s.events.filter((x) => x.at < e.at && ([...SHIPMENT_FLOW, ...UNDELIVERED_SHIPMENT] as string[]).includes(x.status)).at(-1)?.status;
         const [what, stock] =
           before === 'lost' ? ['посылка утрачена', 'Она не вернётся, остаток не меняйте.']
           : before === 'returned' ? ['посылка уже у вас', 'Если ещё не добавили вещи в остаток, добавьте один раз.']
@@ -114,8 +118,13 @@ export class ShipmentNewsService {
         return supplier('order_problem', `Заказ № ${number} отменён — ${what}`, `Причина: ${e.note}. ${stock}`);
       }
       case 'handed_over':
+        if (paidBack) return stop('уехала к покупателю');
         return this.mail.later('order.handed_over', to, { ...base, ...track, address: s.address, eta: s.eta && s.eta > e.at ? dateRu(s.eta, {}) : 'уточняется' });
+      case 'in_transit':
+        // СДЭК отозвал невручение. Об обычной приёмке поддержка уже знает от «передан»
+        return paidBack && UNDELIVERED_SHIPMENT.includes(before) ? stop('снова едет к покупателю') : undefined;
       case 'ready_for_pickup':
+        if (paidBack) return stop('ждёт покупателя в пункте');
         // Курьерскую доставку СДЭК может перевести на пункт: адрес заказа тогда домашний
         return this.mail.later('order.ready_for_pickup', to, { ...base, ...track, address: s.deliveryType === 'pvz' ? s.address : 'пункт выдачи СДЭК, адрес откроется по ссылке ниже', keepUntil: s.keepUntil ? `Посылка ждёт вас до ${dateRu(s.keepUntil, {})}, потом уедет обратно.` : '' });
       case 'delivered':
@@ -123,7 +132,7 @@ export class ShipmentNewsService {
         if (paidBack) return this.tell(e, 'delivered_anyway');
         return this.mail.later('order.delivered', to, {
           ...base, ...track,
-          rest: s.events.some((x) => x.status === 'delivered_partial') ? '\n\nВы забрали не все вещи. Деньги за остальные вернём без заявки: поддержка уже знает.' : '',
+          rest: partly ? '\n\nВы забрали не все вещи. Деньги за остальные вернём без заявки: поддержка уже знает.' : '',
           returnDays: String(RETURN_DAYS),
           returnUntil: dateRu(returnUntil(s.deliveredAt ?? e.at, 'fit'), {}),
           seller: `${s.supplier.legalName}, ИНН ${s.supplier.inn}`,
@@ -131,9 +140,11 @@ export class ShipmentNewsService {
         });
       case 'delivered_partial':
         await supplier('order_problem', `Вручена часть заказа № ${number}`, 'Остальное едет обратно к вам. Когда посылка вернётся, проверьте вещи и поправьте остаток.');
+        // Деньги вернули за всё ещё раньше: об этом только что сказал сигнал о вручении
+        if (paidBack) return;
         return support(`Вручена часть заказа ${number}`, 'Покупатель забрал не все вещи, остальные едут обратно к поставщику. Уточните, какие, и верните за них деньги в карточке заказа. Пока вы этого не решите, заказ в списке «Проблемные».');
       case 'delivered_anyway':
-        return support(`Вручена посылка, за которую вернули деньги: заказ ${number}`, 'Деньги покупателю возвращены, а СДЭК вручил посылку. Свяжитесь с покупателем: вещи нужно вернуть поставщику или оплатить.');
+        return support(`Вручена посылка, за которую вернули деньги: заказ ${number}`, `Деньги покупателю возвращены, а СДЭК вручил ${partly ? 'часть посылки, остальное едет обратно к поставщику' : 'посылку'}. Свяжитесь с покупателем: ${partly ? 'вручённые вещи' : 'вещи'} нужно вернуть поставщику или оплатить.`);
       case 'returning':
       case 'lost': {
         const lost = status === 'lost';
@@ -149,6 +160,7 @@ export class ShipmentNewsService {
         return support(`${lost ? 'Утрачена посылка' : 'Не вручён'}: заказ ${number}`, `${lost ? 'СДЭК потерял или утилизировал посылку' : 'Посылка едет обратно к поставщику'}${why}. ${paidBack || part ? `${part ? 'Это часть заказа, которую покупатель не забрал.' : 'Деньги покупателю уже возвращены.'}${lost ? ' Оформите претензию в СДЭК.' : ''}` : 'Свяжитесь с покупателем и верните деньги: заказ в списке «Проблемные», пока возврат не оформлен.'}`);
       }
       case 'returned':
+        if (s.events.some((x) => x.status === 'lost')) await support(`Утраченная посылка нашлась: заказ ${number}`, 'СДЭК вернул её поставщику. Если оформили претензию, отзовите её.');
         return supplier('order_problem', closed ? `Посылка по отменённому заказу № ${number} вернулась` : `Невручённая посылка по заказу № ${number} вернулась`, 'Проверьте вещи и поправьте остаток, чтобы их снова можно было купить.');
       case 'return_requested':
         if (!r) return;
@@ -192,9 +204,11 @@ export class ShipmentNewsService {
       case 'refund_manual': {
         const refund = s.refunds.find((x) => (x.request as { eventId?: string } | null)?.eventId === e.id);
         if (!refund) return;
+        // В возврате отказали, а вещь уже у поставщика или едет к нему: раньше мы просили отправить её обратно
+        const held = Boolean(e.return?.sentAt || e.return?.receivedAt);
         await this.mail.later('order.refund_sent', to, { ...base, amount: formatRub(refund.amount) });
         // Доставку поставщик не получал: возврат одной доставки его не касается
-        if (refund.goodsAmount > 0) await supplier('return', `Поддержка вернула деньги по заказу № ${number}`, `Покупателю возвращено ${formatRub(refund.amount)}. Стоимость вещей удержим из ваших выплат, сумма — в разделе «Выплаты».`);
+        if (refund.goodsAmount > 0) await supplier('return', `Поддержка вернула деньги по заказу № ${number}`, `Покупателю возвращено ${formatRub(refund.amount)}. Стоимость вещей удержим из ваших выплат, сумма — в разделе «Выплаты».${held ? ' Вещь, в возврате которой отказали, обратно покупателю не отправляйте.' : ''}`);
         return;
       }
       case 'return_disputed':

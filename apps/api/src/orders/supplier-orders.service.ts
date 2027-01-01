@@ -8,7 +8,7 @@ import { StorageService } from '../common/storage.service';
 import { DeliveryService } from '../delivery/delivery.service';
 import { catalogChanged } from '../storefront/catalog-cache';
 import { OrdersService } from './orders.service';
-import { OPEN_RETURNS, SUPPLIER_TURN, returnView, supplierTurn } from './return-view';
+import { OPEN_RETURNS, SUPPLIER_TURN, returnView, sendBack, supplierTurn } from './return-view';
 import { ShippingService, entranceLine } from './shipping.service';
 
 const HOUR = 3600000;
@@ -82,8 +82,8 @@ export class SupplierOrdersService {
   async detail(supplier: Supplier, id: string) {
     const s = await this.own(supplier, id);
     // Контакты покупателя видны только пока заказ исполняется (ТЗ §7.5). Отказали в возврате, а вещь у поставщика или в пути к нему — её ещё отправлять обратно
-    const sendBack = (r: ReturnRequest) => r.status === 'rejected' && (r.sentAt ?? r.receivedAt) !== null && r.decidedAt !== null && r.decidedAt.getTime() > Date.now() - SEND_BACK_MS;
-    const showContacts = !['delivered', 'cancelled', 'rejected', 'returned', 'lost'].includes(s.status) || s.returns.some((r) => OPEN_RETURNS.includes(r.status) || sendBack(r));
+    const toSend = (r: ReturnRequest) => sendBack(r, s) && r.decidedAt !== null && r.decidedAt.getTime() > Date.now() - SEND_BACK_MS;
+    const showContacts = !['delivered', 'cancelled', 'rejected', 'returned', 'lost'].includes(s.status) || s.returns.some((r) => OPEN_RETURNS.includes(r.status) || toSend(r));
     const door = s.deliveryType === 'courier' ? (s.addressJson as { entrance?: string; floor?: string; intercom?: string; comment?: string }) : null;
     return {
       id: s.id,

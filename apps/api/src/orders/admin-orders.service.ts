@@ -8,7 +8,7 @@ import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
 import { ExternalUnavailable, OUTAGE_STREAK } from '../common/external';
 import { OrdersService } from './orders.service';
-import { OPEN_RETURNS, problemOf, problemWhere, returnLines, returnView } from './return-view';
+import { OPEN_RETURNS, partialOpen, problemOf, problemWhere, returnLines, returnView } from './return-view';
 import { ShipmentNewsService } from './shipment-news.service';
 import { entranceLine } from './shipping.service';
 import { HELD, OWN_REFUNDS, RefundsService, deliveryReturned, refundLines } from './refunds.service';
@@ -93,7 +93,7 @@ export class AdminOrdersService implements OnApplicationBootstrap {
       shipments: o.shipments.map((s) => ({
         no: s.no, supplier: s.supplier.legalName, status: s.status, deliveryType: s.deliveryType, address: s.address, trackNo: s.trackNo, cdekUuid: s.cdekUuid,
         entrance: s.deliveryType === 'courier' ? entranceLine(s.addressJson as object) || null : null, comment: s.deliveryType === 'courier' ? ((s.addressJson as { comment?: string }).comment ?? null) : null,
-        shipBy: ['confirmed', 'packed'].includes(s.status) ? s.shipBy : null, handedOver: Boolean(s.handedOverAt), partialOpen: s.status === 'delivered' && s.events.some((e) => e.status === 'delivered_partial' && !e.bySupport), returnAddress: s.supplier.returnAddress || s.supplier.warehouseAddress || '',
+        shipBy: ['confirmed', 'packed'].includes(s.status) ? s.shipBy : null, handedOver: Boolean(s.handedOverAt), partialOpen: partialOpen(s), returnAddress: s.supplier.returnAddress || s.supplier.warehouseAddress || '',
         goodsTotal: s.goodsTotal, deliveryPrice: s.deliveryPrice, commission: s.commission,
         items: s.items.map((i) => ({ id: i.id, title: i.title, sku: i.sku, size: i.size, color: i.color, price: i.price, qty: i.qty, returnedQty: i.returnedQty, image: this.storage.publicUrl(i.imageKey) })),
         events: s.events.map((e) => ({ status: e.status, note: e.note, at: e.at })),
@@ -145,11 +145,13 @@ export class AdminOrdersService implements OnApplicationBootstrap {
         if (n === 0) throw new BadRequestException({ message: `«${l.item.title}»: к возврату больше, чем осталось` });
       }
       const rr = await this.closeReturn(tx, s, plan.lines ?? [], plan.amount);
+      // Вопрос о невручённой части закрывает только возврат вещей без заявки: одна доставка или брак вручённой вещи на него не отвечают
+      const partial = lines.length > 0 && !rr && (await this.refunds.settlePartial(tx, s.id));
+      const rejected = rr || partial ? undefined : await this.rejectedFor(tx, s.id, plan.lines ?? []);
       // Закрылась заявка покупателя — он узнает о деньгах письмом, как и от поставщика
-      const event = await tx.shipmentEvent.create({ data: { shipmentId: s.id, returnId: rr?.returnId, status: rr ? 'return_refunded' : 'refund_manual', note: input.reason, bySupport: true } });
-      const { id } = await this.refunds.plan(tx, { ...plan, ...rr, eventId: event.id });
+      const event = await tx.shipmentEvent.create({ data: { shipmentId: s.id, returnId: rr?.returnId ?? rejected, status: rr ? 'return_refunded' : 'refund_manual', note: input.reason, bySupport: true } });
+      const { id } = await this.refunds.plan(tx, { ...plan, ...rr, eventId: event.id, partial });
       await this.refunds.syncOpenReturn(tx, s.id);
-      await this.refunds.settlePartial(tx, s.id);
       return { id, created: true, eventId: event.id };
     });
     const r = await this.refunds.send(id);
@@ -159,6 +161,12 @@ export class AdminOrdersService implements OnApplicationBootstrap {
       await this.audit.log(admin.id, 'order.refund.admin', 'shipment', s.id, { number, ...input });
     }
     return this.view(number);
+  }
+
+  /** Отклонённая заявка, за вещи из которой поддержка теперь возвращает деньги: спорить о ней и отправлять вещь обратно уже не нужно */
+  private async rejectedFor(tx: Prisma.TransactionClient, shipmentId: string, lines: { itemId: string; qty: number }[]) {
+    const all = await tx.returnRequest.findMany({ where: { shipmentId, status: 'rejected', events: { none: { status: 'refund_manual' } } }, orderBy: { decidedAt: 'desc' } });
+    return all.find((r) => returnLines(r).every((a) => lines.some((l) => l.itemId === a.itemId && l.qty >= a.qty)))?.id;
   }
 
   /**

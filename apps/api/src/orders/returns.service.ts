@@ -6,7 +6,7 @@ import { PrismaService } from '../common/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { OrdersService } from './orders.service';
 import { OWN_REFUNDS, RefundsService, deliveryReturned } from './refunds.service';
-import { OPEN_RETURNS, RECEIVABLE, moneyLate, returnLines, returnMoney, returnTerms, stillOwed } from './return-view';
+import { OPEN_RETURNS, RECEIVABLE, moneyLate, returnLines, returnMoney, returnTerms, paidApart, stillOwed } from './return-view';
 import { ShipmentNewsService } from './shipment-news.service';
 
 const DAY = 86_400_000;
@@ -79,14 +79,14 @@ export class ReturnsService {
   /** Не согласен с отказом поставщика. Решение поддержки окончательное: отметка о споре при её отказе остаётся */
   async appeal(user: User, number: string, id: string, reason: string) {
     const rr = await this.own(user, number, id);
-    if (!stillOwed(rr, rr.shipment.items)) throw new ConflictException({ message: 'Деньги за эти вещи уже возвращаются — спорить не о чем' });
+    if (!stillOwed(rr, rr.shipment.items) || paidApart(rr, rr.shipment)) throw new ConflictException({ message: 'Деньги за эти вещи уже возвращаются — спорить не о чем' });
     const why = `Покупатель не согласен с отказом: ${reason}`;
     await this.step(id, { status: 'rejected', disputedAt: null }, { status: 'disputed', disputedAt: new Date(), disputeReason: why, decidedAt: null }, 'return_disputed', why).catch(oneOpen);
     return this.orders.view(user, number);
   }
 
   private async own(user: User, number: string, id: string) {
-    const rr = await this.prisma.returnRequest.findFirst({ where: { id, shipment: { order: { number, userId: user.id } } }, include: { shipment: { select: { items: true } } } });
+    const rr = await this.prisma.returnRequest.findFirst({ where: { id, shipment: { order: { number, userId: user.id } } }, include: { shipment: { select: { items: true, events: true } } } });
     if (!rr) throw new NotFoundException({ message: 'Заявка на возврат не найдена' });
     return rr;
   }
@@ -143,6 +143,8 @@ export class ReturnsService {
       const r = await tx.returnRequest.updateMany({ where: { AND: [{ id }, from] }, data });
       if (!r.count) throw new ConflictException({ message: 'Заявка уже рассмотрена или изменилась — обновите страницу' });
       const { shipmentId } = await tx.returnRequest.findUniqueOrThrow({ where: { id }, select: { shipmentId: true } });
+      // Пока заявка была отклонена, доставку могли вернуть отдельно: поддержка должна увидеть верную сумму
+      if (data.status === 'disputed') await this.refunds.syncOpenReturn(tx, shipmentId);
       return (await tx.shipmentEvent.create({ data: { shipmentId, returnId: id, status: event, note, bySupport: Boolean(by && !by.supplierId) } })).id;
     });
     await this.news.announce(eventId);
@@ -169,7 +171,6 @@ export class ReturnsService {
         const n = await tx.$executeRaw`UPDATE shipment_items SET "returnedQty" = "returnedQty" + ${l.qty} WHERE id = ${l.item.id}::uuid AND "returnedQty" + ${l.qty} <= qty`;
         if (n === 0) throw new BadRequestException({ message: `«${l.item.title}»: к возврату больше, чем куплено` });
       }
-      if (!by.supplierId) await this.refunds.settlePartial(tx, s.id);
       // Вместе с решением: сбой до ответа платёжки не оставит покупателя без письма. При её отказе событие исчезнет
       const event = await tx.shipmentEvent.create({ data: { shipmentId: s.id, returnId: rr.id, status: 'return_refunded', note: 'Деньги за возврат отправлены', bySupport: !by.supplierId } });
       const { id } = await this.refunds.plan(tx, { ...this.orders.refundPlan(s, lines, withDelivery, `Возврат: ${rr.reason}`, `return:${rr.id}`), returnFrom: now.status, eventId: event.id });
@@ -212,8 +213,11 @@ export class ReturnsService {
       sent: 'Вещь ещё не у поставщика, а срок возврата денег подходит',
       received: 'Вещь у поставщика, а деньги ещё не возвращены',
     };
+    // Деньги уже согласились вернуть, но платёжка отказала, и заявка снова открыта: «не ответил» было бы неправдой
+    const refused = await this.prisma.refund.findMany({ where: { status: 'canceled', idempotenceKey: { in: late.map((rr) => `return:${rr.id}`) } }, select: { idempotenceKey: true } });
     for (const rr of late) {
-      const why = WHY[rr.status]!;
+      const agreed = rr.status === 'requested' && refused.some((x) => x.idempotenceKey === `return:${rr.id}`);
+      const why = agreed ? 'Возврат денег согласован, но платёжный сервис его отклонил' : WHY[rr.status]!;
       await this.step(rr.id, { status: rr.status }, { status: 'disputed', disputedAt: now, disputeReason: why }, 'return_disputed', why).catch((e: Error) => this.logger.warn(`возврат ${rr.id}: ${e.message}`));
     }
     return { reminded: quiet.length, toSupport: late.length };

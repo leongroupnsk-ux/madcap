@@ -36,6 +36,12 @@ const clean = (a: SavedAddress): AddressInput => {
   return Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null && v !== '')) as AddressInput;
 };
 
+/** Что в адресе не так. Сохранённый раньше мог устареть: сервер его не примет, а причина на шаге оплаты не видна */
+const addressErrors = (a: AddressInput): Record<string, string> => {
+  const r = addressSchema.safeParse(a);
+  return r.success ? {} : Object.fromEntries(r.error.issues.map((i) => [String(i.path[0]), i.message]));
+};
+
 /** Поле «Город» с подсказками СДЭК: код города нужен для тарифа и ПВЗ. */
 function CityInput({ value, onPick, autoFocus }: { value: City | null; onPick: (c: City) => void; autoFocus?: boolean }) {
   const [q, setQ] = useState(value?.city ?? '');
@@ -344,7 +350,10 @@ export function AddressDrawer({
                   disabled={!mine.some((a) => a.id === chosen)}
                   onClick={() => {
                     const a = mine.find((x) => x.id === chosen);
-                    if (a) onPick(clean(a));
+                    if (!a) return;
+                    if (a.type === 'pvz' || !Object.keys(addressErrors(clean(a))).length) return onPick(clean(a));
+                    setEditing(a);
+                    setView('form');
                   }}
                 >
                   Привезти сюда
@@ -399,7 +408,7 @@ function CourierForm({
       ? { street: initial.street ?? '', flat: initial.flat ?? '', intercom: initial.intercom ?? '', entrance: initial.entrance ?? '', floor: initial.floor ?? '', comment: initial.comment ?? '' }
       : EMPTY_FORM,
   );
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, string>>(() => (initial ? addressErrors(clean(initial)) : {}));
   const [busy, setBusy] = useState(false);
   const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setForm({ ...form, [k]: e.target.value });
 

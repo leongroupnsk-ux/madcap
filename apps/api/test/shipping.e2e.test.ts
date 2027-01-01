@@ -2,7 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { dateRu, shipDeadline, shipReminderAt } from '@aesculap/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AlertService } from '../src/common/alert.service';
-import { ExternalUnavailable } from '../src/common/external';
+import { ExternalRefused, ExternalUnavailable } from '../src/common/external';
 import { CDEK_CODES, readCdekStatus } from '../src/delivery/cdek-statuses';
 import type { DeliveryOrderState } from '../src/delivery/delivery.provider';
 import { DeliveryService } from '../src/delivery/delivery.service';
@@ -255,7 +255,7 @@ describe('доставка заказа', () => {
     });
 
     const refundItems = (o: { number: string; item: { id: string } }, qty: number, withDelivery = false) =>
-      shop.admin.post(`/api/admin/orders/${o.number}/shipments/1/refund`).set('Origin', ORIGIN).send({ requestId: crypto.randomUUID(), items: [{ itemId: o.item.id, qty }], withDelivery, reason: 'Не вручено' }).expect(200);
+      shop.admin.post(`/api/admin/orders/${o.number}/shipments/1/refund`).set('Origin', ORIGIN).send({ requestId: crypto.randomUUID(), items: qty ? [{ itemId: o.item.id, qty }] : [], withDelivery, reason: 'Не вручено' }).expect(200);
     const cancel = (number: string) => shop.admin.post(`/api/admin/orders/${number}/shipments/1/cancel`).set('Origin', ORIGIN).send({ reason: 'Возвращаем деньги' });
 
     it('отмена утраченной и вернувшейся посылки: поставщику сказано, что делать с остатком', async () => {
@@ -323,6 +323,116 @@ describe('доставка заказа', () => {
       cdek('DELIVERED');
       t = await told(() => shipping.sync(b.id));
       expect([t.buyer.length, t.support]).toEqual([0, [`Вручена посылка, за которую вернули деньги: заказ ${b.number}-1`]]);
+    });
+
+    /** Прямой и обратный заказ СДЭК: что отвечает каждый */
+    const two = (code: string, why: string | undefined, back: Partial<DeliveryOrderState>) => {
+      const r = readCdekStatus(code, why);
+      vi.spyOn(provider(), 'getOrder').mockImplementation(async (u) =>
+        u.startsWith('back-') ? { trackNo: null, statusCode: 'X', statusName: '', status: null, ...back } : { trackNo: '1', statusCode: code, statusName: code, status: r.status, partial: why === '20', returnUuid: `back-${u}` },
+      );
+    };
+    const poll = (times: number) => told(async () => {
+      for (let i = 0; i < times; i++) await shipping.pollAll();
+    });
+
+    it('утеряна на обратном пути: сообщаем один раз, сколько ни опрашивай; нашлась — поставщик и поддержка узнают', async () => {
+      const o = await withWaybill();
+      two('NOT_DELIVERED', '23', {});
+      await shipping.sync(o.id);
+      two('NOT_DELIVERED', '23', { status: 'lost' });
+      let t = await poll(1);
+      expect([t.buyer.length, t.notices, t.support]).toEqual([1, [`Посылка по заказу № ${o.number}-1 утрачена в СДЭК`], [`Утрачена посылка: заказ ${o.number}-1`]]);
+      t = await poll(3);
+      expect([t.buyer.length, t.notices.length, t.support.length]).toEqual([0, 0, 0]);
+      expect((await shop.load(o.id)).status).toBe('lost');
+
+      two('NOT_DELIVERED', '23', { status: 'delivered' });
+      t = await poll(2);
+      expect([t.buyer.length, t.notices, t.support]).toEqual([0, [`Невручённая посылка по заказу № ${o.number}-1 вернулась`], [`Утраченная посылка нашлась: заказ ${o.number}-1`]]);
+      expect((await shop.load(o.id)).status).toBe('returned');
+    });
+
+    it('отменили в пути, а СДЭК вручил часть: за остальным следим дальше, об утере узнаём', async () => {
+      const o = await withWaybill();
+      cdek('SENT_TO_RECIPIENT_CITY');
+      await shipping.sync(o.id);
+      await cancel(o.number).expect(200);
+      two('DELIVERED', '20', {});
+      const alert = vi.spyOn(app.get(AlertService), 'send');
+      await shipping.pollAll();
+      await shipping.pollAll();
+      expect(alert.mock.calls.map((c) => c[1])).toEqual([expect.stringContaining('часть посылки, остальное едет обратно')]);
+      alert.mockRestore();
+      two('DELIVERED', '20', { status: 'lost' });
+      const t = await poll(2);
+      expect([t.buyer.length, t.notices, t.support]).toEqual([0, [`Посылка по заказу № ${o.number}-1 утрачена в СДЭК`], [`Утрачена посылка: заказ ${o.number}-1`]]);
+      two('DELIVERED', '20', { status: 'delivered' });
+      expect((await poll(2)).notices).toEqual([`Посылка по отменённому заказу № ${o.number}-1 вернулась`]);
+      expect(await problems()).toEqual([]);
+    });
+
+    it('деньги вернули за всё, а посылка снова ждёт покупателя: его не зовём, поддержка узнаёт; вручили часть — второй раз вернуть не просим', async () => {
+      const o = await withWaybill();
+      cdek('NOT_DELIVERED', { why: '23' });
+      await shipping.sync(o.id);
+      await refundItems(o, 2, true);
+      cdek('ACCEPTED_AT_PICK_UP_POINT');
+      let t = await told(() => shipping.sync(o.id));
+      expect([t.buyer.length, t.support]).toEqual([0, [`Деньги возвращены, а посылка ждёт покупателя в пункте: заказ ${o.number}-1`]]);
+      cdek('DELIVERED', { partial: true });
+      t = await told(() => shipping.sync(o.id));
+      expect([t.buyer.length, t.notices, t.support]).toEqual([0, [`Вручена часть заказа № ${o.number}-1`], [`Вручена посылка, за которую вернули деньги: заказ ${o.number}-1`]]);
+      expect(await problems()).toEqual([]);
+    });
+
+    it('СДЭК отозвал невручение уже после возврата денег: поддержка узнаёт до вручения, один раз; обычная дорога — без сигналов', async () => {
+      const o = await withWaybill();
+      cdek('SENT_TO_RECIPIENT_CITY');
+      expect((await poll(2)).support).toEqual([]);
+      cdek('NOT_DELIVERED', { why: '23' });
+      await shipping.sync(o.id);
+      await refundItems(o, 2, true);
+      cdek('TAKEN_BY_COURIER');
+      let t = await poll(3);
+      expect([t.buyer.length, t.notices.length, t.support]).toEqual([0, 0, [`Деньги возвращены, а посылка снова едет к покупателю: заказ ${o.number}-1`]]);
+      vi.restoreAllMocks();
+
+      const b = await withWaybill();
+      cdek('NOT_DELIVERED', { why: '23' });
+      await shipping.sync(b.id);
+      await cancel(b.number).expect(200);
+      cdek('ACCEPTED_AT_PICK_UP_POINT');
+      t = await told(async () => (await shipping.sync(b.id), await shipping.sync(b.id)));
+      expect([t.buyer.length, t.notices.length, t.support]).toEqual([0, 0, [`Деньги возвращены, а посылка снова едет к покупателю: заказ ${b.number}-1`]]);
+    });
+
+    it('вопрос о невручённой части закрывает только возврат за неё; отказ платёжки по другому возврату снова его не открывает', async () => {
+      const o = await withWaybill();
+      cdek('DELIVERED', { partial: true });
+      await shipping.sync(o.id);
+      await shop.prisma.payout.updateMany({ data: { manual: true } });
+      const state = async () => [await problems(), (await shop.admin.get('/api/admin/payouts/registry').expect(200)).body.pending.waiting.rows];
+      const open = [[o.number], 1];
+      await refundItems(o, 0, true);
+      expect(await state()).toEqual(open);
+
+      // Поддержка решила заявку на вручённую вещь: это не ответ на вопрос о второй
+      await shop.buyer.post(`/api/orders/${o.number}/shipments/1/return`).set('Origin', ORIGIN).send({ kind: 'defect', items: [{ itemId: o.item.id, qty: 1 }], reason: 'Разошёлся шов' }).expect(200);
+      const { id } = await shop.prisma.returnRequest.findFirstOrThrow();
+      await shop.admin.post(`/api/admin/orders/${o.number}/returns/${id}/refund`).set('Origin', ORIGIN).send({ withDelivery: false }).expect(200);
+      expect(await state()).toEqual(open);
+
+      await shop.admin.post(`/api/admin/orders/${o.number}/shipments/1/partial-settled`).set('Origin', ORIGIN).send({}).expect(200);
+      expect(await state()).toEqual([[], 0]);
+      vi.spyOn(app.get(OrdersService).payments, 'createRefund').mockRejectedValue(new ExternalRefused('Платёжный сервис отклонил возврат', 400, 'Недостаточно денег'));
+      const send = () => shop.admin.post(`/api/admin/orders/${o.number}/shipments/1/refund`).set('Origin', ORIGIN).send({ requestId: crypto.randomUUID(), items: [{ itemId: o.item.id, qty: 1 }], withDelivery: false, reason: 'Ещё одна' });
+      await send().expect(502);
+      expect(await state()).toEqual([[], 0]);
+      // А свой отказ — открывает
+      await shop.prisma.shipmentEvent.updateMany({ where: { status: 'delivered_partial' }, data: { bySupport: false } });
+      await send().expect(502);
+      expect(await state()).toEqual(open);
     });
 
     it('карточку открыли до приёмки, вебхук пришёл позже: отмена предупреждает, повторная проходит', async () => {

@@ -7,6 +7,7 @@ import { JobsService } from '../common/jobs.service';
 import { PrismaService } from '../common/prisma.service';
 import { StockService } from '../common/stock.service';
 import { config } from '../config';
+import { readCdekStatus } from '../delivery/cdek-statuses';
 import type { DeliveryOrderState } from '../delivery/delivery.provider';
 import { DeliveryService, parcelOf } from '../delivery/delivery.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -26,6 +27,7 @@ const WATCH_SENT_MS = 90 * 24 * HOUR;
 const OVERDUE_DOUBT_MS = 3 * HOUR;
 /** Чем закончилась посылка отменённого заказа или невручённая часть. Утеря — не навсегда: СДЭК иногда находит посылку */
 const ENDED = ['returned', 'delivered_anyway'];
+const PARTIAL_NOTE = 'Остальное едет обратно к поставщику';
 const CDEK_ADDRESS_MAX = 255;
 /** Удаление заказа в СДЭК: около получаса повторов, дальше его доделает ежечасный опрос */
 const REMOVE = { attempts: 5, backoffMs: 60_000 };
@@ -197,7 +199,9 @@ export class ShippingService implements OnModuleInit {
 
     // Последний код незнаком, а приёмка в истории есть: посылка уже не у поставщика, отменить её как лежащую нельзя
     const status = st.status ?? (st.acceptedAt ? 'handed_over' : null);
-    const to = status && canMove(s.status, status) ? status : null;
+    // Утеряна на обратном пути: прямой заказ так и остаётся «не вручён», а судьбу посылки знает обратный
+    const lostOnWayBack = s.status === 'lost' && status === 'returning' && s.cdekReturnUuid !== null;
+    const to = status && !lostOnWayBack && canMove(s.status, status) ? status : null;
     const accepted = !s.handedOverAt && status !== null;
     const data: Prisma.ShipmentUncheckedUpdateManyInput = {};
     if (st.trackNo && st.trackNo !== s.trackNo) data.trackNo = st.trackNo;
@@ -230,7 +234,7 @@ export class ShippingService implements OnModuleInit {
       }
       await this.news.announce(...ids);
     }
-    if (to === 'returning' || s.status === 'returning' || st.partial) await this.readReturn(s.id);
+    if (st.partial || ['returning', 'lost'].includes(to ?? s.status)) await this.readReturn(s.id);
   }
 
   private async writeEvents(tx: Prisma.TransactionClient, s: Shipment, st: DeliveryOrderState, to: ShipmentStatus | null, accepted: boolean, newTrack: boolean) {
@@ -245,7 +249,7 @@ export class ShippingService implements OnModuleInit {
     if (accepted && to && to !== 'handed_over') await add('handed_over', 'СДЭК принял посылку', new Date(now - 1), to !== 'in_transit');
     if (to === 'delivered' && st.partial) {
       await add('delivered', st.reason ?? undefined, new Date(now));
-      await add('delivered_partial', 'Остальное едет обратно к поставщику', new Date(now + 1));
+      await add('delivered_partial', PARTIAL_NOTE, new Date(now + 1));
     } else if (to) await add(to, [st.statusName, st.reason].filter(Boolean).join(': ') || undefined, new Date(now));
     else if (newTrack) await add('track', `Трек-номер СДЭК: ${st.trackNo}`, new Date(now), true);
     return ids;
@@ -254,14 +258,14 @@ export class ShippingService implements OnModuleInit {
   /** Невручённая посылка едет назад отдельным заказом СДЭК: «вручён» у него — значит, вернулась поставщику */
   private async readReturn(shipmentId: string) {
     const s = await this.prisma.shipment.findUniqueOrThrow({ where: { id: shipmentId } });
-    if (!s.cdekReturnUuid || ![...CLOSED, 'returning', 'delivered'].includes(s.status)) return;
+    if (!s.cdekReturnUuid || ![...CLOSED, 'returning', 'lost', 'delivered'].includes(s.status)) return;
     const st = await this.delivery.provider.getOrder(s.cdekReturnUuid);
     const to = st.status === 'delivered' ? 'returned' : st.status === 'lost' ? 'lost' : null;
-    if (!to) return;
+    if (!to || to === s.status) return;
     const note = to === 'returned' ? 'Посылка вернулась поставщику' : `На обратном пути${st.reason ? `: ${st.reason}` : ''}`;
-    if (s.status !== 'returning') return this.endParcel(s, to, note);
+    if (!['returning', 'lost'].includes(s.status)) return this.endParcel(s, to, note);
     const id = await this.prisma.$transaction(async (tx) => {
-      const u = await tx.shipment.updateMany({ where: { id: s.id, status: 'returning' }, data: { status: to } });
+      const u = await tx.shipment.updateMany({ where: { id: s.id, status: s.status }, data: { status: to } });
       if (!u.count) return null;
       return (await tx.shipmentEvent.create({ data: { shipmentId: s.id, status: to, note } })).id;
     });
@@ -269,11 +273,15 @@ export class ShippingService implements OnModuleInit {
   }
 
   /** Посылка отменённого заказа или невручённая часть доехала, вернулась или пропала: статус прежний, об итоге узнают один раз */
-  private async endParcel(s: Shipment, end: string, note?: string) {
+  private async endParcel(s: Shipment, end: string, note?: string, partial = false) {
     const id = await this.prisma.$transaction(async (tx) => {
       // Запись отправления — замок: вебхук и опрос могут прийти вместе
       await tx.shipment.updateMany({ where: { id: s.id }, data: { cdekUuid: s.cdekUuid } });
-      if (await tx.shipmentEvent.count({ where: { shipmentId: s.id, status: { in: [...ENDED, ...(end === 'lost' ? ['lost'] : [])] } } })) return null;
+      const was = (await tx.shipmentEvent.findMany({ where: { shipmentId: s.id, status: { in: [...ENDED, 'lost', 'delivered_partial'] } }, select: { status: true } })).map((e) => e.status);
+      // Вручили часть — остальное ещё едет, и у него свой итог
+      if (was.includes('returned') || was.includes(end) || (was.includes('delivered_anyway') && !was.includes('delivered_partial'))) return null;
+      // Отменённому отправлению отдельное сообщение о части не нужно: о ней скажет сигнал о вручении
+      if (partial) await tx.shipmentEvent.create({ data: { shipmentId: s.id, status: 'delivered_partial', note: PARTIAL_NOTE, notifiedAt: new Date() } });
       return (await tx.shipmentEvent.create({ data: { shipmentId: s.id, status: end, note } })).id;
     });
     await this.news.announce(id);
@@ -298,7 +306,15 @@ export class ShippingService implements OnModuleInit {
     if (st.returnUuid && st.returnUuid !== s.cdekReturnUuid) data.cdekReturnUuid = st.returnUuid;
     if (Object.keys(data).length) await this.prisma.shipment.update({ where: { id: s.id }, data });
     if ((st.status !== null || st.acceptedAt) && !s.handedOverAt) await this.sentAnyway(s, at);
-    if (st.status === 'delivered' || st.status === 'lost') return this.endParcel(s, st.status === 'lost' ? 'lost' : 'delivered_anyway', st.reason ?? undefined);
+    // Отменили после невручения, а СДЭК его отозвал. Прежний код уже заменён новым, поэтому сигнал один
+    if (data.cdekStatus && s.cdekStatus && undelivered(readCdekStatus(s.cdekStatus).status ?? '') && ['in_transit', 'ready_for_pickup'].includes(st.status ?? '')) {
+      await this.alerts.send(`Деньги возвращены, а посылка снова едет к покупателю: заказ ${await this.number(s)}`, 'Заказ отменён после невручения, но СДЭК снова везёт посылку. Оформите её возврат отправителю в личном кабинете СДЭК.');
+    }
+    if (st.status === 'lost') return this.endParcel(s, 'lost', st.reason ?? undefined);
+    if (st.status === 'delivered') {
+      await this.endParcel(s, 'delivered_anyway', st.reason ?? undefined, st.partial);
+      return st.partial ? this.readReturn(s.id) : undefined;
+    }
     if (s.handedOverAt || st.status === 'returning') return this.readReturn(s.id);
     if (st.statusCode === 'REMOVED' && !s.cdekRemovedAt) await this.prisma.shipment.update({ where: { id: s.id }, data: { cdekRemovedAt: new Date() } });
   }
@@ -340,7 +356,7 @@ export class ShippingService implements OnModuleInit {
       ...(await find({
         OR: [{ status: { in: [...CLOSED, 'lost'] } }, { status: 'delivered', events: { some: { status: 'delivered_partial' } } }],
         handedOverAt: { gt: new Date(Date.now() - WATCH_SENT_MS) },
-        events: { none: { status: { in: ENDED } } },
+        NOT: [{ events: { some: { status: 'returned' } } }, { events: { some: { status: 'delivered_anyway' }, none: { status: 'delivered_partial' } } }],
       })),
     ];
     const step = async (r: { id: string; status: ShipmentStatus }) => {

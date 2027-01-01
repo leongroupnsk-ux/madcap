@@ -5,7 +5,7 @@ import { AlertService } from '../common/alert.service';
 import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
 import { SettingsService } from '../common/settings.service';
-import { PARTIAL_OPEN } from './return-view';
+import { partialOpenWhere } from './return-view';
 
 /**
  * Аварийный режим выплат (ТЗ §8): когда сплит ЮKassa недоступен, оплату принимает платформа,
@@ -31,7 +31,7 @@ export class PayoutRegistryService {
     return {
       OR: [
         { status: { in: ['cancelled', 'rejected'] } },
-        { status: 'delivered', NOT: [PARTIAL_OPEN, { events: { some: { status: 'delivered_partial' } }, refunds: { some: { status: 'pending' } } }] },
+        { status: 'delivered', NOT: [partialOpenWhere(this.prisma), { events: { some: { status: 'delivered_partial' } }, refunds: { some: { status: 'pending' } } }] },
         { status: { in: UNDELIVERED_SHIPMENT as ShipmentStatus[] }, items: { none: { returnedQty: { lt: this.prisma.shipmentItem.fields.qty } } }, refunds: { none: { status: 'pending' } } },
       ],
     };

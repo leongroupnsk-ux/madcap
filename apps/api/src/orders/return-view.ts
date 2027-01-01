@@ -27,8 +27,19 @@ export const returnTerms = (r: { items: Prisma.JsonValue; kind: string }, items:
 export const stillOwed = (r: { items: Prisma.JsonValue }, items: { id: string; qty: number; returnedQty: number }[]) =>
   returnLines(r).every((x) => items.some((i) => i.id === x.itemId && i.qty - i.returnedQty >= x.qty));
 
+type Around = { items: { id: string; qty: number; returnedQty: number }[]; events: { status: string; returnId: string | null }[] };
+/**
+ * В возврате отказали, а деньги потом вернула поддержка. По количеству это видно, только когда вернули за все такие вещи:
+ * из двух одинаковых могли вернуть и за другую. Поэтому возврат из карточки заказа запоминает заявку в своём событии.
+ */
+export const paidApart = (r: Pick<ReturnRequest, 'id' | 'status' | 'items'>, s: Around) =>
+  r.status === 'rejected' &&
+  (s.events.some((e) => e.status === 'refund_manual' && e.returnId === r.id) || returnLines(r).every((x) => s.items.some((i) => i.id === x.itemId && i.returnedQty >= i.qty)));
+/** Вещи из отклонённой заявки ушли от покупателя, а деньги за них не вернули: поставщик должен отправить их обратно */
+export const sendBack = (r: Pick<ReturnRequest, 'id' | 'status' | 'sentAt' | 'receivedAt' | 'items'>, s: Around) => r.status === 'rejected' && Boolean(r.sentAt || r.receivedAt) && !paidApart(r, s);
+
 /** Заявка на возврат на экранах покупателя, поставщика и поддержки */
-export function returnView(r: ReturnRequest, s: Shipment & { items: ShipmentItem[]; returns: { status: ReturnStatus }[] }) {
+export function returnView(r: ReturnRequest, s: Shipment & { items: ShipmentItem[]; events: Around['events']; returns: { status: ReturnStatus }[] }) {
   return {
     id: r.id, status: r.status, kind: r.kind, amount: returnMoney(r, s), withDelivery: r.withDelivery, reason: r.reason, rejectReason: r.rejectReason, disputeReason: r.disputeReason,
     method: r.method, address: r.address, note: r.note, trackNo: r.trackNo, createdAt: r.createdAt, approvedAt: r.approvedAt, sentAt: r.sentAt, receivedAt: r.receivedAt, decidedAt: r.decidedAt,
@@ -39,8 +50,10 @@ export function returnView(r: ReturnRequest, s: Shipment & { items: ShipmentItem
     canReceive: canReceive(r),
     /** Отказала поддержка: спорить больше не с кем. После отказа поставщика отметки о споре нет */
     final: r.status === 'rejected' && Boolean(r.disputedAt),
+    sendBack: sendBack(r, s),
+    paidApart: paidApart(r, s),
     /** Не согласен с отказом поставщика — пока нет другой открытой заявки */
-    canAppeal: r.status === 'rejected' && !r.disputedAt && stillOwed(r, s.items) && !s.returns.some((x) => OPEN_RETURN.includes(x.status)),
+    canAppeal: r.status === 'rejected' && !r.disputedAt && stillOwed(r, s.items) && !paidApart(r, s) && !s.returns.some((x) => OPEN_RETURN.includes(x.status)),
   };
 }
 
@@ -48,8 +61,11 @@ const hurry = (now: Date) => new Date(now.getTime() - RETURN_HURRY_DAYS * DAY);
 /** Срок денег подходит, а вещь в пути, у поставщика или ждёт его курьера. Не отправил сам покупатель — ждём его */
 export const moneyLate = (now: Date) => ({ createdAt: { lt: hurry(now) }, OR: [{ status: { in: ['sent', 'received'] } }, { status: 'approved', method: 'pickup' }] }) satisfies Prisma.ReturnRequestWhereInput;
 
-/** Вручена часть посылки, и поддержка ещё не решила с деньгами за остальное: решив, она отмечает событие */
-export const PARTIAL_OPEN = { events: { some: { status: 'delivered_partial', bySupport: false } } } satisfies Prisma.ShipmentWhereInput;
+/** Вручена часть посылки, и поддержка ещё не решила с деньгами за остальное: решив, она отмечает событие. Вернули за всё — решать нечего */
+export const partialOpenWhere = (prisma: PrismaClient) =>
+  ({ events: { some: { status: 'delivered_partial', bySupport: false } }, items: { some: { returnedQty: { lt: prisma.shipmentItem.fields.qty } } } }) satisfies Prisma.ShipmentWhereInput;
+export const partialOpen = (s: { status: string; events: { status: string; bySupport: boolean }[]; items: { qty: number; returnedQty: number }[] }) =>
+  s.status === 'delivered' && s.events.some((e) => e.status === 'delivered_partial' && !e.bySupport) && s.items.some((i) => i.returnedQty < i.qty);
 
 /**
  * «Проблемные» отправления, одно условие для списка заказов и счётчика на главной админки: не подтверждены за сутки,
@@ -61,7 +77,7 @@ export function problemWhere(prisma: PrismaClient, now = new Date()): Prisma.Shi
       { status: 'new', paidAt: { lt: new Date(now.getTime() - DAY) } },
       { status: { in: ['confirmed', 'packed'] }, shipBy: { lt: now } },
       { status: { in: UNDELIVERED_SHIPMENT as ShipmentStatus[] }, items: { some: { returnedQty: { lt: prisma.shipmentItem.fields.qty } } } },
-      { status: 'delivered', ...PARTIAL_OPEN },
+      { status: 'delivered', ...partialOpenWhere(prisma) },
       { returns: { some: { OR: [{ status: 'disputed' }, moneyLate(now)] } } },
     ],
   };
@@ -73,7 +89,7 @@ export function problemOf(s: Checked, now = new Date()): string | null {
   if (s.returns.some((r) => r.status === 'disputed')) return 'Возврат ждёт решения поддержки';
   if (s.returns.some((r) => r.createdAt < hurry(now) && (['sent', 'received'].includes(r.status) || (r.status === 'approved' && r.method === 'pickup')))) return 'Подходит срок денег за возврат';
   if (UNDELIVERED_SHIPMENT.includes(s.status) && s.items.some((i) => i.returnedQty < i.qty)) return 'Не вручён, деньги не возвращены';
-  if (s.status === 'delivered' && s.events.some((e) => e.status === 'delivered_partial' && !e.bySupport)) return 'Вручена часть вещей, деньги за остальное не возвращены';
+  if (partialOpen(s)) return 'Вручена часть вещей, деньги за остальное не возвращены';
   if (s.status === 'new' && s.paidAt && s.paidAt < new Date(now.getTime() - DAY)) return 'Не подтверждён больше суток';
   if (['confirmed', 'packed'].includes(s.status) && s.shipBy && s.shipBy < now) return 'Срок отгрузки прошёл';
   return null;

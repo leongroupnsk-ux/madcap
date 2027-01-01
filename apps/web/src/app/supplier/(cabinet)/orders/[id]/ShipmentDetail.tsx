@@ -11,7 +11,7 @@ import { StatusBadge, nextAction } from '../OrdersTable';
 
 type ReturnRow = {
   id: string; status: string; kind: ReturnKind; amount: number; withDelivery: boolean; reason: string; rejectReason: string | null; disputeReason: string | null; method: ReturnMethod | null; address: string | null; note: string | null;
-  trackNo: string | null; createdAt: string; sentAt: string | null; receivedAt: string | null; moneyUntil: string; canReceive: boolean; items: { itemId: string; qty: number; title: string }[];
+  trackNo: string | null; createdAt: string; sentAt: string | null; receivedAt: string | null; moneyUntil: string; canReceive: boolean; sendBack: boolean; paidApart: boolean; items: { itemId: string; qty: number; title: string }[];
 };
 type Detail = {
   id: string; number: string; status: string; createdAt: string; paidAt: string | null; overdue: boolean; shipBy: string | null; goodsTotal: number; commission: number; commissionBp: number;
@@ -184,7 +184,8 @@ export function ShipmentDetail({ id }: { id: string }) {
                       )}
                       {r.status === 'disputed' && <div>{r.disputeReason}. Поддержка решит сама, но вы можете сразу вернуть деньги.</div>}
                       {r.rejectReason && <div className={s.muted}>Отказ: {r.rejectReason}</div>}
-                      {r.status === 'rejected' && (r.sentAt || r.receivedAt) && <div>{r.receivedAt ? 'Верните' : 'Вещь в пути к вам. Когда придёт, верните'} её покупателю: свяжитесь с ним и договоритесь об отправке.</div>}
+                      {r.paidApart && <div>Возврат денег за эти вещи оформлен отдельно от этой заявки.{(r.sentAt || r.receivedAt) && ' Если вещь у вас, обратно её не отправляйте.'}</div>}
+                      {r.sendBack && <div>{r.receivedAt ? 'Верните' : 'Вещь в пути к вам. Когда придёт, верните'} её покупателю: свяжитесь с ним и договоритесь об отправке.</div>}
                       {open && <div className={s.muted}>{new Date(r.moneyUntil) > new Date() ? `По закону деньги нужно вернуть до ${dateRu(r.moneyUntil)}.` : `Законный срок возврата денег прошёл ${dateRu(r.moneyUntil)}.`}</div>}
                       <div className={s.actions}>
                         {r.status === 'requested' && (

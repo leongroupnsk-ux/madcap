@@ -417,6 +417,97 @@ describe('возврат вещи', () => {
     expect(await refunds()).toEqual([expect.objectContaining({ status: 'succeeded', amount: o.item.price })]);
   });
 
+  it('принятый возврат отменили, вторая заявка тем временем закрылась: в выплатах поставщика удержание одно', async () => {
+    const due = () => shop.prisma.refund.updateMany({ where: { status: 'pending' }, data: { nextAttemptAt: new Date(0) } });
+    const sum = async () => (await shop.prisma.payout.findMany({ where: { kind: 'refund' } })).map((p) => p.amountGoods);
+    const id = await asked();
+    await supplierDoes(id, 'approve', ADDRESS).expect(200);
+    await supplierDoes(id, 'received').expect(200);
+    vi.spyOn(payments(), 'createRefund').mockResolvedValueOnce({ id: 'rf-1', status: 'pending' }).mockRejectedValueOnce(NO_MONEY());
+    await supplierDoes(id, 'refund').expect(200);
+    const second = await asked();
+    vi.spyOn(payments(), 'getRefund').mockResolvedValueOnce({ id: 'rf-1', status: 'canceled', cancelReason: 'insufficient_funds' });
+    await due();
+    await app.get(RefundsService).sweep();
+    await buyerDoes(second, 'cancel').expect(200);
+    await due();
+    await app.get(RefundsService).sweep();
+    expect((await mine()).returns.find((r: { id: string }) => r.id === id).status).toBe('received');
+    expect((await sum()).reduce((a, b) => a + b, 0)).toBe(0);
+    await supplierDoes(id, 'refund').expect(200);
+    expect((await sum()).sort((a, b) => a - b)).toEqual([-o.item.price, -o.item.price, o.item.price]);
+  });
+
+  it('доставку вернули по другой заявке: в споре по первой её уже нет', async () => {
+    const id = await asked({ kind: 'defect' });
+    await supplierDoes(id, 'reject', { reason: 'Следов брака нет' }).expect(200);
+    const second = await asked({ kind: 'wrong' });
+    await supplierDoes(second, 'approve', { method: 'keep' }).expect(200);
+    await buyerDoes(id, 'appeal', { reason: 'Шов разошёлся' }).expect(200);
+    expect((await mine()).returns.find((r: { id: string }) => r.id === id)).toMatchObject({ status: 'disputed', amount: o.item.price, withDelivery: false });
+    await supportDoes(id, 'refund', { withDelivery: false }).expect(200);
+  });
+
+  it('поставщик согласился, а платёжка отказала: «не ответил за 3 дня» не пишем', async () => {
+    const id = await asked({ kind: 'defect' });
+    vi.spyOn(payments(), 'createRefund').mockRejectedValueOnce(NO_MONEY());
+    await supplierDoes(id, 'approve', { method: 'keep' }).expect(502);
+    const t = await told(() => returns.sweep(new Date(Date.now() + 3 * DAY + 1000)));
+    expect(t.buyer[0]!.text).toMatch(/согласован, но платёжный сервис его отклонил/);
+    expect(t.buyer[0]!.text).not.toMatch(/не ответил/);
+  });
+
+  it('отказали, а потом вернули деньги из карточки: поставщик не отправляет вещь обратно; платёжка отказала — снова отправляет и знает об этом', async () => {
+    const id = await asked({ items: [{ itemId: o.item.id, qty: 2 }] });
+    await supplierDoes(id, 'approve', ADDRESS).expect(200);
+    await buyerDoes(id, 'sent').expect(200);
+    await supplierDoes(id, 'received').expect(200);
+    await supplierDoes(id, 'reject', { reason: 'Есть следы носки' }).expect(200);
+    const cabinet = async () => (await shop.supA.agent.get(`/api/supplier/orders/${o.id}`)).body;
+    expect((await mine()).returns[0]).toMatchObject({ sendBack: true, paidApart: false });
+    expect((await cabinet()).customer.phone).toBeTruthy();
+
+    const create = vi.spyOn(payments(), 'createRefund').mockRejectedValue(new ExternalUnavailable('таймаут'));
+    let t = await told(() => manualRefund({ items: [{ itemId: o.item.id, qty: 2 }] }).expect(200));
+    expect(t.supplier[0]!.text).toMatch(/обратно покупателю не отправляйте/);
+    expect((await mine()).returns[0]).toMatchObject({ sendBack: false, paidApart: true });
+    expect((await cabinet()).customer.phone).toBeNull();
+
+    create.mockRejectedValue(NO_MONEY());
+    t = await told(() => app.get(RefundsService).sweep(new Date(Date.now() + 10 * 60_000)));
+    expect(t.notices).toEqual([`Возврат по заказу № ${o.number}-1 не прошёл`]);
+    expect(t.supplier[0]!.text).toMatch(/ничего не удержано/);
+    expect((await mine()).returns[0]).toMatchObject({ sendBack: true, paidApart: false });
+  });
+
+  it('две одинаковые вещи: возврат из карточки относится к отклонённой заявке, возврат по другой заявке — нет', async () => {
+    const rejected = async () => {
+      const id = await asked();
+      await supplierDoes(id, 'approve', ADDRESS).expect(200);
+      await supplierDoes(id, 'received').expect(200);
+      await supplierDoes(id, 'reject', { reason: 'Есть следы носки' }).expect(200);
+      return id;
+    };
+    const view = async (id: string) => (await mine()).returns.find((r: { id: string }) => r.id === id);
+    const first = await rejected();
+    // Деньги вернули за вторую вещь: первую поставщик всё ещё должен отправить обратно
+    const second = await asked();
+    await supplierDoes(second, 'approve', { method: 'keep' }).expect(200);
+    expect(await view(first)).toMatchObject({ sendBack: true, paidApart: false, canAppeal: true });
+
+    o = await delivered();
+    const id = await rejected();
+    const create = vi.spyOn(payments(), 'createRefund').mockRejectedValueOnce(NO_MONEY());
+    await manualRefund({ items: [{ itemId: o.item.id, qty: 1 }] }).expect(502);
+    expect(await view(id)).toMatchObject({ sendBack: true, paidApart: false, canAppeal: true });
+    create.mockRestore();
+    const t = await told(() => manualRefund({ items: [{ itemId: o.item.id, qty: 1 }] }).expect(200));
+    expect(t.supplier[0]!.text).toMatch(/обратно покупателю не отправляйте/);
+    expect(await view(id)).toMatchObject({ sendBack: false, paidApart: true, canAppeal: false });
+    expect((await shop.supA.agent.get(`/api/supplier/orders/${o.id}`)).body.customer.phone).toBeNull();
+    expect((await buyerDoes(id, 'appeal', { reason: 'Вещь не ношена' })).status).toBe(409);
+  });
+
   it('«отправлять не нужно» — деньги сразу; платёжка отказала — заявка остаётся на прежнем шаге', async () => {
     const id = await asked({ kind: 'defect', reason: 'Пятно' });
     const fake = app.get(OrdersService).payments as FakePaymentsProvider;

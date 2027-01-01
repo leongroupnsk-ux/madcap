@@ -218,7 +218,10 @@ export function Checkout({
           setErrors(errs);
           if (['name', 'phone', 'email'].some((k) => errs[k])) setStep(1);
         }
-        setMessage(e.message);
+        // Поля адреса — на шаге доставки, общее «Проверьте поля формы» на шаге оплаты ничего бы не объяснило
+        const address = Object.entries(e.errors ?? {}).find(([k]) => k.startsWith('delivery.'))?.[1];
+        if (address) setStep(1);
+        setMessage(address ? `Адрес доставки: ${address}` : e.message);
       } else setMessage('Нет связи с сервером. Попробуйте ещё раз.');
       // Правки корзины, пришедшие, пока создавался платёж
       recheck.current?.();

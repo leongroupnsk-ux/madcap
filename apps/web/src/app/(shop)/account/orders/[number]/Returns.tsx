@@ -11,6 +11,8 @@ import type { OrderData, Shipment } from './OrderView';
 export type ReturnRow = {
   id: string; status: string; kind: ReturnKind; amount: number; withDelivery: boolean; reason: string; rejectReason: string | null; method: ReturnMethod | null; address: string | null; note: string | null;
   trackNo: string | null; moneyUntil: string; items: { itemId: string; qty: number; title: string }[]; sentAt: string | null; receivedAt: string | null; canCancel: boolean; canAppeal: boolean; final: boolean;
+  /** Отказали, а вещь не у покупателя: её вернут. paidApart — деньги за эти вещи вернули отдельно от заявки */
+  sendBack: boolean; paidApart: boolean;
 };
 /** Отправляет действие на сервер; true — получилось, ошибка — в error */
 type Call = (path: string, body: object) => Promise<boolean>;
@@ -63,8 +65,9 @@ function Next({ r }: { r: ReturnRow }) {
         <p>
           {r.final ? 'Решение поддержки' : 'Причина'}: {r.rejectReason}
         </p>
-        {(r.sentAt || r.receivedAt) && <p>{r.receivedAt ? 'Вещь у поставщика, он' : 'Когда вещь дойдёт до поставщика, он'} отправит её вам обратно. Если посылки нет, ответьте на письмо об отказе.</p>}
-        {r.final && <p>Это окончательное решение. Если появились новые факты, ответьте на письмо об отказе.</p>}
+        {r.paidApart && <p>Возврат денег за эти вещи оформлен отдельно от этой заявки.</p>}
+        {r.sendBack && <p>{r.receivedAt ? 'Вещь у поставщика, он' : 'Когда вещь дойдёт до поставщика, он'} отправит её вам обратно. Если посылки нет, ответьте на письмо об отказе.</p>}
+        {r.final && !r.paidApart && <p>Это окончательное решение. Если появились новые факты, ответьте на письмо об отказе.</p>}
       </>
     );
   }
