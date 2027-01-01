@@ -1,13 +1,29 @@
 import { BadGatewayException, Logger } from '@nestjs/common';
 import { ExternalRefused, ExternalUnavailable } from '../common/external';
 import { config } from '../config';
-import { mapCdekStatus, type City, type CreateDeliveryOrder, type DeliveryOrderCheck, type DeliveryOrderState, type DeliveryProvider, type Parcel, type Point, type Quote } from './delivery.provider';
+import { PARTIAL, readCdekStatus } from './cdek-statuses';
+import { type City, type CreateDeliveryOrder, type DeliveryOrderCheck, type DeliveryOrderRemoval, type DeliveryOrderState, type DeliveryProvider, type Parcel, type Point, type Quote } from './delivery.provider';
 
 /** Тарифы «Посылка»: склад-склад (до ПВЗ) и склад-дверь (курьер); запасные — «Экспресс». */
 const TARIFFS = { pvz: [136, 483], courier: [137, 482] } as const;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const rub = (kop: number) => Math.round(kop) / 100;
+/** «2026-12-30T12:45:00+0000»: двоеточие в поясе стандарт требует, а СДЭК не пишет */
+const cdekDate = (v: string | undefined) => {
+  const d = v ? new Date(v.replace(/([+-]\d{2})(\d{2})$/, '$1:$2')) : null;
+  return d && !Number.isNaN(d.getTime()) ? d : null;
+};
+/** Заказа с таким номером нет: его удалили или не создавали */
+const notFound = (e: unknown) => e instanceof ExternalRefused && (e.httpStatus === 404 || Boolean(e.code?.startsWith('v2_entity_not_found')) || e.code === 'v2_order_not_found');
+
+type CdekRequest = { type: string; state: string; errors?: { code?: string; message: string }[] };
+type CdekStatus = { code: string; name: string; date_time: string; reason_code?: string; deleted?: boolean };
+type CdekOrder = {
+  entity?: { uuid?: string; cdek_number?: string; statuses?: CdekStatus[]; keep_free_until?: string };
+  requests?: CdekRequest[];
+  related_entities?: { type: string; uuid: string }[];
+};
 
 /** СДЭК API v2 (ТЗ §10). Тестовый контур — https://api.edu.cdek.ru/v2. */
 export class CdekProvider implements DeliveryProvider {
@@ -28,7 +44,7 @@ export class CdekProvider implements DeliveryProvider {
     return body.access_token;
   }
 
-  private async call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+  private async call<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
     const token = await this.auth();
     return this.request<T>(`${config.delivery.cdekUrl}${path}`, {
       method,
@@ -52,10 +68,11 @@ export class CdekProvider implements DeliveryProvider {
       throw new ExternalUnavailable('СДЭК не отвечает, попробуйте через несколько минут', `СДЭК не ответил: ${(e as Error).message}`);
     }
     if (res.ok) return json as T;
-    const err = json?.requests?.[0]?.errors?.[0]?.message ?? json?.errors?.[0]?.message ?? res.statusText;
+    const first = json?.requests?.[0]?.errors?.[0] ?? json?.errors?.[0];
+    const err = first?.message ?? res.statusText;
     this.logger.warn(`${what} → ${res.status}: ${err}`);
     if (res.status >= 500 || res.status === 408 || res.status === 429) throw new ExternalUnavailable('СДЭК не отвечает, попробуйте через несколько минут', `СДЭК ответил ${res.status}: ${err}`);
-    throw new ExternalRefused(`СДЭК: ${err}`, res.status);
+    throw new ExternalRefused(`СДЭК: ${err}`, res.status, `СДЭК: ${err}`, first?.code ?? null);
   }
 
   async cities(query: string): Promise<City[]> {
@@ -82,17 +99,33 @@ export class CdekProvider implements DeliveryProvider {
       }));
   }
 
+  /**
+   * Цена — total_sum: с НДС и страховым сбором от объявленной ценности. Базовая delivery_sum меньше того, что СДЭК потом
+   * выставит, она — на случай, если итога в ответе нет. Срок — в календарных днях: period_* у СДЭК рабочие, а дату доставки покупатель ждёт по календарю.
+   */
   async quote(from: number, to: number, parcel: Parcel): Promise<Quote[]> {
-    const res = await this.call<{ tariff_codes?: { tariff_code: number; delivery_sum: number; period_min: number; period_max: number }[] }>('POST', '/calculator/tarifflist', {
+    const res = await this.call<{
+      tariff_codes?: { tariff_code: number; result?: { total_sum?: number; delivery_sum?: number; period_min: number; period_max: number; calendar_min?: number; calendar_max?: number; errors?: unknown[] } }[];
+      errors?: { message: string }[];
+    }>('POST', '/calculator/tariffAndService', {
+      type: 1,
       from_location: { code: from },
       to_location: { code: to },
       packages: [{ weight: parcel.weightG, length: parcel.lengthCm, width: parcel.widthCm, height: parcel.heightCm }],
+      services: [{ code: 'INSURANCE', parameter: String(Math.ceil(parcel.value / 100)) }],
     });
     const list = res.tariff_codes ?? [];
+    // Ошибка вместо тарифов — это «не посчитали», а не «не доставляем»
+    if (!list.length && res.errors?.length) throw new ExternalUnavailable('СДЭК не рассчитал доставку, попробуйте ещё раз', `СДЭК не рассчитал доставку: ${res.errors[0].message}`);
     const out: Quote[] = [];
     for (const type of ['pvz', 'courier'] as const) {
-      const t = TARIFFS[type].map((code) => list.find((x) => x.tariff_code === code)).find(Boolean);
-      if (t) out.push({ type, tariffCode: t.tariff_code, price: Math.ceil(t.delivery_sum) * 100, periodMin: t.period_min, periodMax: t.period_max });
+      for (const code of TARIFFS[type]) {
+        const r = list.find((x) => x.tariff_code === code)?.result;
+        const price = r?.total_sum || r?.delivery_sum;
+        if (!r || !price || r.errors?.length) continue;
+        out.push({ type, tariffCode: code, price: Math.ceil(price) * 100, periodMin: r.calendar_min ?? r.period_min, periodMax: r.calendar_max ?? r.period_max });
+        break;
+      }
     }
     return out;
   }
@@ -103,7 +136,8 @@ export class CdekProvider implements DeliveryProvider {
       number: o.number,
       tariff_code: o.tariffCode,
       shipment_point: o.shipmentPoint,
-      ...(o.to.type === 'pvz' ? { delivery_point: o.to.pvzCode } : { to_location: { code: o.to.cityCode, address: o.to.address } }),
+      ...(o.to.type === 'pvz' ? { delivery_point: o.to.pvzCode } : { to_location: { code: o.to.cityCode, address: o.to.address?.slice(0, 255) } }),
+      ...(o.comment ? { comment: o.comment.slice(0, 255) } : {}),
       recipient: { name: o.recipient.name, email: o.recipient.email, phones: [{ number: o.recipient.phone }] },
       // Форма собственности по справочнику СДЭК: 137 — организация (ИНН 10 цифр), 63 — ИП (12 цифр); переопределяется в .env.
       seller: { name: o.seller.name, inn: o.seller.inn, phone: o.seller.phone, ownership_form: o.seller.inn.length === 12 ? config.delivery.cdekFormIp : config.delivery.cdekFormOrg },
@@ -126,7 +160,7 @@ export class CdekProvider implements DeliveryProvider {
   async checkOrder(uuid: string): Promise<DeliveryOrderCheck> {
     for (let i = 0; i < 10; i++) {
       await sleep(700);
-      const st = await this.call<{ requests?: { type: string; state: string; errors?: { message: string }[] }[] }>('GET', `/orders/${uuid}`);
+      const st = await this.call<CdekOrder>('GET', `/orders/${uuid}`);
       const create = st.requests?.find((r) => r.type === 'CREATE');
       if (create?.state === 'INVALID') return { state: 'invalid', reason: create.errors?.map((e) => e.message).join('; ') || 'ошибка проверки' };
       if (create?.state === 'SUCCESSFUL') return { state: 'ok' };
@@ -134,10 +168,47 @@ export class CdekProvider implements DeliveryProvider {
     return { state: 'pending' };
   }
 
+  /**
+   * Удаление в СДЭК идёт после ответа, как и создание, поэтому итог дочитываем. Отказ бывает один: посылку уже приняли.
+   */
+  async deleteOrder(uuid: string): Promise<DeliveryOrderRemoval> {
+    try {
+      await this.call('DELETE', `/orders/${uuid}`);
+      for (let i = 0; i < 4; i++) {
+        await sleep(700);
+        const st = await this.call<CdekOrder>('GET', `/orders/${uuid}`);
+        if (this.last(st)?.code === 'REMOVED') return 'removed';
+        const del = st.requests?.filter((r) => r.type === 'DELETE').at(-1);
+        if (del?.state === 'SUCCESSFUL') return 'removed';
+        if (del?.state === 'INVALID') return this.refusedRemoval(uuid, del.errors?.[0]?.code ?? null, del.errors?.[0]?.message ?? 'причина не указана');
+      }
+      return 'pending';
+    } catch (e) {
+      if (notFound(e)) return 'removed';
+      if (e instanceof ExternalRefused && e.httpStatus === 400) return this.refusedRemoval(uuid, e.code, e.detail);
+      throw e;
+    }
+  }
+
+  private refusedRemoval(uuid: string, code: string | null, detail: string): DeliveryOrderRemoval {
+    if (code?.startsWith('error_validate_order_delete')) return 'taken';
+    this.logger.warn(`удаление заказа ${uuid}: ${detail}`);
+    return 'pending';
+  }
+
+  /** Последний действующий статус: «вручён» и «не вручён» СДЭК иногда отзывает и помечает deleted */
+  private last(o: CdekOrder) {
+    return this.statuses(o)[0] as CdekStatus | undefined;
+  }
+
+  private statuses(o: CdekOrder) {
+    return (o.entity?.statuses ?? []).filter((s) => !s.deleted).sort((a, b) => (cdekDate(b.date_time)?.getTime() ?? 0) - (cdekDate(a.date_time)?.getTime() ?? 0));
+  }
+
   async findOrder(number: string): Promise<string | null> {
     try {
-      const st = await this.call<{ entity?: { uuid?: string }; requests?: { type: string; state: string }[] }>('GET', `/orders?im_number=${encodeURIComponent(number)}`);
-      if (st.requests?.some((r) => r.type === 'CREATE' && r.state === 'INVALID')) return null;
+      const st = await this.call<CdekOrder>('GET', `/orders?im_number=${encodeURIComponent(number)}`);
+      if (st.requests?.some((r) => r.type === 'CREATE' && r.state === 'INVALID') || this.last(st)?.code === 'REMOVED') return null;
       return st.entity?.uuid ?? null;
     } catch (e) {
       // Заказа с таким номером нет — СДЭК отвечает отказом. Другой отказ (ключи, права) ничего о заказе не говорит
@@ -147,12 +218,27 @@ export class CdekProvider implements DeliveryProvider {
   }
 
   async getOrder(uuid: string): Promise<DeliveryOrderState> {
-    const res = await this.call<{ entity?: { cdek_number?: string; statuses?: { code: string; name: string; date_time: string }[] } }>('GET', `/orders/${uuid}`);
-    const statuses = [...(res.entity?.statuses ?? [])].sort((a, b) => b.date_time.localeCompare(a.date_time));
+    const res = await this.call<CdekOrder>('GET', `/orders/${uuid}`).catch((e) => {
+      if (notFound(e)) return null;
+      throw e;
+    });
+    if (!res) return { trackNo: null, statusCode: 'REMOVED', statusName: 'Удалён', status: null };
+    const statuses = this.statuses(res);
     const last = statuses[0];
-    // «2026-12-30T12:45:00+0000»: двоеточие в поясе стандарт требует, а СДЭК не пишет
-    const accepted = statuses.filter((s) => mapCdekStatus(s.code)).map((s) => new Date(s.date_time.replace(/([+-]\d{2})(\d{2})$/, '$1:$2'))).filter((d) => !Number.isNaN(d.getTime())).at(-1);
-    return { trackNo: res.entity?.cdek_number ?? null, statusCode: last?.code ?? null, statusName: last?.name ?? null, status: last ? mapCdekStatus(last.code) : null, acceptedAt: accepted ?? null };
+    const now = last ? readCdekStatus(last.code, last.reason_code) : null;
+    const accepted = statuses.filter((s) => readCdekStatus(s.code).status).map((s) => cdekDate(s.date_time)).filter((d) => d !== null).at(-1);
+    return {
+      trackNo: res.entity?.cdek_number ?? null,
+      statusCode: last?.code ?? null,
+      statusName: last?.name ?? null,
+      status: now?.status ?? null,
+      unknown: now ? !now.known : false,
+      reason: now?.reason ?? null,
+      partial: now?.status === 'delivered' && String(last?.reason_code ?? '') === PARTIAL,
+      acceptedAt: accepted ?? null,
+      keepUntil: cdekDate(res.entity?.keep_free_until),
+      returnUuid: res.related_entities?.find((r) => r.type === 'return_order')?.uuid ?? null,
+    };
   }
 
   async print(uuid: string, kind: 'waybill' | 'barcode'): Promise<Buffer> {

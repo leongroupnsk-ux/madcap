@@ -44,7 +44,9 @@ export const salePriceOf = (price: number, discountPct: number) => Math.ceil((pr
 /** События уведомлений поставщика (ТЗ §7.9) */
 export const NOTIFY_EVENTS = {
   order_paid: 'Новый оплаченный заказ',
-  order_overdue: 'Заказ не подтверждён 24 ч',
+  order_overdue: 'Сроки: заказ не подтверждён или не отгружен',
+  order_problem: 'Проблемы с заказом: отмена, отказ в накладной, невручение, утеря',
+  return: 'Возвраты покупателей',
   capsule_zero_stock: 'Остаток 0 у товара из капсул',
   moderation: 'Итоги модерации',
   import_report: 'Отчёты импорта',

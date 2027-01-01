@@ -15,7 +15,7 @@ import type { PartnerContext } from './partner.guard';
 export type StockItem = { sku: string; stock: number };
 export type PriceItem = { sku: string; price: number; oldPrice?: number | null };
 
-const STATUSES: ShipmentStatus[] = ['new', 'confirmed', 'packed', 'handed_over', 'in_transit', 'ready_for_pickup', 'delivered', 'cancelled', 'rejected'];
+const STATUSES: ShipmentStatus[] = ['new', 'confirmed', 'packed', 'handed_over', 'in_transit', 'ready_for_pickup', 'delivered', 'cancelled', 'rejected', 'returning', 'returned', 'lost'];
 export const PARTNER_ORDER_FILTERS = [...STATUSES, 'action', 'all'] as const;
 
 /**

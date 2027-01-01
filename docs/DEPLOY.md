@@ -92,7 +92,43 @@ ops/deploy.sh
 
 Миграции применяются при старте контейнера API. Откат: `git checkout <предыдущий тег>` и та же команда; миграции в проекте только добавляют столбцы и таблицы, поэтому старая версия работает на новой схеме.
 
-Исключение — миграция `20261230150000_stock_and_import`: после неё `stock` — это всё, что лежит у поставщика, вместе с проданным и ещё не принятым СДЭК, а прежняя версия считает его доступным к продаже. Откатываясь на версию до неё, остановите API и верните прежний смысл **до** запуска старой версии — иначе она успеет продать уже проданное:
+Исключение — миграция `20270101120100_shipping_and_returns`: она меняет смысл прежних статусов и добавляет новые, которых старая версия не знает. Откатываясь на версию до неё, остановите API и выполните:
+
+```sql
+-- Принятые СДЭК посылки: их вещи уже списаны, а прежняя версия у «передан в СДЭК» списала бы их второй раз
+UPDATE shipments SET status = 'in_transit' WHERE status = 'handed_over' AND "handedOverAt" IS NOT NULL;
+DROP INDEX return_requests_one_open_per_shipment;
+-- Согласованные, отправленные и спорные возвраты снова ждут решения; завершённые прежде назывались «одобрен»
+UPDATE return_requests SET status = 'requested' WHERE status IN ('approved', 'sent', 'received', 'disputed');
+UPDATE return_requests SET status = 'approved' WHERE status = 'refunded';
+UPDATE return_requests SET status = 'rejected', "rejectReason" = 'Отменён покупателем' WHERE status = 'cancelled';
+CREATE UNIQUE INDEX return_requests_one_open_per_shipment ON return_requests ("shipmentId") WHERE status = 'requested';
+UPDATE shipments SET status = 'handed_over' WHERE status = 'packed' AND "cdekUuid" IS NOT NULL;
+-- Невручённые: их список сохраните заранее, старая версия покажет их «в пути»
+UPDATE shipments SET status = 'in_transit' WHERE status IN ('returning', 'returned', 'lost');
+```
+
+После запуска прежней версии уберите расписания, которых она не знает, — иначе каждую минуту придёт сообщение «Нет обработчика задачи»:
+
+```bash
+docker compose -f docker-compose.prod.yml exec api node -e "const {Queue}=require('bullmq'); const q=new Queue('aesculap-orders',{connection:{url:process.env.REDIS_URL}}); Promise.all(['shipping.sweep','returns.sweep','news.sweep'].map((n)=>q.removeJobScheduler(n))).then((r)=>{console.log(r); return q.close()})"
+```
+
+При повторном обновлении миграция уже отмечена применённой. Верните смысл статусов сами, пока API остановлен, — иначе покупателям уйдут письма о том, что было при прежней версии:
+
+```sql
+UPDATE return_requests SET status = 'refunded' WHERE status = 'approved';
+DROP INDEX return_requests_one_open_per_shipment;
+CREATE UNIQUE INDEX return_requests_one_open_per_shipment ON return_requests ("shipmentId") WHERE status IN ('requested', 'approved', 'sent', 'received', 'disputed');
+UPDATE shipments SET status = 'packed' WHERE status = 'handed_over' AND "handedOverAt" IS NULL;
+UPDATE shipment_events e SET status = 'waybill' FROM shipments s
+  WHERE s.id = e."shipmentId" AND e.status = 'handed_over' AND e.note = 'Создана накладная СДЭК' AND s."handedOverAt" IS NULL;
+UPDATE shipment_events SET "notifiedAt" = at WHERE "notifiedAt" IS NULL;
+UPDATE shipments SET "shipBy" = (date_trunc('day', now() AT TIME ZONE 'Europe/Moscow') + interval '3 days' - interval '1 second') AT TIME ZONE 'Europe/Moscow' AT TIME ZONE 'UTC'
+  WHERE status IN ('confirmed', 'packed') AND "shipBy" IS NULL;
+```
+
+Ещё одно исключение — миграция `20261230150000_stock_and_import`: после неё `stock` — это всё, что лежит у поставщика, вместе с проданным и ещё не принятым СДЭК, а прежняя версия считает его доступным к продаже. Откатываясь на версию до неё, остановите API и верните прежний смысл **до** запуска старой версии — иначе она успеет продать уже проданное:
 
 ```sql
 UPDATE product_variants SET stock = GREATEST(stock - reserved, 0), reserved = 0, "refusedStock" = NULL, "saidStock" = NULL, "stockAt" = NULL;

@@ -290,7 +290,7 @@ export function Profile(props: { email: string; emailVerified: boolean; welcome:
           props.orders.map((r) => {
             const label = orderLabel({ status: r.status, shipments: r.shipmentStatuses.map((st) => ({ status: st })) });
             // Активные заказы — акцентом, завершённые и отменённые — серым, как «Завершен» в макете
-            const done = r.status === 'cancelled' || label === 'Доставлен';
+            const done = r.status === 'cancelled' || ['Доставлен', 'Доставлен частично', 'Не вручён'].includes(label);
             return (
               <Link key={r.number} href={`/account/orders/${r.number}`} className={p.orderRow}>
                 <span className={p.orderMain}>

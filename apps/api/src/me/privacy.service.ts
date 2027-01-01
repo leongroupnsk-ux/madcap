@@ -1,5 +1,6 @@
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, UnauthorizedException } from '@nestjs/common';
-import type { User } from '@prisma/client';
+import { UNDELIVERED_SHIPMENT } from '@aesculap/shared';
+import type { ShipmentStatus, User } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { randomUUID } from 'node:crypto';
 import { AuditService } from '../common/audit.service';
@@ -8,6 +9,7 @@ import { MailTemplatesService } from '../common/mail-templates.service';
 import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
 import { config } from '../config';
+import { OPEN_RETURNS } from '../orders/return-view';
 import { ReviewsService } from '../reviews/reviews.service';
 
 const DAY = 86400000;
@@ -49,7 +51,7 @@ export class PrivacyService implements OnApplicationBootstrap {
         stylistRequests: { orderBy: { createdAt: 'asc' } },
         premiumAnswers: true,
         premiumLeads: { orderBy: { createdAt: 'asc' }, include: { messages: { orderBy: { createdAt: 'asc' } } } },
-        orders: { include: { shipments: { include: { items: true } } }, orderBy: { createdAt: 'asc' } },
+        orders: { include: { shipments: { include: { items: true, returns: { orderBy: { createdAt: 'asc' } } } } }, orderBy: { createdAt: 'asc' } },
         sessions: { select: { createdAt: true, lastSeenAt: true, userAgent: true, ip: true } },
         reviews: { include: { product: { select: { title: true } } }, orderBy: { createdAt: 'asc' } },
         favorites: { include: { product: { select: { title: true } } }, orderBy: { createdAt: 'asc' } },
@@ -89,7 +91,7 @@ export class PrivacyService implements OnApplicationBootstrap {
       orders: u.orders.map((o) => ({
         number: o.number, createdAt: o.createdAt, status: o.status, total: o.total / 100,
         recipient: { name: o.recipientName, phone: o.recipientPhone, email: o.recipientEmail },
-        shipments: o.shipments.map((s) => ({ no: s.no, status: s.status, address: s.address, items: s.items.map((i) => ({ title: i.title, size: i.size, qty: i.qty, price: i.price / 100 })) })),
+        shipments: o.shipments.map((s) => ({ no: s.no, status: s.status, address: s.address, items: s.items.map((i) => ({ title: i.title, size: i.size, qty: i.qty, price: i.price / 100 })), returns: s.returns.map((r) => ({ createdAt: r.createdAt, kind: r.kind, reason: r.reason, status: r.status, amount: r.amount / 100, trackNo: r.trackNo })) })),
       })),
       reviews: u.reviews.map((r) => ({
         product: r.product.title, rating: r.rating, fit: r.fit, text: r.text, photos: r.photos.length, status: r.status, rejectReason: r.rejectReason,
@@ -115,8 +117,18 @@ export class PrivacyService implements OnApplicationBootstrap {
       }
       if (user.role !== 'buyer') throw new ForbiddenException({ message: 'Аккаунт сотрудника поставщика удаляется через владельца кабинета или поддержку' });
     }
-    const active = await this.prisma.shipment.count({ where: { order: { userId: user.id }, status: { in: [...IN_PROGRESS] } } });
-    if (active) throw new BadRequestException({ message: 'Есть заказы в пути. Удалить аккаунт можно после их получения или отмены.' });
+    const active = await this.prisma.shipment.count({
+      where: {
+        order: { userId: user.id },
+        OR: [
+          { status: { in: [...IN_PROGRESS] } },
+          // Не вручён, а деньги ещё не вернули, или идёт возврат: покупателю надо писать
+          { status: { in: UNDELIVERED_SHIPMENT as ShipmentStatus[] }, items: { some: { returnedQty: { lt: this.prisma.shipmentItem.fields.qty } } } },
+          { returns: { some: { status: { in: OPEN_RETURNS } } } },
+        ],
+      },
+    });
+    if (active) throw new BadRequestException({ message: 'Есть заказы в пути или незаконченные возвраты. Удалить аккаунт можно после них.' });
 
     const now = new Date();
     // Список фото — после блокировки профиля: загрузка, которая успела раньше, попадёт в него, а не оставит файл без записи

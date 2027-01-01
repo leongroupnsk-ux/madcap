@@ -558,14 +558,14 @@ export class CatalogService {
   async deliveryEstimate(slug: string, variantId: string | undefined, cityCode: number) {
     const p = await this.prisma.product.findFirst({
       where: { AND: [{ slug }, visibleWhere()] },
-      select: { supplier: { select: { cdekCityCode: true, shipDays: true, warehouseAddress: true } }, variants: { select: { id: true, available: true, weightG: true, lengthMm: true, widthMm: true, heightMm: true } } },
+      select: { supplier: { select: { cdekCityCode: true, shipDays: true, warehouseAddress: true } }, variants: { select: { id: true, available: true, price: true, salePrice: true, weightG: true, lengthMm: true, widthMm: true, heightMm: true } } },
     });
     if (!p) throw new NotFoundException({ message: 'Товар не найден или снят с продажи' });
     const v = (variantId && p.variants.find((x) => x.id === variantId)) || p.variants.find((x) => x.available > 0) || p.variants[0];
     const from = p.supplier.warehouseAddress?.split(',')[0]?.trim() || null;
     const none = { from, pvz: null, courier: null, periodMin: null, periodMax: null };
     if (!p.supplier.cdekCityCode || !v) return none;
-    const est = await this.delivery.estimate(p.supplier.cdekCityCode, cityCode, parcelOf([{ qty: 1, ...v }])).catch(() => null);
+    const est = await this.delivery.estimate(p.supplier.cdekCityCode, cityCode, parcelOf([{ ...v, qty: 1, price: effective(v) }])).catch(() => null);
     if (!est) return none;
     const ship = p.supplier.shipDays;
     const opt = (q: { price: number; periodMin: number; periodMax: number } | null) => q && { price: q.price, periodMin: q.periodMin + ship, periodMax: q.periodMax + ship };

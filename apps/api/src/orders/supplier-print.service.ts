@@ -116,7 +116,7 @@ export class SupplierPrintService {
     let weightG = 0;
     let value = 0;
     rows.forEach((s, n) => {
-      const parcel = parcelOf(s.items.map((i) => ({ qty: i.qty, weightG: i.weightG })));
+      const parcel = parcelOf(s.items);
       // Отправление — одна посылка (parcelOf собирает товары в одну коробку)
       const place = 1;
       places += place;

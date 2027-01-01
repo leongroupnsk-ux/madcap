@@ -1,23 +1,27 @@
 'use client';
 
-import { SHIPMENT_STATUS_LABEL, cdekTrackUrl, formatRub, dateRu, dateTimeRu } from '@aesculap/shared';
+import { RETURN_KIND_LABEL, RETURN_METHOD_LABEL, RETURN_STATUS_LABEL, SHIPMENT_EVENT_LABEL, sellerFault, cdekTrackUrl, formatRub, dateRu, dateTimeRu, type ReturnKind, type ReturnMethod } from '@aesculap/shared';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
+import { ApproveReturn } from '@/components/returns/ApproveReturn';
 import { Alert, Button, Field, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
-import { NEXT_ACTION, StatusBadge } from '../OrdersTable';
+import { StatusBadge, nextAction } from '../OrdersTable';
 
+type ReturnRow = {
+  id: string; status: string; kind: ReturnKind; amount: number; withDelivery: boolean; reason: string; rejectReason: string | null; disputeReason: string | null; method: ReturnMethod | null; address: string | null; note: string | null;
+  trackNo: string | null; createdAt: string; sentAt: string | null; receivedAt: string | null; moneyUntil: string; canReceive: boolean; items: { itemId: string; qty: number; title: string }[];
+};
 type Detail = {
-  id: string; number: string; status: string; createdAt: string; paidAt: string | null; overdue: boolean; goodsTotal: number; commission: number; commissionBp: number;
-  deliveryType: 'pvz' | 'courier'; address: string; deliveryPrice: number; eta: string | null; trackNo: string | null; hasWaybill: boolean; rejectReason: string | null;
+  id: string; number: string; status: string; createdAt: string; paidAt: string | null; overdue: boolean; shipBy: string | null; goodsTotal: number; commission: number; commissionBp: number;
+  deliveryType: 'pvz' | 'courier'; address: string; entrance: string | null; comment: string | null; deliveryPrice: number; eta: string | null; trackNo: string | null; hasWaybill: boolean; rejectReason: string | null;
   customer: { name: string; phone: string | null; email: string | null };
   items: { id: string; sku: string; title: string; size: string; heightRange: string | null; color: string; price: number; qty: number; returnedQty: number; image: string | null }[];
   events: { status: string; note: string | null; at: string }[];
-  returns: { id: string; status: string; amount: number; reason: string; rejectReason: string | null; createdAt: string; items: { itemId: string; qty: number; title: string }[] }[];
+  returns: ReturnRow[]; returnAddress: string;
 };
 
-const EVENT_LABEL: Record<string, string> = { ...SHIPMENT_STATUS_LABEL, refund_manual: 'Возврат от поддержки', track: 'Трек-номер', return_requested: 'Запрошен возврат', return_approved: 'Возврат принят', return_rejected: 'Возврат отклонён' };
 const when = (d: string) => dateTimeRu(d, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 /** Детали отправления в кабинете поставщика (ТЗ §7.5). */
@@ -25,7 +29,8 @@ export function ShipmentDetail({ id }: { id: string }) {
   const [d, setD] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [reject, setReject] = useState<{ kind: 'order' | 'return'; id: string } | null>(null);
+  const [reject, setReject] = useState<{ kind: 'order' | 'return'; id: string; fault?: boolean; received?: boolean } | null>(null);
+  const [approve, setApprove] = useState<ReturnRow | null>(null);
   const [reason, setReason] = useState('');
   // Почему отклоняем заказ: нет вещей (тогда они снимаются с продажи) или другая причина
   const [absent, setAbsent] = useState(true);
@@ -52,8 +57,7 @@ export function ShipmentDetail({ id }: { id: string }) {
   };
 
   if (!d) return error ? <Alert tone="error">{error}</Alert> : null;
-  const next = NEXT_ACTION[d.status];
-  const pending = d.returns.find((r) => r.status === 'requested');
+  const next = nextAction(d);
 
   const count = d.items.reduce((n, i) => n + i.qty, 0);
   return (
@@ -89,7 +93,16 @@ export function ShipmentDetail({ id }: { id: string }) {
         </div>
       </div>
       {error && <Alert tone="error">{error}</Alert>}
-      {d.overdue && <div className={s.notice}>Заказ ждёт подтверждения больше суток. Неподтверждённый за 48 часов заказ отменяется с возвратом денег покупателю.</div>}
+      {d.overdue && d.status === 'new' && <div className={s.notice}>Заказ ждёт подтверждения больше суток. Неподтверждённый за 48 часов заказ отменяется с возвратом денег покупателю.</div>}
+      {d.shipBy && (
+        <div className={s.notice}>
+          {d.overdue ? `Посылку нужно было сдать в СДЭК до ${dateRu(d.shipBy)}. Сдайте её как можно скорее: покупатель ждёт, поддержка уже знает.` : `Сдайте посылку в СДЭК до ${dateRu(d.shipBy)} включительно.`}
+          {d.hasWaybill && ' Накладная готова, статус сменится, когда СДЭК примет посылку.'}
+        </div>
+      )}
+      {d.status === 'returning' && <div className={s.notice}>Покупатель не получил посылку, СДЭК везёт её обратно к вам. Когда она вернётся, внесите вещи в остаток.</div>}
+      {d.status === 'returned' && <div className={s.notice}>Посылка вернулась к вам. Проверьте вещи и внесите их в остаток: сами они в продажу не возвращаются.</div>}
+      {d.status === 'lost' && <div className={s.notice}>СДЭК сообщил, что посылка утрачена. Поддержка займётся возмещением и напишет вам.</div>}
       {d.status === 'rejected' && d.rejectReason && <div className={s.notice}>Вы отклонили заказ: {d.rejectReason}</div>}
 
       {/* Кадр .Partner-Orders-Order: слева состав и итог, справа клиент (мятная) и доставка (тёмная) */}
@@ -134,31 +147,70 @@ export function ShipmentDetail({ id }: { id: string }) {
             <section className={s.panel}>
               <div className="eyebrow">Возвраты</div>
               <div className={s.orderSection}>
-                {d.returns.map((r) => (
-                  <div key={r.id} className={s.returnRow}>
-                    <div>
-                      <span className={`${s.badge} ${s[`b_${r.status === 'requested' ? 'requested' : r.status === 'approved' ? 'approved' : 'rejected'}`]}`}>
-                        {r.status === 'requested' ? 'Ждёт решения' : r.status === 'approved' ? 'Принят, деньги возвращаются' : 'Отклонён'}
-                      </span>{' '}
-                      <span className={s.muted}>{when(r.createdAt)}</span>
+                {d.returns.map((r) => {
+                  const open = ['requested', 'approved', 'sent', 'received', 'disputed'].includes(r.status);
+                  return (
+                    <div key={r.id} className={s.returnRow}>
+                      <div>
+                        <span className={`${s.badge} ${s[`b_${r.status === 'refunded' ? 'approved' : r.status === 'rejected' ? 'rejected' : r.status === 'cancelled' ? 'draft' : 'requested'}`]}`}>
+                          {r.status === 'requested' ? 'Ждёт вашего ответа' : r.status === 'received' ? 'Вещь у вас' : RETURN_STATUS_LABEL[r.status]}
+                        </span>{' '}
+                        <span className={s.muted}>{when(r.createdAt)}</span>
+                      </div>
+                      <div>
+                        {r.items.map((x) => `${x.title} × ${x.qty}`).join(', ')} · <b>{formatRub(r.amount)}</b>
+                        {r.withDelivery && ' вместе с доставкой'}
+                      </div>
+                      <div className={s.muted}>
+                        {RETURN_KIND_LABEL[r.kind]}. {r.reason}
+                      </div>
+                      {r.method && open && (
+                        <div className={s.muted}>
+                          {RETURN_METHOD_LABEL[r.method]}
+                          {r.address && `: ${r.address}`}
+                          {r.trackNo && (
+                            <>
+                              {' · трек '}
+                              {r.method === 'cdek' ? (
+                                <a href={cdekTrackUrl(r.trackNo)} target="_blank" rel="noreferrer">
+                                  {r.trackNo} ↗
+                                </a>
+                              ) : (
+                                r.trackNo
+                              )}
+                            </>
+                          )}
+                        </div>
+                      )}
+                      {r.status === 'disputed' && <div>{r.disputeReason}. Поддержка решит сама, но вы можете сразу вернуть деньги.</div>}
+                      {r.rejectReason && <div className={s.muted}>Отказ: {r.rejectReason}</div>}
+                      {r.status === 'rejected' && (r.sentAt || r.receivedAt) && <div>{r.receivedAt ? 'Верните' : 'Вещь в пути к вам. Когда придёт, верните'} её покупателю: свяжитесь с ним и договоритесь об отправке.</div>}
+                      {open && <div className={s.muted}>{new Date(r.moneyUntil) > new Date() ? `По закону деньги нужно вернуть до ${dateRu(r.moneyUntil)}.` : `Законный срок возврата денег прошёл ${dateRu(r.moneyUntil)}.`}</div>}
+                      <div className={s.actions}>
+                        {r.status === 'requested' && (
+                          <Button className={s.rowBtn} disabled={busy} onClick={() => (setError(null), setApprove(r))}>
+                            Принять возврат
+                          </Button>
+                        )}
+                        {r.canReceive && (
+                          <Button className={s.rowBtn} disabled={busy} onClick={() => run(`/supplier/returns/${r.id}/received`)}>
+                            Вещь получена
+                          </Button>
+                        )}
+                        {['received', 'disputed'].includes(r.status) && (
+                          <Button className={s.rowBtn} disabled={busy} onClick={() => run(`/supplier/returns/${r.id}/refund`)}>
+                            Вернуть {formatRub(r.amount)}
+                          </Button>
+                        )}
+                        {['requested', 'received'].includes(r.status) && (
+                          <Button className={s.rowBtn} variant="outline" disabled={busy} onClick={() => (setError(null), setReason(''), setReject({ kind: 'return', id: r.id, fault: sellerFault(r.kind), received: Boolean(r.receivedAt) }))}>
+                            Отказать
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                    <div>
-                      {r.items.map((x) => `${x.title} × ${x.qty}`).join(', ')} · <b>{formatRub(r.amount)}</b>
-                    </div>
-                    <div className={s.muted}>Причина покупателя: {r.reason}</div>
-                    {r.rejectReason && <div className={s.muted}>Ваш ответ: {r.rejectReason}</div>}
-                  </div>
-                ))}
-                {pending && (
-                  <div className={s.actions}>
-                    <Button className={s.rowBtn} disabled={busy} onClick={() => run(`/supplier/returns/${pending.id}/approve`)}>
-                      Принять возврат и вернуть {formatRub(pending.amount)}
-                    </Button>
-                    <Button className={s.rowBtn} variant="outline" disabled={busy} onClick={() => setReject({ kind: 'return', id: pending.id })}>
-                      Отказать
-                    </Button>
-                  </div>
-                )}
+                  );
+                })}
               </div>
             </section>
           )}
@@ -169,7 +221,7 @@ export function ShipmentDetail({ id }: { id: string }) {
               {d.events.map((e, i) => (
                 <li key={i}>
                   <span>
-                    {EVENT_LABEL[e.status] ?? e.status}
+                    {SHIPMENT_EVENT_LABEL[e.status] ?? e.status}
                     {e.note && <span className={s.muted}> · {e.note}</span>}
                   </span>
                   <span className={s.muted}>{when(e.at)}</span>
@@ -197,7 +249,9 @@ export function ShipmentDetail({ id }: { id: string }) {
             <div className="eyebrow">Доставка</div>
             <p className={s.cardMain}>
               {d.deliveryType === 'pvz' ? 'ПВЗ СДЭК' : 'Курьер СДЭК'} · {d.address}
+              {d.entrance && `, ${d.entrance}`}
             </p>
+            {d.comment && <p className={s.cardText}>Комментарий курьеру: {d.comment}</p>}
             {d.eta && <p className={s.cardText}>Ожидаемая дата: {dateRu(d.eta)}</p>}
             {d.trackNo && (
               <p className={s.cardText}>
@@ -217,11 +271,33 @@ export function ShipmentDetail({ id }: { id: string }) {
         </aside>
       </div>
 
+      {approve && (
+        <ApproveReturn
+          r={approve}
+          address={d.returnAddress}
+          busy={busy}
+          error={error}
+          onClose={() => setApprove(null)}
+          onSubmit={async (body) => {
+            if (await run(`/supplier/returns/${approve.id}/approve`, body)) setApprove(null);
+          }}
+        />
+      )}
+
       {reject && (
         <Modal eyebrow={`№ ${d.number}`} title={reject.kind === 'order' ? 'Отклонить заказ' : 'Отказать в возврате'} onClose={() => setReject(null)}>
           <p className={s.muted} style={{ marginBottom: 12 }}>
-            {reject.kind === 'order' ? 'Покупателю вернутся деньги за товары и доставку этого отправления.' : 'Покупатель увидит причину отказа в заказе.'}
+            {reject.kind === 'order'
+              ? 'Покупателю вернутся деньги за товары и доставку этого отправления.'
+              : reject.fault
+                ? 'Отказать можно, если брака нет или он появился по вине покупателя. Покупатель увидит причину и сможет оспорить отказ.'
+                : 'Отказать можно, только если вещь носили или она потеряла товарный вид. Без бирки или коробки вещь тоже принимают. Покупатель увидит причину и сможет оспорить отказ.'}
           </p>
+          {reject.kind === 'return' && reject.received && (
+            <p className={s.muted} style={{ marginBottom: 12 }}>
+              Вещь нужно вернуть покупателю: после отказа свяжитесь с ним и отправьте её. Телефон и почта останутся в заказе.
+            </p>
+          )}
           {reject.kind === 'order' && (
             <>
               <fieldset className={s.choice}>

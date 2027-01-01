@@ -2,7 +2,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import { RedisService } from '../common/redis.service';
 import { DELIVERY_PROVIDER, type City, type DeliveryProvider, type Parcel, type Point, type Quote } from './delivery.provider';
 
-type ParcelItem = { qty: number; weightG?: number | null; lengthMm?: number | null; widthMm?: number | null; heightMm?: number | null };
+/** price — в копейках: из цен складывается объявленная ценность */
+type ParcelItem = { qty: number; price: number; weightG?: number | null; lengthMm?: number | null; widthMm?: number | null; heightMm?: number | null };
 
 /** Габариты посылки по товарам: вес суммируется, вещи складываются стопкой. */
 export function parcelOf(items: ParcelItem[]): Parcel {
@@ -10,13 +11,15 @@ export function parcelOf(items: ParcelItem[]): Parcel {
   let lengthCm = 30;
   let widthCm = 25;
   let heightCm = 0;
+  let value = 0;
   for (const i of items) {
     weightG += (i.weightG ?? 400) * i.qty;
     lengthCm = Math.max(lengthCm, Math.ceil((i.lengthMm ?? 300) / 10));
     widthCm = Math.max(widthCm, Math.ceil((i.widthMm ?? 250) / 10));
     heightCm += Math.ceil((i.heightMm ?? 50) / 10) * i.qty;
+    value += i.price * i.qty;
   }
-  return { weightG: Math.max(weightG, 100), lengthCm, widthCm, heightCm: Math.min(Math.max(heightCm, 5), 80) };
+  return { weightG: Math.max(weightG, 100), lengthCm, widthCm, heightCm: Math.min(Math.max(heightCm, 5), 80), value };
 }
 
 /** Тарифы и пункты СДЭК с кэшем в Redis (тарифы — 15 минут, ТЗ §10). */
@@ -46,17 +49,17 @@ export class DeliveryService {
   }
 
   quote(from: number, to: number, parcel: Parcel): Promise<Quote[]> {
-    const key = `dlv:${this.provider.name}:quote:${from}:${to}:${parcel.weightG}:${parcel.lengthCm}x${parcel.widthCm}x${parcel.heightCm}`;
+    const key = `dlv:${this.provider.name}:quote:${from}:${to}:${parcel.weightG}:${parcel.lengthCm}x${parcel.widthCm}x${parcel.heightCm}:${parcel.value}`;
     return this.cached(key, 900, () => this.provider.quote(from, to, parcel));
   }
 
   /**
    * Оценка доставки для страницы товара: самый дешёвый тариф до ПВЗ и курьером со сроками (без срока отгрузки).
-   * Кэш — час по паре городов и весу посылки (габариты одной вещи почти не влияют на тариф).
+   * Кэш — час по паре городов, весу и цене (от неё страховой сбор); габариты одной вещи почти не влияют на тариф.
    * Ошибка СДЭК не кэшируется: следующий запрос попробует снова.
    */
   async estimate(from: number, to: number, parcel: Parcel): Promise<{ pvz: Quote | null; courier: Quote | null }> {
-    return this.cached(`dlv:${this.provider.name}:estimate:${from}:${to}:${parcel.weightG}`, 3600, async () => {
+    return this.cached(`dlv:${this.provider.name}:estimate:${from}:${to}:${parcel.weightG}:${parcel.value}`, 3600, async () => {
       const quotes = await this.provider.quote(from, to, parcel);
       const cheapest = (type: Quote['type']) => quotes.filter((q) => q.type === type).sort((a, b) => a.price - b.price)[0] ?? null;
       return { pvz: cheapest('pvz'), courier: cheapest('courier') };

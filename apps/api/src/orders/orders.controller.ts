@@ -1,5 +1,5 @@
-import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Req, UseGuards } from '@nestjs/common';
-import { addressSchema, cartLineSchema, cartSchema, checkoutSchema, returnRequestSchema, type AddressInput, type CartLineInput, type CheckoutInput } from '@aesculap/shared';
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, HttpCode, Logger, NotFoundException, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { addressSchema, cartLineSchema, cartSchema, checkoutSchema, reasonSchema, returnRequestSchema, returnSentSchema, type AddressInput, type CartLineInput, type CheckoutInput, type ReturnRequestInput } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import type { Request } from 'express';
 import { z } from 'zod';
@@ -12,8 +12,9 @@ import { config } from '../config';
 import { FakePaymentsProvider } from '../payments/fake.provider';
 import { CartService } from './cart.service';
 import { OrdersService } from './orders.service';
-import { SupplierOrdersService } from './supplier-orders.service';
 import { RefundsService } from './refunds.service';
+import { ReturnsService } from './returns.service';
+import { ShippingService } from './shipping.service';
 import { fromYooKassa } from './webhook-ip';
 
 const quoteSchema = z.object({ lines: z.array(cartLineSchema).max(100), cityCode: z.number().int().positive() });
@@ -22,10 +23,13 @@ const testPaySchema = z.object({ result: z.enum(['card', 'sbp', 'fail']) });
 
 @Controller()
 export class OrdersController {
+  private readonly logger = new Logger('Orders');
+
   constructor(
     private readonly cart: CartService,
     private readonly orders: OrdersService,
-    private readonly supplierOrders: SupplierOrdersService,
+    private readonly shipping: ShippingService,
+    private readonly returns: ReturnsService,
     private readonly prisma: PrismaService,
     private readonly rateLimit: RateLimitService,
     private readonly alerts: AlertService,
@@ -125,9 +129,32 @@ export class OrdersController {
     @CurrentUser() user: User,
     @Param('number') number: string,
     @Param('no', ParseIntPipe) no: number,
-    @Body(new ZodPipe(returnRequestSchema)) body: { items: { itemId: string; qty: number }[]; reason: string },
+    @Body(new ZodPipe(returnRequestSchema)) body: ReturnRequestInput,
   ) {
-    return this.orders.requestReturn(user, number, no, body);
+    return this.returns.request(user, number, no, body);
+  }
+
+  @Post('orders/:number/returns/:id/cancel')
+  @UseGuards(AuthGuard)
+  @HttpCode(200)
+  cancelReturn(@CurrentUser() user: User, @Param('number') number: string, @Param('id', ParseUUIDPipe) id: string) {
+    return this.returns.cancel(user, number, id);
+  }
+
+  /** Покупатель отправил вещь */
+  @Post('orders/:number/returns/:id/sent')
+  @UseGuards(AuthGuard)
+  @HttpCode(200)
+  returnSent(@CurrentUser() user: User, @Param('number') number: string, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(returnSentSchema)) body: { trackNo: string }) {
+    return this.returns.sent(user, number, id, body.trackNo);
+  }
+
+  /** Не согласен с отказом — решит поддержка */
+  @Post('orders/:number/returns/:id/appeal')
+  @UseGuards(AuthGuard)
+  @HttpCode(200)
+  appealReturn(@CurrentUser() user: User, @Param('number') number: string, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(reasonSchema)) body: { reason: string }) {
+    return this.returns.appeal(user, number, id, body.reason);
   }
 
   // ─── уведомления платёжки и СДЭК ─────────────────────────────────────
@@ -157,19 +184,30 @@ export class OrdersController {
     return { ok: true };
   }
 
-  /** Вебхук СДЭК ORDER_STATUS: по uuid перечитываем заказ в СДЭК. */
+  /**
+   * Вебхук СДЭК ORDER_STATUS: статусу из тела не верим, по uuid перечитываем заказ. Ошибкой не отвечаем: после суток
+   * неудач СДЭК удаляет подписку совсем. Не вышло сейчас — статус дочитает ежечасный опрос.
+   */
   @Post('delivery/cdek-webhook')
   @HttpCode(200)
-  async cdekWebhook(@Body() body: { type?: string; uuid?: string; attributes?: { code?: string } }) {
+  async cdekWebhook(@Body() body: { type?: string; uuid?: string; attributes?: { code?: string; related_entities?: { uuid?: string }[] } }) {
     if (body?.type !== 'ORDER_STATUS' || typeof body.uuid !== 'string') return { ok: true };
     // Чужие uuid не пишем в журнал: иначе его можно засорить произвольными событиями
-    if (!(await this.prisma.shipment.findUnique({ where: { cdekUuid: body.uuid }, select: { id: true } }))) return { ok: true };
-    await this.prisma.webhookEvent.upsert({
-      where: { source_objectId_event: { source: 'cdek', objectId: body.uuid, event: body.attributes?.code ?? 'status' } },
-      update: {},
-      create: { source: 'cdek', objectId: body.uuid, event: body.attributes?.code ?? 'status', payload: body as object },
-    });
-    await this.supplierOrders.syncByCdekUuid(body.uuid);
+    // У обратного заказа свой uuid, а прямой назван в related_entities
+    const related = Array.isArray(body.attributes?.related_entities) ? body.attributes.related_entities.map((r) => r?.uuid) : [];
+    const event = typeof body.attributes?.code === 'string' ? body.attributes.code.slice(0, 80) : 'status';
+    try {
+      const s = await this.shipping.findByCdek([body.uuid, ...related].filter((x): x is string => typeof x === 'string').slice(0, 10));
+      if (!s) return { ok: true };
+      await this.prisma.webhookEvent.upsert({
+        where: { source_objectId_event: { source: 'cdek', objectId: body.uuid, event } },
+        update: {},
+        create: { source: 'cdek', objectId: body.uuid, event, payload: body as object },
+      });
+      await this.shipping.sync(s.id);
+    } catch (e) {
+      this.logger.warn(`вебхук СДЭК ${body.uuid} ${event}: ${(e as Error).message}`);
+    }
     return { ok: true };
   }
 

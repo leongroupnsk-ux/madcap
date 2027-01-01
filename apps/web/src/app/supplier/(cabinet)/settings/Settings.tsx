@@ -86,6 +86,7 @@ function ProfileForm({ me }: { me: SupplierMe }) {
               Склад отгрузки: {sup.warehouseAddress || 'не указан'}
               {sup.cdekCityCode ? ` (код города СДЭК: ${sup.cdekCityCode})` : ''}
             </div>
+            <div className={s.staticField}>Адрес для возвратов: {sup.returnAddress || 'тот же'}</div>
             <div className={s.staticField}>
               ИНН {sup.inn} · комиссия {(sup.commissionBp / 100).toLocaleString('ru-RU')}% · отгрузка {sup.shipDays} дн.
               {sup.cdekShipmentPoint ? ` · пункт сдачи ${sup.cdekShipmentPoint}` : ''}
@@ -106,9 +107,17 @@ function ProfileForm({ me }: { me: SupplierMe }) {
           {formError && <Alert tone="error">{formError}</Alert>}
           <Field label="О компании" name="description" defaultValue={sup.description} placeholder="Производитель медодежды" error={errors.description} />
           <Field label="Адрес склада отгрузки" name="warehouseAddress" defaultValue={sup.warehouseAddress} placeholder="Москва, Складочная 1с5" error={errors.warehouseAddress} />
+          <Field
+            label="Адрес для возвратов"
+            name="returnAddress"
+            defaultValue={sup.returnAddress}
+            placeholder="Москва, Складочная 1с5, ООО «Название»"
+            error={errors.returnAddress}
+            hint="Его увидит покупатель, если вещь не подошла. Пусто — адрес склада"
+          />
           <div className={s.setPair}>
             <Field label="Код города СДЭК" name="cdekCityCode" inputMode="numeric" defaultValue={sup.cdekCityCode ?? ''} placeholder="44 — Москва" error={errors.cdekCityCode} hint="От него считаются тарифы" />
-            <Field label="Отгрузка, дней" name="shipDays" type="number" min={0} max={14} defaultValue={sup.shipDays} error={errors.shipDays} />
+            <Field label="Отгрузка, дней" name="shipDays" type="number" min={0} max={14} defaultValue={sup.shipDays} error={errors.shipDays} hint="После подтверждения заказа. Это срок, к которому посылка должна быть в СДЭК" />
           </div>
           <Field
             label="Пункт сдачи СДЭК"

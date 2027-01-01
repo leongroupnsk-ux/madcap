@@ -8,7 +8,9 @@ import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
 import { ExternalUnavailable, OUTAGE_STREAK } from '../common/external';
 import { OrdersService } from './orders.service';
-import { SupplierOrdersService } from './supplier-orders.service';
+import { OPEN_RETURNS, problemOf, problemWhere, returnLines, returnView } from './return-view';
+import { ShipmentNewsService } from './shipment-news.service';
+import { entranceLine } from './shipping.service';
 import { HELD, OWN_REFUNDS, RefundsService, deliveryReturned, refundLines } from './refunds.service';
 
 const DAY = 86400000;
@@ -27,7 +29,7 @@ export class AdminOrdersService implements OnApplicationBootstrap {
     private readonly alerts: AlertService,
     private readonly jobs: JobsService,
     private readonly refunds: RefundsService,
-    private readonly supplierOrders: SupplierOrdersService,
+    private readonly news: ShipmentNewsService,
   ) {}
 
   /** Ежедневная сверка за двое суток: расхождения — алертом дежурному (ТЗ §10: «ежедневная сверка») */
@@ -45,7 +47,7 @@ export class AdminOrdersService implements OnApplicationBootstrap {
     const term = q.q?.trim();
     const where: Prisma.OrderWhereInput = {};
     if (q.status === 'pending_payment' || q.status === 'paid' || q.status === 'cancelled') where.status = q.status;
-    if (q.status === 'problem') where.OR = [{ shipments: { some: { status: 'new', paidAt: { lt: new Date(Date.now() - DAY) } } } }, { shipments: { some: { returns: { some: { status: 'requested' } } } } }];
+    if (q.status === 'problem') where.shipments = { some: problemWhere(this.prisma) };
     if (term) {
       const digits = term.replace(/\D/g, '');
       where.AND = [
@@ -61,10 +63,10 @@ export class AdminOrdersService implements OnApplicationBootstrap {
         },
       ];
     }
-    const rows = await this.prisma.order.findMany({ where, include: { shipments: { include: { supplier: true } }, user: true }, orderBy: { createdAt: 'desc' }, take: 100 });
+    const rows = await this.prisma.order.findMany({ where, include: { shipments: { orderBy: { no: 'asc' }, include: { supplier: true, items: { select: { qty: true, returnedQty: true } }, returns: true, events: { where: { status: 'delivered_partial' } } } }, user: true }, orderBy: { createdAt: 'desc' }, take: 100 });
     return rows.map((o) => ({
       number: o.number, createdAt: o.createdAt, status: o.status, paymentStatus: o.paymentStatus, total: o.total, customer: o.recipientName, email: o.user.email,
-      shipments: o.shipments.map((s) => ({ no: s.no, status: s.status, supplier: s.supplier.legalName })),
+      shipments: o.shipments.map((s) => ({ no: s.no, status: s.status, supplier: s.supplier.legalName, problem: o.status === 'paid' ? problemOf(s) : null })),
     }));
   }
 
@@ -74,7 +76,7 @@ export class AdminOrdersService implements OnApplicationBootstrap {
       include: {
         user: true,
         refunds: { orderBy: { createdAt: 'asc' } },
-        shipments: { orderBy: { no: 'asc' }, include: { supplier: true, items: true, events: { orderBy: { at: 'asc' } }, payouts: { orderBy: { createdAt: 'asc' } }, returns: true } },
+        shipments: { orderBy: { no: 'asc' }, include: { supplier: true, items: true, events: { orderBy: { at: 'asc' } }, payouts: { orderBy: { createdAt: 'asc' } }, returns: { orderBy: { createdAt: 'desc' } } } },
       },
     });
     if (!o) throw new NotFoundException({ message: 'Заказ не найден' });
@@ -90,23 +92,23 @@ export class AdminOrdersService implements OnApplicationBootstrap {
       refunds: o.refunds.map((r) => ({ id: r.id, amount: r.amount, reason: r.reason, status: r.status, providerRefundId: r.providerRefundId, lastError: r.lastError, nextAttemptAt: r.nextAttemptAt, createdAt: r.createdAt, held: r.status === 'pending' && r.lastError === HELD })),
       shipments: o.shipments.map((s) => ({
         no: s.no, supplier: s.supplier.legalName, status: s.status, deliveryType: s.deliveryType, address: s.address, trackNo: s.trackNo, cdekUuid: s.cdekUuid,
+        entrance: s.deliveryType === 'courier' ? entranceLine(s.addressJson as object) || null : null, comment: s.deliveryType === 'courier' ? ((s.addressJson as { comment?: string }).comment ?? null) : null,
+        shipBy: ['confirmed', 'packed'].includes(s.status) ? s.shipBy : null, handedOver: Boolean(s.handedOverAt), partialOpen: s.status === 'delivered' && s.events.some((e) => e.status === 'delivered_partial' && !e.bySupport), returnAddress: s.supplier.returnAddress || s.supplier.warehouseAddress || '',
         goodsTotal: s.goodsTotal, deliveryPrice: s.deliveryPrice, commission: s.commission,
         items: s.items.map((i) => ({ id: i.id, title: i.title, sku: i.sku, size: i.size, color: i.color, price: i.price, qty: i.qty, returnedQty: i.returnedQty, image: this.storage.publicUrl(i.imageKey) })),
         events: s.events.map((e) => ({ status: e.status, note: e.note, at: e.at })),
         payouts: s.payouts.map((p) => ({ kind: p.kind, amountGoods: p.amountGoods, commission: p.commission, transferred: p.transferred, createdAt: p.createdAt })),
-        returns: s.returns.map((r) => ({ status: r.status, amount: r.amount, reason: r.reason })),
+        returns: s.returns.map((r) => returnView(r, s)),
       })),
     };
   }
 
   /** Ручная отмена отправления поддержкой — с возвратом денег сплит-платежа */
-  async cancel(number: string, no: number, reason: string, admin: User) {
+  async cancel(number: string, no: number, { reason, handedOver }: { reason: string; handedOver?: boolean }, admin: User) {
     const o = await this.load(number);
     const s = o.shipments.find((x) => x.no === no);
     if (!s) throw new NotFoundException();
-    // Посылку могли уже сдать, а мы об этом ещё не знаем: вещь вернулась бы в продажу до следующего опроса. СДЭК молчит — отменяем так
-    if (s.status === 'handed_over') await this.supplierOrders.sync(s.id).catch(() => undefined);
-    await this.orders.cancelShipment(s.id, 'cancelled', `Отменено поддержкой: ${reason}`, { force: true });
+    await this.orders.cancelShipment(s.id, 'cancelled', `Отменено поддержкой: ${reason}`, { force: true, handedOver });
     await this.audit.log(admin.id, 'order.cancel.admin', 'shipment', s.id, { number, reason });
     return this.view(number);
   }
@@ -125,12 +127,12 @@ export class AdminOrdersService implements OnApplicationBootstrap {
     const plan = this.orders.refundPlan({ ...s, order: o }, lines, input.withDelivery, `Возврат поддержкой: ${input.reason}`, `manual:${input.requestId}`);
     if (plan.amount <= 0) throw new BadRequestException({ message: 'Возвращать нечего: сумма равна нулю' });
 
-    const { id, created } = await this.prisma.$transaction(async (tx) => {
+    const { id, created, eventId } = await this.prisma.$transaction(async (tx) => {
       await this.refunds.lockOrder(tx, o.id);
       const same = await tx.refund.findUnique({ where: { idempotenceKey: plan.key } });
       if (same && same.status !== 'canceled') {
         if (same.shipmentId !== s.id || same.amount !== plan.amount || composition(refundLines(same)) !== composition(plan.lines ?? [])) throw new ConflictException({ message: 'Предыдущий возврат из этой формы уже прошёл, он в блоке «Деньги». Если нужен ещё один — проверьте состав и нажмите кнопку снова.' });
-        return { id: same.id, created: false };
+        return { id: same.id, created: false, eventId: null };
       }
       const fresh = await tx.shipment.findUniqueOrThrow({ where: { id: s.id }, include: { order: true, refunds: { where: OWN_REFUNDS } } });
       if (fresh.order.status !== 'paid') throw new BadRequestException({ message: 'Возврат возможен только по оплаченному заказу' });
@@ -142,12 +144,18 @@ export class AdminOrdersService implements OnApplicationBootstrap {
         const n = await tx.$executeRaw`UPDATE shipment_items SET "returnedQty" = "returnedQty" + ${l.qty} WHERE id = ${l.item.id}::uuid AND "returnedQty" + ${l.qty} <= qty`;
         if (n === 0) throw new BadRequestException({ message: `«${l.item.title}»: к возврату больше, чем осталось` });
       }
-      return this.refunds.plan(tx, { ...plan, returnId: await this.closeReturn(tx, s.id, plan.lines ?? []) });
+      const rr = await this.closeReturn(tx, s, plan.lines ?? [], plan.amount);
+      // Закрылась заявка покупателя — он узнает о деньгах письмом, как и от поставщика
+      const event = await tx.shipmentEvent.create({ data: { shipmentId: s.id, returnId: rr?.returnId, status: rr ? 'return_refunded' : 'refund_manual', note: input.reason, bySupport: true } });
+      const { id } = await this.refunds.plan(tx, { ...plan, ...rr, eventId: event.id });
+      await this.refunds.syncOpenReturn(tx, s.id);
+      await this.refunds.settlePartial(tx, s.id);
+      return { id, created: true, eventId: event.id };
     });
     const r = await this.refunds.send(id);
     if (r.result === 'refused') throw new BadGatewayException({ message: `Возврат не прошёл. ${r.reason}` });
     if (created) {
-      await this.prisma.shipmentEvent.create({ data: { shipmentId: s.id, status: 'refund_manual', note: input.reason } });
+      await this.news.announce(eventId);
       await this.audit.log(admin.id, 'order.refund.admin', 'shipment', s.id, { number, ...input });
     }
     return this.view(number);
@@ -155,17 +163,28 @@ export class AdminOrdersService implements OnApplicationBootstrap {
 
   /**
    * Открытую заявку покупателя на эти же вещи закрывает возврат из админки: иначе поставщик одобрил бы её следом и деньги
-   * ушли бы дважды. Возвращает номер заявки — при отказе платёжки она откроется снова.
+   * ушли бы дважды. Возвращает заявку и её шаг — при отказе платёжки она откроется на нём же.
    */
-  private async closeReturn(tx: Prisma.TransactionClient, shipmentId: string, lines: { itemId: string; qty: number }[]): Promise<string | undefined> {
-    const open = await tx.returnRequest.findFirst({ where: { shipmentId, status: 'requested' } });
-    const asked = (open?.items ?? []) as { itemId: string; qty: number }[];
-    if (!open || !asked.some((a) => lines.some((l) => l.itemId === a.itemId))) return undefined;
+  private async closeReturn(tx: Prisma.TransactionClient, s: { id: string; deliveryPrice: number }, lines: { itemId: string; qty: number }[], amount: number) {
+    const open = await tx.returnRequest.findFirst({ where: { shipmentId: s.id, status: { in: OPEN_RETURNS } } });
+    if (!open) return undefined;
+    const asked = returnLines(open);
+    if (!asked.some((a) => lines.some((l) => l.itemId === a.itemId))) return undefined;
     if (!asked.every((a) => lines.some((l) => l.itemId === a.itemId && l.qty >= a.qty))) {
       throw new ConflictException({ message: 'Покупатель подал заявку на возврат этих вещей. Верните здесь всё, что в заявке, — она закроется, или дождитесь решения поставщика.' });
     }
-    await tx.returnRequest.update({ where: { id: open.id }, data: { status: 'approved', decidedAt: new Date() } });
-    return open.id;
+    const u = await tx.returnRequest.updateMany({ where: { id: open.id, status: open.status }, data: { status: 'refunded', decidedAt: new Date(), amount, withDelivery: false } });
+    if (!u.count) throw new ConflictException({ message: 'Заявка покупателя только что изменилась — обновите страницу' });
+    return { returnId: open.id, returnFrom: open.status };
+  }
+
+  /** Вручена часть вещей, а возвращать за остальное нечего или деньги уже вернул поставщик: заказ уходит из «Проблемных» */
+  async partialSettled(number: string, no: number, admin: User) {
+    const s = (await this.load(number)).shipments.find((x) => x.no === no);
+    if (!s) throw new NotFoundException();
+    await this.prisma.$transaction((tx) => this.refunds.settlePartial(tx, s.id));
+    await this.audit.log(admin.id, 'order.partial.settled', 'shipment', s.id, { number });
+    return this.view(number);
   }
 
   /** «Повторить» у возврата, который ждёт платёжку: не дожидаясь срока следующей попытки */

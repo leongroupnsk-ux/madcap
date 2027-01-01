@@ -60,7 +60,11 @@ curl -X PUT https://example.ru/api/partner/v1/stock \
 `GET /orders?status=<статус>&limit=<1…100>` — последние отправления, новые сверху.
 
 `status`: `action` (по умолчанию — новые, подтверждённые и упакованные), `new`, `confirmed`, `packed`, `handed_over`,
-`in_transit`, `ready_for_pickup`, `delivered`, `cancelled`, `rejected`, `all`.
+`in_transit`, `ready_for_pickup`, `delivered`, `returning`, `returned`, `lost`, `cancelled`, `rejected`, `all`.
+
+- `packed` остаётся и после создания накладной; `handed_over` — СДЭК принял посылку.
+- `returning` — покупатель не получил посылку, она едет к вам; `returned` — вернулась; `lost` — утрачена в СДЭК.
+  Вернувшиеся вещи площадка в продажу не ставит: проверьте их и передайте новый остаток.
 
 ```json
 {

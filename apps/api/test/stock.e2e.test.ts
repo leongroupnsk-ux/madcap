@@ -4,7 +4,7 @@ import { AlertService } from '../src/common/alert.service';
 import { PrismaService } from '../src/common/prisma.service';
 import { StockService } from '../src/common/stock.service';
 import { DeliveryService } from '../src/delivery/delivery.service';
-import { SupplierOrdersService } from '../src/orders/supplier-orders.service';
+import { ShippingService } from '../src/orders/shipping.service';
 import { mergeVariants } from '../src/products/variant-moves';
 import { ORIGIN, agent, bootApp, dictionaries, fileServer, mails, makeSupplier, makeUser, resetDb, type Agent } from './helpers';
 
@@ -74,8 +74,8 @@ describe('остатки: доступно = остаток поставщика
   /** Посылку сдали: СДЭК принял её и везёт */
   const accepted = async (id: string) => {
     for (let i = 0; i < 5; i++) {
-      await app.get(SupplierOrdersService).sync(id);
-      if ((await prisma.shipment.findUniqueOrThrow({ where: { id } })).status !== 'handed_over') return;
+      await app.get(ShippingService).sync(id);
+      if ((await prisma.shipment.findUniqueOrThrow({ where: { id } })).handedOverAt) return;
     }
     throw new Error('СДЭК не принял посылку');
   };
@@ -113,7 +113,7 @@ describe('остатки: доступно = остаток поставщика
 
     // …и когда накладная уже есть, а коробка до понедельника лежит на складе: свежая выгрузка честно её считает
     for (const x of ['confirm', 'pack', 'waybill']) await step(s.id, x);
-    expect(await prisma.shipment.findUniqueOrThrow({ where: { id: s.id } })).toMatchObject({ status: 'handed_over', handedOverAt: null });
+    expect(await prisma.shipment.findUniqueOrThrow({ where: { id: s.id } })).toMatchObject({ status: 'packed', handedOverAt: null });
     expect(await counts('H-M')).toEqual([1, 1, 0]);
     await sync({ 'H-M': 1, 'H-L': 5 }, new Date());
     expect(await counts('H-M')).toEqual([1, 1, 0]);
@@ -174,7 +174,7 @@ describe('остатки: доступно = остаток поставщика
     for (const x of ['confirm', 'pack', 'waybill']) await step(b.id, x);
     await accepted(b.id);
     // Повторный опрос СДЭК вещь второй раз не списывает
-    await Promise.all([1, 2, 3].map(() => app.get(SupplierOrdersService).sync(b.id)));
+    await Promise.all([1, 2, 3].map(() => app.get(ShippingService).sync(b.id)));
     expect(await counts('H-M')).toEqual([1, 0, 1]);
     await prisma.shipment.update({ where: { id: b.id }, data: { status: 'in_transit' } });
     await cancelByAdmin(b.orderId);
@@ -191,6 +191,11 @@ describe('остатки: доступно = остаток поставщика
     const d = await paid({ 'H-M': 1 });
     for (const x of ['confirm', 'pack', 'waybill']) await step(d.id, x);
     const spy = acceptedAt(new Date());
+    const { number: late } = await prisma.order.findUniqueOrThrow({ where: { id: d.orderId } });
+    const first = await admin.post(`/api/admin/orders/${late}/shipments/1/cancel`).set('Origin', ORIGIN).send({ reason: 'Просьба покупателя' });
+    expect([first.status, first.body.message]).toEqual([409, expect.stringMatching(/только что принял/)]);
+    expect(await prisma.shipment.findUniqueOrThrow({ where: { id: d.id } })).toMatchObject({ status: 'in_transit' });
+    // Знают, что посылка уедет, и всё равно отменяют
     await cancelByAdmin(d.orderId);
     spy.mockRestore();
     expect(await counts('H-M')).toEqual([0, 0, 0]);
@@ -203,7 +208,7 @@ describe('остатки: доступно = остаток поставщика
     for (const x of ['confirm', 'pack', 'waybill']) await step(s.id, x);
     const cdek = app.get(DeliveryService).provider;
     const spy = vi.spyOn(cdek, 'getOrder').mockResolvedValue({ trackNo: null, statusCode: 'INVALID', statusName: 'Некорректный заказ', status: null } as never);
-    await app.get(SupplierOrdersService).sync(s.id);
+    await app.get(ShippingService).sync(s.id);
     spy.mockRestore();
     expect(await counts('H-M')).toEqual([3, 1, 2]);
     expect(await prisma.shipment.findUniqueOrThrow({ where: { id: s.id } })).toMatchObject({ status: 'packed', handedOverAt: null });
@@ -223,7 +228,7 @@ describe('остатки: доступно = остаток поставщика
     await sync({ 'H-M': 2 }, new Date());
     expect(await counts('H-M')).toEqual([2, 1, 1]);
     const spy = acceptedAt(at);
-    await app.get(SupplierOrdersService).sync(s.id);
+    await app.get(ShippingService).sync(s.id);
     spy.mockRestore();
     expect(await counts('H-M')).toEqual([2, 0, 2]);
     expect((await prisma.shipment.findUniqueOrThrow({ where: { id: s.id } })).handedOverAt).toEqual(at);
@@ -233,6 +238,8 @@ describe('остатки: доступно = остаток поставщика
     await sync({ 'H-M': 1 });
     const s = await paid({ 'H-M': 1 });
     for (const x of ['confirm', 'pack', 'waybill']) await step(s.id, x);
+    // Удалить накладную СДЭК не успел
+    const remove = vi.spyOn(app.get(DeliveryService).provider, 'deleteOrder').mockResolvedValue('pending');
     const number = await cancelNotHandedOver(s.orderId);
     expect(await counts('H-M')).toEqual([1, 0, 1]);
     expect(await prisma.notification.count({ where: { title: `Заказ № ${number}-1 отменён — посылку не сдавайте` } })).toBe(1);
@@ -241,11 +248,12 @@ describe('остатки: доступно = остаток поставщика
 
     const alert = vi.spyOn(app.get(AlertService), 'send');
     const spy = acceptedAt(new Date());
-    await Promise.all([1, 2, 3].map(() => app.get(SupplierOrdersService).pollAll()));
+    await Promise.all([1, 2, 3].map(() => app.get(ShippingService).pollAll()));
     spy.mockRestore();
     expect(await counts('H-M')).toEqual([0, 0, 0]);
     expect(alert.mock.calls.map((c) => c[0])).toEqual([`Отменённый заказ ${number}-1 уехал в СДЭК`]);
     alert.mockRestore();
+    remove.mockRestore();
     expect((await prisma.shipment.findUniqueOrThrow({ where: { id: s.id } })).status).toBe('cancelled');
   });
 

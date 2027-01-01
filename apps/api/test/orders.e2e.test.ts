@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { PrismaService } from '../src/common/prisma.service';
 import { OrdersService } from '../src/orders/orders.service';
 import { FakePaymentsProvider } from '../src/payments/fake.provider';
-import { SupplierOrdersService } from '../src/orders/supplier-orders.service';
+import { ShippingService } from '../src/orders/shipping.service';
 import { ORIGIN, agent, bootApp, mails, makeSupplier, makeUser, resetDb, type Agent } from './helpers';
 
 const KAZAN = 424;
@@ -143,28 +143,34 @@ describe('заказ, оплата, доставка, возвраты и вып
     expect((await supA.agent.post(`/api/supplier/orders/${sA.id}/confirm`).set('Origin', ORIGIN)).status).toBe(409);
     await supA.agent.post(`/api/supplier/orders/${sA.id}/pack`).set('Origin', ORIGIN).expect(200);
     const wb = await supA.agent.post(`/api/supplier/orders/${sA.id}/waybill`).set('Origin', ORIGIN).expect(200);
-    expect(wb.body).toMatchObject({ status: 'handed_over', hasWaybill: true });
+    // Накладная ещё не отгрузка: «передан» — когда СДЭК принял посылку
+    expect(wb.body).toMatchObject({ status: 'packed', hasWaybill: true });
     expect(wb.body.trackNo).toMatch(/^\d{10}$/);
     const pdf = await supA.agent.get(`/api/supplier/orders/${sA.id}/documents/waybill`).buffer(true).expect(200);
     expect(pdf.headers['content-type']).toBe('application/pdf');
     expect(pdf.body.subarray(0, 5).toString()).toBe('%PDF-');
 
     // Опрос СДЭК двигает статус только вперёд
-    const sync = app.get(SupplierOrdersService);
+    const sync = app.get(ShippingService);
     for (let i = 0; i < 4; i++) await sync.pollAll();
     let view = (await buyer.get(`/api/orders/${number}`)).body;
     const shipA = view.shipments.find((s: any) => s.no === 1);
     expect(shipA.status).toBe('delivered');
     expect(shipA.events.map((e: any) => e.status)).toEqual(expect.arrayContaining(['new', 'confirmed', 'packed', 'handed_over', 'in_transit', 'ready_for_pickup', 'delivered']));
-    expect(shipA.canReturn).toBe(true);
+    expect(shipA.returnUntil).toEqual({ fit: expect.any(String), defect: expect.any(String) });
 
     const itemId = shipA.items[0].id;
     expect((await buyer.post(`/api/orders/${number}/shipments/1/return`).set('Origin', ORIGIN).send({ items: [{ itemId, qty: 3 }], reason: 'Не подошёл размер' })).status).toBe(400);
     await buyer.post(`/api/orders/${number}/shipments/1/return`).set('Origin', ORIGIN).send({ items: [{ itemId, qty: 1 }], reason: 'Не подошёл размер' }).expect(200);
     const rr = await prisma.returnRequest.findFirstOrThrow();
-    expect((await supB.agent.post(`/api/supplier/returns/${rr.id}/approve`).set('Origin', ORIGIN)).status).toBe(404);
-    const approved = await supA.agent.post(`/api/supplier/returns/${rr.id}/approve`).set('Origin', ORIGIN).expect(200);
-    expect(approved.body.returns[0].status).toBe('approved');
+    const answer = (who: Agent, action: string, body: object = {}) => who.post(`/api/supplier/returns/${rr.id}/${action}`).set('Origin', ORIGIN).send(body);
+    const how = { method: 'cdek', address: 'Москва, Складочная 1с5' };
+    expect((await answer(supB.agent, 'approve', how)).status).toBe(404);
+    expect((await answer(supA.agent, 'approve', how).expect(200)).body.returns[0]).toMatchObject({ status: 'approved', address: how.address });
+    // Деньги — когда вещь у поставщика
+    expect(await prisma.refund.count()).toBe(0);
+    await answer(supA.agent, 'received').expect(200);
+    expect((await answer(supA.agent, 'refund').expect(200)).body.returns[0].status).toBe('refunded');
     const refund = await prisma.refund.findFirstOrThrow();
     expect(refund).toMatchObject({ amount: 400000, goodsAmount: 400000, commission: 40000, status: 'succeeded' });
     view = (await buyer.get(`/api/orders/${number}`)).body;
@@ -278,7 +284,7 @@ describe('заказ, оплата, доставка, возвраты и вып
     // Адрес ПВЗ взят из СДЭК, а не из запроса
     expect(sA.address).toContain('ул. Ленина, 12');
     for (const step of ['confirm', 'pack', 'waybill']) await supA.agent.post(`/api/supplier/orders/${sA.id}/${step}`).set('Origin', ORIGIN).expect(200);
-    for (let i = 0; i < 4; i++) await app.get(SupplierOrdersService).pollAll();
+    for (let i = 0; i < 4; i++) await app.get(ShippingService).pollAll();
     const itemId = (await prisma.shipmentItem.findFirstOrThrow({ where: { shipmentId: sA.id } })).id;
     const dup = await buyer.post(`/api/orders/${number}/shipments/1/return`).set('Origin', ORIGIN).send({ items: [{ itemId, qty: 1 }, { itemId, qty: 1 }, { itemId, qty: 1 }], reason: 'Дубли' });
     expect(dup.status).toBe(400);
@@ -305,7 +311,11 @@ describe('заказ, оплата, доставка, возвраты и вып
     // Отправление 1 уже у СДЭК — поставщик не отменит, поддержка может
     const sA = await shipmentOf(supA.supplierId);
     for (const step of ['confirm', 'pack', 'waybill']) await supA.agent.post(`/api/supplier/orders/${sA.id}/${step}`).set('Origin', ORIGIN).expect(200);
-    const cancelled = await admin.post(`/api/admin/orders/${number}/shipments/1/cancel`).set('Origin', ORIGIN).send({ reason: 'Покупатель отказался, СДЭК вернёт посылку' }).expect(200);
+    // СДЭК принял посылку только что: сначала предупреждаем, повторное нажатие — уже осознанное решение
+    const cancelA = () => admin.post(`/api/admin/orders/${number}/shipments/1/cancel`).set('Origin', ORIGIN).send({ reason: 'Покупатель отказался, СДЭК вернёт посылку' });
+    const warned = await cancelA();
+    expect([warned.status, warned.body.message]).toEqual([409, expect.stringMatching(/только что принял/)]);
+    const cancelled = await cancelA().expect(200);
     expect(cancelled.body.shipments[0].status).toBe('cancelled');
 
     // Отправление 2: частичный возврат за брак и доставка — только один раз

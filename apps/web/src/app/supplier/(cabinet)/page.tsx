@@ -12,7 +12,7 @@ type Summary = {
   lastImport: { id: string; fileName: string | null; status: string; totalRows: number; newProducts: number; updates: number; errorRows: number; createdAt: string } | null;
 };
 
-type Counters = { fresh: number; overdue: number; toShip: number; returns: number; salesMonth: number; zeroInCapsules: number };
+type Counters = { fresh: number; overdue: number; lateToShip: number; toShip: number; returns: number; salesMonth: number; zeroInCapsules: number };
 
 const IMPORT_STATUS: Record<string, string> = {
   queued: 'в очереди', checking: 'проверяем', checked: 'проверен', applying: 'применяем', applied: 'применён', failed: 'ошибка',
@@ -56,8 +56,22 @@ export default async function DashboardPage() {
             <span className={s.tileLabel}>Новые заказы</span>
             <b>{counters.fresh}</b>
             <span className={`${s.tileHint} ${counters.overdue ? s.tileWarn : ''}`}>
-              {counters.overdue ? `${counters.overdue} ждёт подтверждения больше суток` : counters.toShip ? `к отгрузке: ${counters.toShip}` : 'все обработаны'}
+              {counters.overdue ? `${counters.overdue} ждёт подтверждения больше суток` : 'все обработаны'}
             </span>
+          </Link>
+        )}
+        {canOrders && counters && counters.toShip > 0 && (
+          <Link href="/supplier/orders" className={s.tile}>
+            <span className={s.tileLabel}>К отгрузке</span>
+            <b>{counters.toShip}</b>
+            <span className={`${s.tileHint} ${counters.lateToShip ? s.tileWarn : ''}`}>{counters.lateToShip ? `срок прошёл: ${counters.lateToShip}` : 'все в срок'}</span>
+          </Link>
+        )}
+        {canOrders && counters && counters.returns > 0 && (
+          <Link href="/supplier/orders?status=returns" className={s.tile}>
+            <span className={s.tileLabel}>Возвраты</span>
+            <b>{counters.returns}</b>
+            <span className={`${s.tileHint} ${s.tileWarn}`}>ждут вас</span>
           </Link>
         )}
         {summary && (

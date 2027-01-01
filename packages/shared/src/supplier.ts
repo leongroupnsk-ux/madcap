@@ -49,6 +49,8 @@ export const supplierSettingsSchema = z.object({
   shipDays: z.coerce.number().int().min(0).max(14),
   /** Пункт СДЭК, куда сдаются посылки: без него не создать накладную */
   cdekShipmentPoint: z.string().trim().max(40).optional().default(''),
+  /** Куда покупатели отправляют возвраты; пусто — на адрес склада */
+  returnAddress: z.string().trim().max(300).optional().default(''),
 });
 export type SupplierSettingsInput = z.infer<typeof supplierSettingsSchema>;
 

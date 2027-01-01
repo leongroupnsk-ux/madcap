@@ -2,8 +2,9 @@ import type { ShipmentStatus } from '@prisma/client';
 
 export type City = { code: number; city: string; region: string };
 export type Point = { code: string; name: string; address: string; workTime: string; lat: number; lon: number; reception: boolean };
-export type Parcel = { weightG: number; lengthCm: number; widthCm: number; heightCm: number };
-/** Цена — в копейках, сроки — в днях */
+/** value — объявленная ценность в копейках: с неё СДЭК берёт страховой сбор */
+export type Parcel = { weightG: number; lengthCm: number; widthCm: number; heightCm: number; value: number };
+/** Цена — в копейках, вместе со страховым сбором и НДС; сроки — в календарных днях */
 export type Quote = { type: 'pvz' | 'courier'; tariffCode: number; price: number; periodMin: number; periodMax: number };
 
 export type CreateDeliveryOrder = {
@@ -13,14 +14,35 @@ export type CreateDeliveryOrder = {
   /** Пункт СДЭК, куда поставщик сдаёт посылку */
   shipmentPoint: string;
   to: { type: 'pvz' | 'courier'; cityCode: number; pvzCode?: string | null; address?: string };
+  /** Что курьеру нужно знать, чтобы войти: домофон, пожелания покупателя */
+  comment?: string;
   recipient: { name: string; phone: string; email: string };
   seller: { name: string; inn: string; phone: string };
   parcel: Parcel;
   items: { name: string; sku: string; price: number; qty: number; weightG: number }[];
 };
 
-/** acceptedAt — когда СДЭК принял посылку; пусто — ещё не принял или время не сообщил */
-export type DeliveryOrderState = { trackNo: string | null; statusCode: string | null; status: ShipmentStatus | null; statusName: string | null; acceptedAt?: Date | null };
+export type DeliveryOrderState = {
+  trackNo: string | null;
+  statusCode: string | null;
+  status: ShipmentStatus | null;
+  statusName: string | null;
+  /** Код не из справочника: что он значит, решает человек */
+  unknown?: boolean;
+  /** Почему не вручили — словами */
+  reason?: string | null;
+  /** Вручена только часть посылки */
+  partial?: boolean;
+  /** Когда СДЭК принял посылку; пусто — ещё не принял или время не сообщил */
+  acceptedAt?: Date | null;
+  /** До какого дня посылка бесплатно ждёт в пункте выдачи */
+  keepUntil?: Date | null;
+  /** Невручённая посылка едет назад отдельным заказом СДЭК */
+  returnUuid?: string | null;
+};
+
+/** Итог удаления: removed — заказа больше нет, pending — СДЭК ещё думает, taken — посылка уже принята, удалить нельзя */
+export type DeliveryOrderRemoval = 'removed' | 'pending' | 'taken';
 
 /** Проверка заказа СДЭК идёт уже после ответа на создание: pending — ещё не закончена */
 export type DeliveryOrderCheck = { state: 'ok' | 'pending' } | { state: 'invalid'; reason: string };
@@ -34,6 +56,8 @@ export interface DeliveryProvider {
   createOrder(input: CreateDeliveryOrder): Promise<{ uuid: string }>;
   /** Итог проверки созданного заказа; ждёт её недолго */
   checkOrder(uuid: string): Promise<DeliveryOrderCheck>;
+  /** Удалить заказ — можно, пока СДЭК не принял посылку. Уже удалённый — тоже removed */
+  deleteOrder(uuid: string): Promise<DeliveryOrderRemoval>;
   /** Заказ по нашему номеру отправления — если ответ на создание не дошёл; null — такого нет */
   findOrder(number: string): Promise<string | null>;
   getOrder(uuid: string): Promise<DeliveryOrderState>;
@@ -42,18 +66,3 @@ export interface DeliveryProvider {
 }
 
 export const DELIVERY_PROVIDER = Symbol('DELIVERY_PROVIDER');
-
-/** Коды статусов СДЭК → статус нашего отправления; остальные лишь пишутся в таймлайн. */
-export function mapCdekStatus(code: string): ShipmentStatus | null {
-  if (['DELIVERED'].includes(code)) return 'delivered';
-  if (['ACCEPTED_AT_PICK_UP_POINT', 'POSTOMAT_POSTED'].includes(code)) return 'ready_for_pickup';
-  if (
-    [
-      'RECEIVED_AT_SHIPMENT_WAREHOUSE', 'READY_TO_SHIP_AT_SENDING_OFFICE', 'READY_FOR_SHIPMENT_IN_SENDER_CITY', 'TAKEN_BY_TRANSPORTER_FROM_SENDER_CITY',
-      'SENT_TO_TRANSIT_CITY', 'ACCEPTED_IN_TRANSIT_CITY', 'ACCEPTED_AT_TRANSIT_WAREHOUSE', 'READY_TO_SHIP_IN_TRANSIT_OFFICE',
-      'TAKEN_BY_TRANSPORTER_FROM_TRANSIT_CITY', 'SENT_TO_RECIPIENT_CITY', 'ACCEPTED_IN_RECIPIENT_CITY', 'ACCEPTED_AT_RECIPIENT_CITY_WAREHOUSE', 'TAKEN_BY_COURIER',
-    ].includes(code)
-  )
-    return 'in_transit';
-  return null;
-}

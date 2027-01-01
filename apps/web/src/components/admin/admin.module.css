@@ -130,6 +130,17 @@
 }
 
 /* ── Пилюли статусов — те же цвета, что у статусов кабинета поставщика ── */
+.notice {
+  padding: 12px 16px;
+  border: 1px solid rgba(217, 92, 64, 0.25);
+  border-radius: 16px;
+  background: #fdf6f1;
+  font-size: 14px;
+  line-height: 20px;
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
 .badge {
   display: inline-flex;
   align-items: center;
@@ -194,6 +205,9 @@
 .b_failed,
 .b_s_cancelled,
 .b_s_rejected,
+.b_s_returning,
+.b_s_returned,
+.b_s_lost,
 .b_not_connected,
 .b_o_cancelled,
 .b_p_cancelled {
@@ -328,6 +342,9 @@ textarea.input {
   display: flex;
   justify-content: space-between;
   gap: 12px;
+}
+.events li > span:last-child {
+  flex: none;
 }
 
 @media (max-width: 1180px) {

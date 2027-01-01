@@ -2,19 +2,30 @@
 
 import { ORDER_STATUS_LABEL, SHIPMENT_STATUS_LABEL, formatRub, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { Suspense, useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 
-type Row = { number: string; createdAt: string; status: string; paymentStatus: string; total: number; customer: string; email: string; shipments: { no: number; status: string; supplier: string }[] };
+type Row = { number: string; createdAt: string; status: string; paymentStatus: string; total: number; customer: string; email: string; shipments: { no: number; status: string; supplier: string; problem: string | null }[] };
 type Rec = { checked: number; ok: number; mismatches: { number: string; problem: string }[] };
 const FILTERS = [['', 'Все'], ['problem', 'Требуют внимания'], ['pending_payment', 'Ждут оплаты'], ['paid', 'Оплачены'], ['cancelled', 'Отменены']] as const;
 
 /** Заказы и платежи (ТЗ §8): поиск по номеру, email, телефону, имени и треку; сверка с ЮKassa. */
 export default function AdminOrdersPage() {
+  return (
+    <Suspense>
+      <Orders />
+    </Suspense>
+  );
+}
+
+function Orders() {
+  // С главной админки сюда ведут ссылки с готовым фильтром
+  const asked = useSearchParams().get('status');
   const [q, setQ] = useState('');
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState<string>(FILTERS.find(([v]) => v === asked)?.[0] ?? '');
   const [rows, setRows] = useState<Row[]>([]);
   const [rec, setRec] = useState<Rec | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -109,6 +120,7 @@ export default function AdminOrdersPage() {
                   {o.shipments.map((sh) => (
                     <div key={sh.no}>
                       {sh.no}. {sh.supplier} — {SHIPMENT_STATUS_LABEL[sh.status]}
+                      {sh.problem && <div className={s.neg}>{sh.problem}</div>}
                     </div>
                   ))}
                 </td>

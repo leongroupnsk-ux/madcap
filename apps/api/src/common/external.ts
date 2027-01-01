@@ -19,6 +19,8 @@ export class ExternalRefused extends BadGatewayException {
     message: string,
     readonly httpStatus: number,
     readonly detail: string = message,
+    /** Код ошибки из ответа, если сервис его сообщает */
+    readonly code: string | null = null,
   ) {
     super({ message });
   }

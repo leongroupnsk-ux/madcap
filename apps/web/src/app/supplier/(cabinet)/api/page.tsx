@@ -9,7 +9,7 @@ export const metadata: Metadata = { title: 'API для учётной систе
 const ENDPOINTS: [string, string, string][] = [
   ['PUT', '/stock', 'Остатки по SKU пачкой до 1000 позиций. Пополнение с нуля — письма «Сообщить о поступлении».'],
   ['PUT', '/prices', 'Цены и зачёркнутые цены по SKU, до 1000 позиций. Акционная цена пересчитывается сама.'],
-  ['GET', '/orders?status=new', 'Отправления: action, new, confirmed, packed, handed_over, …, all. До 100 за запрос.'],
+  ['GET', '/orders?status=new', 'Отправления: action, new, confirmed, packed, handed_over, …, returning, returned, lost, all. До 100 за запрос.'],
   ['POST', '/orders/:id/confirm', 'Подтвердить новое отправление.'],
 ];
 

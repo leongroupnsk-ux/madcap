@@ -12,6 +12,8 @@ import type { CheckedItem } from '../cart/CartView';
 import { AddressDrawer, addressText, type DeliveryFeatures, type Quote, type SavedAddress } from './AddressDrawer';
 import { GOALS, reachGoal } from '@/lib/metrika';
 
+/** Тарифы города по поставщикам; null — СДЭК не ответил, и это не «не доставляет» */
+type Rates = Record<string, Quote[] | null>;
 type Group = { supplierId: string; name: string; city: string | null; items: { line: CartLine; item: CheckedItem }[]; goods: number };
 
 const days = (q: Quote) => (q.periodMin === q.periodMax ? `${q.periodMax} ${plural(q.periodMax, 'день', 'дня', 'дней')}` : `${q.periodMin}-${q.periodMax} ${plural(q.periodMax, 'день', 'дня', 'дней')}`);
@@ -19,6 +21,8 @@ const typeName = (t: 'pvz' | 'courier') => (t === 'pvz' ? 'Пункт выдач
 /** «со склада в Москве» — для подписи отправления */
 const inCity = (city: string) => (city === 'Москва' ? 'Москве' : city);
 const DEFAULT_CITY = 44; // Москва — для предварительной цены, пока адрес не выбран
+/** Через столько пробуем рассчитать доставку ещё раз сами */
+const RETRY_MS = 5000;
 const NOT_LOADED = 'Не удалось загрузить корзину. Обновите страницу.';
 
 /**
@@ -39,7 +43,7 @@ export function Checkout({
   const [items, setItems] = useState<CheckedItem[] | null>(null);
   const [saved, setSaved] = useState(initialSaved);
   const [delivery, setDelivery] = useState<Record<string, AddressInput>>({});
-  const [quotes, setQuotes] = useState<Record<number, Record<string, Quote[]>>>({});
+  const [quotes, setQuotes] = useState<Record<number, Rates>>({});
   const [drawer, setDrawer] = useState<{ supplierId: string; type: 'pvz' | 'courier' } | null>(null);
   const [recipient, setRecipient] = useState(initialRecipient);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -101,22 +105,32 @@ export function Checkout({
   }, [lines, items]);
   const problems = (items ?? []).filter((i) => !i.available || i.qty > i.stock);
 
-  // Тарифы считаются сразу по всем отправлениям до города; один запрос на город, ответы — в кэше.
-  const pending = useRef(new Map<number, Promise<Record<string, Quote[]>>>());
+  // Тарифы считаются сразу по всем отправлениям до города; один запрос на город, ответы — в кэше. Неудачный расчёт в кэше
+  // не остаётся: следующий запрос по этому городу считает заново.
+  const pending = useRef(new Map<number, Promise<Rates>>());
+  const retried = useRef(new Set<number>());
   const loadQuotes = useCallback(
     (city: number) => {
-      if (!lines?.length) return Promise.resolve({} as Record<string, Quote[]>);
+      if (!lines?.length) return Promise.resolve({} as Rates);
       let p = pending.current.get(city);
       if (!p) {
-        p = api<{ supplierId: string; options: Quote[] }[]>('/checkout/quote', { lines: lines.map(({ variantId, qty }) => ({ variantId, qty })), cityCode: city })
-          .then((r) => Object.fromEntries(r.map((x) => [x.supplierId, x.options])))
-          .catch(() => ({}));
+        // Прежняя неудача уходит с экрана: идёт новый расчёт
+        setQuotes((q) => (q[city] ? { ...q, [city]: Object.fromEntries(Object.entries(q[city]).filter(([, v]) => v)) } : q));
+        p = api<{ supplierId: string; options: Quote[]; failed?: boolean }[]>('/checkout/quote', { lines: lines.map(({ variantId, qty }) => ({ variantId, qty })), cityCode: city })
+          .then((r): Rates => Object.fromEntries(r.map((x) => [x.supplierId, x.failed ? null : x.options])))
+          .catch((): Rates => Object.fromEntries((items ?? []).map((i) => [i.supplier.id, null])));
         pending.current.set(city, p);
-        void p.then((res) => pending.current.get(city) === p && setQuotes((q) => ({ ...q, [city]: res })));
+        void p.then((res) => {
+          if (pending.current.get(city) !== p) return;
+          // Посчитанный раньше тариф сорвавшийся повтор не стирает: корзина та же, цена верна
+          setQuotes((q) => ({ ...q, [city]: Object.fromEntries(Object.entries(res).map(([id, v]) => [id, v ?? q[city]?.[id] ?? null])) }));
+          if (Object.values(res).includes(null)) pending.current.delete(city);
+          else retried.current.delete(city);
+        });
       }
       return p;
     },
-    [lines],
+    [lines, items],
   );
 
   const cities = useMemo(() => [...new Set([DEFAULT_CITY, ...(saved[0] ? [saved[0].cityCode] : []), ...Object.values(delivery).map((d) => d.cityCode)])], [delivery, saved]);
@@ -124,6 +138,19 @@ export function Checkout({
     if (!lines?.length || !items) return;
     for (const city of cities) void loadQuotes(city);
   }, [cities, lines, items, loadQuotes]);
+
+  // Один раз пробуем сами, дальше — кнопкой: лежащий СДЭК запросами не поднять
+  useEffect(() => {
+    const again = cities.filter((city) => Object.values(quotes[city] ?? {}).includes(null) && !retried.current.has(city));
+    if (!again.length) return;
+    const t = setTimeout(() => {
+      for (const city of again) {
+        retried.current.add(city);
+        void loadQuotes(city);
+      }
+    }, RETRY_MS);
+    return () => clearTimeout(t);
+  }, [quotes, cities, loadQuotes]);
 
   const drawerSupplier = drawer?.supplierId;
   const quoteFor = useCallback(async (city: number) => (drawerSupplier ? (await loadQuotes(city))[drawerSupplier] : undefined), [loadQuotes, drawerSupplier]);
@@ -138,7 +165,13 @@ export function Checkout({
   // Доставка — ровно сумма выбранных тарифов по отправлениям (ТЗ §12)
   const deliveryTotal = groups.reduce((s, g) => s + (chosen(g)?.price ?? 0), 0);
   const allChosen = groups.length > 0 && groups.every((g) => chosen(g));
-  const missingTariff = groups.some((g) => delivery[g.supplierId] && quotes[delivery[g.supplierId].cityCode] && !chosen(g));
+  /** Тариф этого отправления: undefined — считается, null — СДЭК не ответил */
+  const rate = (g: Group) => quotes[delivery[g.supplierId]?.cityCode ?? previewCity]?.[g.supplierId];
+  const missingTariff = groups.some((g) => delivery[g.supplierId] && rate(g) && !chosen(g));
+  const failed = groups.some((g) => rate(g) === null);
+  const recount = () => {
+    for (const city of new Set(groups.map((g) => delivery[g.supplierId]?.cityCode ?? previewCity))) void loadQuotes(city);
+  };
   const canPay = allChosen && !missingTariff;
 
   const pick = (a: AddressInput) => {
@@ -216,7 +249,8 @@ export function Checkout({
     );
   }
 
-  if (step === 2) {
+  // Тариф пропал, пока покупатель смотрел на итог, — возвращаемся к выбору доставки
+  if (step === 2 && allChosen) {
     return (
       <section className={c.page}>
         <div className={c.payWrap}>
@@ -273,7 +307,7 @@ export function Checkout({
             </button>
             <p className={c.legal} style={{ margin: 0 }}>
               Карта или СБП — на защищённой странице ЮKassa, чек придёт на почту. Нажимая «Перейти к оплате», вы соглашаетесь с <Link href="/legal/offer">офертой</Link> и{' '}
-              <Link href="/legal/privacy">политикой ПДн</Link>. Возврат — 7 дней.
+              <Link href="/legal/privacy">политикой ПДн</Link>. Возврат — 7 дней, при браке — два года.
             </p>
           </div>
           <div className={c.payBack}>
@@ -300,7 +334,9 @@ export function Checkout({
           {groups.map((g, idx) => {
             const d = delivery[g.supplierId];
             const q = chosen(g);
-            const preview = quotes[d?.cityCode ?? previewCity]?.[g.supplierId] ?? quotes[DEFAULT_CITY]?.[g.supplierId];
+            const own = rate(g);
+            // Пока считается или не посчиталось — предварительная цена по Москве
+            const preview = own ?? quotes[DEFAULT_CITY]?.[g.supplierId] ?? undefined;
             const count = g.items.reduce((s, x) => s + x.line.qty, 0);
             return (
               <div key={g.supplierId} className={c.ship}>
@@ -332,7 +368,7 @@ export function Checkout({
                         className={active ? c.optionOn : c.option}
                         aria-pressed={active}
                         onClick={() => setDrawer({ supplierId: g.supplierId, type })}
-                        disabled={preview !== undefined && !opt && !active}
+                        disabled={Boolean(own) && !opt && !active}
                       >
                         <span className={c.optionHead}>
                           {active ? (
@@ -343,7 +379,7 @@ export function Checkout({
                           ) : (
                             <>
                               {typeName(type)}
-                              {opt ? ` · ${formatRub(opt.price)}` : preview ? ' · недоступно' : ''}
+                              {opt ? ` · ${formatRub(opt.price)}` : own ? ' · недоступно' : ''}
                             </>
                           )}
                         </span>
@@ -352,7 +388,8 @@ export function Checkout({
                             <>
                               {d.type === 'pvz' ? `${d.city}, ${d.pvzAddress ?? d.pvzCode}` : addressText(d)}
                               {q && <b> · {days(q)}</b>}
-                              {!q && quotes[d.cityCode] && <span className={c.warn}>СДЭК не доставляет этим способом в {d.city} — выберите другой адрес.</span>}
+                              {!q && own && <span className={c.warn}>СДЭК не доставляет этим способом в {d.city} — выберите другой адрес.</span>}
+                              {own === undefined && <span> · считаем стоимость…</span>}
                             </>
                           ) : type === 'pvz' ? (
                             'Дата и точная стоимость доставки станет известна после выбора пункта выдачи.'
@@ -364,6 +401,14 @@ export function Checkout({
                     );
                   })}
                 </div>
+                {own === null && (
+                  <div className={c.shipFoot} role="status">
+                    <span className={c.warn}>СДЭК не ответил, стоимость доставки не рассчиталась.</span>{' '}
+                    <button type="button" className={c.linkBtn} onClick={recount}>
+                      Рассчитать ещё раз
+                    </button>
+                  </div>
+                )}
                 {d && groups.length > 1 && groups.some((x) => !delivery[x.supplierId]) && (
                   <div className={c.shipFoot}>
                     <button
@@ -429,10 +474,10 @@ export function Checkout({
             <button type="button" className={c.accent} onClick={toPayment} disabled={!canPay}>
               Оплатить
             </button>
-            {canPay ? <div className={c.summaryNote}>Карта или СБП · чек придет на почту</div> : <div className={c.summaryNote}>Выберите доставку для каждого отправления</div>}
+            {canPay ? <div className={c.summaryNote}>Карта или СБП · чек придет на почту</div> : <div className={c.summaryNote}>{failed ? 'Ждём расчёт доставки от СДЭК' : 'Выберите доставку для каждого отправления'}</div>}
           </div>
           <p className={c.legal} style={{ margin: 0 }}>
-            Нажимая «Оплатить», вы соглашаетесь с <Link href="/legal/offer">офертой</Link> и <Link href="/legal/privacy">политикой ПДн</Link>. Возврат — 7 дней.
+            Нажимая «Оплатить», вы соглашаетесь с <Link href="/legal/offer">офертой</Link> и <Link href="/legal/privacy">политикой ПДн</Link>. Возврат — 7 дней, при браке — два года.
           </p>
         </div>
       </div>

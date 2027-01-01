@@ -148,7 +148,7 @@ export default async function AdminDashboardPage() {
   const queues: [string, number, string, boolean][] = [
     ['Заказы с проблемами', q.problemOrders, '/admin/orders?status=problem', q.problemOrders > 0],
     ['Не подтверждены > 24 ч', q.unconfirmed, '/admin/orders?status=problem', q.unconfirmed > 0],
-    ['Возвраты на рассмотрении', q.returns, '/admin/orders?status=problem', false],
+    ['Возвраты решает поддержка', q.returns, '/admin/orders?status=problem', q.returns > 0],
     ['Заявки поставщиков', q.applications, '/admin/applications', false],
     ['Модерация товаров', q.moderationProducts, '/admin/moderation', false],
     ['Модерация контента', q.moderationContent, '/admin/content', false],

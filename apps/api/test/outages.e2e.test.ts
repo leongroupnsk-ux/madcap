@@ -11,7 +11,8 @@ import { DeliveryService } from '../src/delivery/delivery.service';
 import { NotificationsService } from '../src/notifications/notifications.service';
 import { OrdersService } from '../src/orders/orders.service';
 import { RefundsService } from '../src/orders/refunds.service';
-import { SupplierOrdersService } from '../src/orders/supplier-orders.service';
+import { ReturnsService } from '../src/orders/returns.service';
+import { ShippingService } from '../src/orders/shipping.service';
 import type { FakePaymentsProvider } from '../src/payments/fake.provider';
 import { ORIGIN, agent, bootApp, jpeg, mails, makeSupplier, makeUser, resetDb, type Agent } from './helpers';
 
@@ -204,7 +205,7 @@ describe('сбои внешних сервисов', () => {
       expect((await manual(o.number, { ...body, requestId: undefined })).status).toBe(400);
     });
 
-    it('заявка на возврат: платёжка лежит — одобрена, деньги уйдут позже; отказала — снова ждёт решения', async () => {
+    it('возврат без отправки вещи: платёжка лежит — деньги уйдут позже; отказала — заявка снова ждёт решения', async () => {
       const o = await paid();
       const s = await shipmentOf(supA.supplierId);
       await prisma.shipment.update({ where: { id: s.id }, data: { status: 'delivered', deliveredAt: new Date() } });
@@ -212,7 +213,7 @@ describe('сбои внешних сервисов', () => {
         await buyer.post(`/api/orders/${o.number}/shipments/1/return`).set('Origin', ORIGIN).send({ items: [{ itemId: s.items[0].id, qty: 1 }], reason: 'Не подошёл размер' }).expect(200);
         return prisma.returnRequest.findFirstOrThrow({ orderBy: { createdAt: 'desc' } });
       };
-      const approve = (id: string) => supA.agent.post(`/api/supplier/returns/${id}/approve`).set('Origin', ORIGIN);
+      const approve = (id: string) => supA.agent.post(`/api/supplier/returns/${id}/approve`).set('Origin', ORIGIN).send({ method: 'keep' });
       const first = await ask();
       const spy = vi.spyOn(fake, 'createRefund').mockRejectedValueOnce(refuse());
       expect((await approve(first.id)).status).toBe(502);
@@ -221,7 +222,7 @@ describe('сбои внешних сервисов', () => {
 
       spy.mockRejectedValueOnce(down());
       await approve(first.id).expect(200);
-      expect(await prisma.returnRequest.findUniqueOrThrow({ where: { id: first.id } })).toMatchObject({ status: 'approved' });
+      expect(await prisma.returnRequest.findUniqueOrThrow({ where: { id: first.id } })).toMatchObject({ status: 'refunded' });
       expect(await prisma.payout.count({ where: { kind: 'refund' } })).toBe(0);
       await due();
       expect(await refunds.sweep()).toMatchObject({ done: 1 });
@@ -399,7 +400,7 @@ describe('сбои внешних сервисов', () => {
       expect(await prisma.refund.findFirstOrThrow()).toMatchObject({ status: 'succeeded', providerRefundId: 'rf-к' });
     });
 
-    it('принятый возврат отменили, а у покупателя уже другая заявка: дежурный узнаёт, что поставщика ждать нечего', async () => {
+    it('принятый возврат отменили, а у покупателя уже другая заявка: деньги пробуем вернуть дальше, удержание у поставщика одно', async () => {
       const o = await paid();
       const s = await shipmentOf(supA.supplierId);
       const twin = await prisma.shipmentItem.create({ data: { ...s.items[0], id: randomUUID(), size: 'L' } });
@@ -408,14 +409,18 @@ describe('сбои внешних сервисов', () => {
       await ask(s.items[0].id);
       const first = await prisma.returnRequest.findFirstOrThrow();
       vi.spyOn(fake, 'createRefund').mockResolvedValueOnce({ id: 'rf-1', status: 'pending' });
-      await supA.agent.post(`/api/supplier/returns/${first.id}/approve`).set('Origin', ORIGIN).expect(200);
+      await supA.agent.post(`/api/supplier/returns/${first.id}/approve`).set('Origin', ORIGIN).send({ method: 'keep' }).expect(200);
       await ask(twin.id);
       vi.spyOn(fake, 'getRefund').mockResolvedValueOnce({ id: 'rf-1', status: 'canceled', cancelReason: 'insufficient_funds' });
       await due();
       await refunds.sweep();
-      expect(await prisma.returnRequest.findUniqueOrThrow({ where: { id: first.id } })).toMatchObject({ status: 'rejected' });
+      expect(await prisma.returnRequest.findUniqueOrThrow({ where: { id: first.id } })).toMatchObject({ status: 'refunded' });
       const alert = mails(app).filter((m) => m.subject.includes('не прошёл')).at(-1)!;
-      expect(alert.text).toContain('решения поставщика не ждёт');
+      expect(alert.text).toContain('попытка повторится сама');
+      await due();
+      await refunds.sweep();
+      expect(await prisma.refund.findFirstOrThrow()).toMatchObject({ status: 'succeeded', amount: s.items[0].price });
+      expect(await prisma.payout.count({ where: { shipmentId: s.id, kind: 'refund' } })).toBe(1);
     });
 
     it('возврат одной доставки приняли и отменили — пустой строки в выплатах поставщика нет', async () => {
@@ -446,20 +451,18 @@ describe('сбои внешних сервисов', () => {
       const s = await shipmentOf(supA.supplierId);
       await prisma.shipment.update({ where: { id: s.id }, data: { status: 'delivered', deliveredAt: new Date() } });
       await buyer.post(`/api/orders/${o.number}/shipments/1/return`).set('Origin', ORIGIN).send({ items: [{ itemId: s.items[0].id, qty: 1 }], reason: 'Не подошёл размер' }).expect(200);
-      const supplierOrders = app.get(SupplierOrdersService);
-      const stale = await prisma.returnRequest.findFirstOrThrow({ include: { shipment: { include: { items: true, supplier: true, order: true } } } });
-      await admin.post(`/api/admin/orders/${o.number}/shipments/1/refund`).set('Origin', ORIGIN).send({ requestId: randomUUID(), items: [{ itemId: s.items[0].id, qty: 1 }], withDelivery: false, reason: 'По просьбе покупателя' }).expect(200);
-      const db = (supplierOrders as unknown as { prisma: object }).prisma;
-      const late = { returnRequest: { findFirst: async () => stale, updateMany: prisma.returnRequest.updateMany.bind(prisma.returnRequest) } };
-      (supplierOrders as unknown as { prisma: object }).prisma = new Proxy(db, { get: (t, k) => (k in late ? late[k as keyof typeof late] : Reflect.get(t, k)) });
-      try {
-        const user = await prisma.user.findFirstOrThrow({ where: { email: 'a@sup.ru' } });
-        const supplier = await prisma.supplier.findUniqueOrThrow({ where: { id: supA.supplierId } });
-        await expect(supplierOrders.decideReturn(supplier, stale.id, false, 'Есть следы носки', user)).rejects.toMatchObject({ status: 409 });
-      } finally {
-        (supplierOrders as unknown as { prisma: object }).prisma = db;
-      }
-      expect(await prisma.returnRequest.findFirstOrThrow()).toMatchObject({ status: 'approved' });
+      const { id } = await prisma.returnRequest.findFirstOrThrow();
+      const actor = await prisma.user.findFirstOrThrow({ where: { email: 'a@sup.ru' } });
+      // Поставщик уже открыл заявку, и тут поддержка вернула деньги: его «Отказать» опоздало
+      const returns = app.get(ReturnsService) as unknown as { step: (...a: unknown[]) => Promise<void> };
+      const step = returns.step.bind(returns);
+      vi.spyOn(returns, 'step').mockImplementationOnce(async (...args) => {
+        await admin.post(`/api/admin/orders/${o.number}/shipments/1/refund`).set('Origin', ORIGIN).send({ requestId: randomUUID(), items: [{ itemId: s.items[0].id, qty: 1 }], withDelivery: false, reason: 'По просьбе покупателя' }).expect(200);
+        return step(...args);
+      });
+      await expect(app.get(ReturnsService).reject({ supplierId: supA.supplierId, actor }, id, 'Есть следы носки')).rejects.toMatchObject({ status: 409 });
+      expect(await prisma.returnRequest.findFirstOrThrow()).toMatchObject({ status: 'refunded', rejectReason: null });
+      expect(mails(app).filter((m) => m.text.includes('следы носки'))).toEqual([]);
     });
 
     it('возврат по заявке отклонён позже: поставщик узнаёт, а возврат из админки закрывает заявку', async () => {
@@ -468,7 +471,7 @@ describe('сбои внешних сервисов', () => {
       await prisma.shipment.update({ where: { id: s.id }, data: { status: 'delivered', deliveredAt: new Date() } });
       await buyer.post(`/api/orders/${o.number}/shipments/1/return`).set('Origin', ORIGIN).send({ items: [{ itemId: s.items[0].id, qty: 1 }], reason: 'Не подошёл размер' }).expect(200);
       const rr = await prisma.returnRequest.findFirstOrThrow();
-      const approve = () => supA.agent.post(`/api/supplier/returns/${rr.id}/approve`).set('Origin', ORIGIN);
+      const approve = () => supA.agent.post(`/api/supplier/returns/${rr.id}/approve`).set('Origin', ORIGIN).send({ method: 'keep' });
       const spy = vi.spyOn(fake, 'createRefund').mockRejectedValueOnce(down()).mockRejectedValueOnce(refuse());
       await approve().expect(200);
       expect((await buyer.get(`/api/orders/${o.number}`)).body).toMatchObject({ refunded: 0, refundPending: 400000 });
@@ -643,7 +646,7 @@ describe('сбои внешних сервисов', () => {
       await prisma.shipment.update({ where: { id }, data: { waybillAskedAt: new Date(Date.now() - 2 * 60_000) } });
       await waybill(id).expect(200);
       expect(create).toHaveBeenCalledTimes(1);
-      expect(await load(id)).toMatchObject({ status: 'handed_over', cdekUuid: expect.any(String) });
+      expect(await load(id)).toMatchObject({ status: 'packed', cdekUuid: expect.any(String) });
     });
 
     it('двойной клик создаёт один заказ; явный отказ позволяет исправить данные и повторить', async () => {
@@ -666,11 +669,11 @@ describe('сбои внешних сервисов', () => {
       expect(await load(id)).toMatchObject({ status: 'packed', cdekUuid: null });
       check.mockRejectedValueOnce(new ExternalUnavailable('СДЭК не отвечает'));
       await waybill(id).expect(200);
-      expect(await load(id)).toMatchObject({ status: 'handed_over' });
+      expect(await load(id)).toMatchObject({ status: 'packed', cdekUuid: expect.any(String) });
       vi.spyOn(cdek, 'getOrder').mockResolvedValue({ trackNo: null, statusCode: 'INVALID', statusName: 'Некорректный заказ', status: null } as never);
-      await app.get(SupplierOrdersService).pollAll();
+      await app.get(ShippingService).pollAll();
       expect(await load(id)).toMatchObject({ status: 'packed', cdekUuid: null });
-      expect(await prisma.notification.count({ where: { title: { contains: 'отклонена СДЭК' } } })).toBe(1);
+      expect(await prisma.notification.count({ where: { title: { contains: 'отклонена в СДЭК' } } })).toBe(1);
     });
 
     it('СДЭК лежит — опрос статусов останавливается после трёх неудач подряд', async () => {
@@ -681,7 +684,7 @@ describe('сбои внешних сервисов', () => {
       const { id: _id, items: _items, no: _no, ...rest } = s;
       for (const i of extra) await prisma.shipment.create({ data: { ...rest, addressJson: rest.addressJson as object, no: 10 + i, status: 'in_transit', cdekUuid: randomUUID() } });
       const get = vi.spyOn(app.get(DeliveryService).provider, 'getOrder').mockRejectedValue(new ExternalUnavailable('СДЭК не отвечает'));
-      await app.get(SupplierOrdersService).pollAll();
+      await app.get(ShippingService).pollAll();
       expect(get).toHaveBeenCalledTimes(3);
     });
   });

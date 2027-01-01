@@ -1,13 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { formatRub, maskAccount } from '@aesculap/shared';
-import type { Prisma, User } from '@prisma/client';
+import { UNDELIVERED_SHIPMENT, formatRub, maskAccount } from '@aesculap/shared';
+import type { Prisma, ShipmentStatus, User } from '@prisma/client';
 import { AlertService } from '../common/alert.service';
 import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
 import { SettingsService } from '../common/settings.service';
-
-/** Отправление закрыто: деньги поставщику уже не вернутся покупателю без отдельного возврата */
-const CLOSED = ['delivered', 'cancelled', 'rejected'] as const;
+import { PARTIAL_OPEN } from './return-view';
 
 /**
  * Аварийный режим выплат (ТЗ §8): когда сплит ЮKassa недоступен, оплату принимает платформа,
@@ -24,16 +22,29 @@ export class PayoutRegistryService {
     private readonly alerts: AlertService,
   ) {}
 
-  private readonly due: Prisma.PayoutWhereInput = {
-    manual: true,
-    registryId: null,
-    OR: [{ kind: 'refund' }, { shipment: { status: { in: [...CLOSED] } } }],
-  };
+  /**
+   * Отправление закрыто: деньги поставщику уже не вернутся покупателю без отдельного возврата. Невручённое закрывается,
+   * когда за все его вещи деньги возвращены: до решения поддержки платить за него поставщику нельзя. Пока платёжка
+   * возврат не приняла, строки «возврат» в выплатах ещё нет. Вручённое частично ждёт того же.
+   */
+  private get closed(): Prisma.ShipmentWhereInput {
+    return {
+      OR: [
+        { status: { in: ['cancelled', 'rejected'] } },
+        { status: 'delivered', NOT: [PARTIAL_OPEN, { events: { some: { status: 'delivered_partial' } }, refunds: { some: { status: 'pending' } } }] },
+        { status: { in: UNDELIVERED_SHIPMENT as ShipmentStatus[] }, items: { none: { returnedQty: { lt: this.prisma.shipmentItem.fields.qty } } }, refunds: { none: { status: 'pending' } } },
+      ],
+    };
+  }
+
+  private get due(): Prisma.PayoutWhereInput {
+    return { manual: true, registryId: null, OR: [{ kind: 'refund' }, { shipment: this.closed }] };
+  }
 
   /** Строки к выплате, сгруппированные по поставщику */
   async pending() {
     const rows = await this.prisma.payout.findMany({ where: this.due, include: { supplier: true }, orderBy: { createdAt: 'asc' } });
-    const waiting = await this.prisma.payout.aggregate({ where: { manual: true, registryId: null, kind: 'sale', shipment: { status: { notIn: [...CLOSED] } } }, _sum: { transferred: true }, _count: true });
+    const waiting = await this.prisma.payout.aggregate({ where: { manual: true, registryId: null, kind: 'sale', shipment: { NOT: this.closed } }, _sum: { transferred: true }, _count: true });
     const by = new Map<string, { supplier: (typeof rows)[number]['supplier']; ids: string[]; amount: number }>();
     for (const r of rows) {
       const g = by.get(r.supplierId) ?? { supplier: r.supplier, ids: [], amount: 0 };

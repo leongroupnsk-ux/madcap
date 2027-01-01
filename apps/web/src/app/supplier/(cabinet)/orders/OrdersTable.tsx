@@ -9,21 +9,24 @@ import { Alert, Button } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 
 export type OrderRow = {
-  id: string; number: string; createdAt: string; paidAt: string | null; status: string; overdue: boolean; returnRequested: boolean;
+  id: string; number: string; createdAt: string; paidAt: string | null; status: string; overdue: boolean; shipBy: string | null; returnAction: boolean;
   items: string[]; goodsTotal: number; deliveryType: 'pvz' | 'courier'; address: string; eta: string | null; customer: string; trackNo: string | null; hasWaybill?: boolean;
 };
 
 const FILTERS = [
   ['action', 'Требуют действий'], ['new', 'Новые'], ['confirmed', 'Подтверждены'], ['packed', 'Упакованы'], ['handed_over', 'Переданы в СДЭК'],
-  ['in_transit', 'В пути'], ['delivered', 'Доставлены'], ['returns', 'Возвраты'], ['cancelled', 'Отменены'], ['all', 'Все'],
+  ['in_transit', 'В пути'], ['delivered', 'Доставлены'], ['returns', 'Возвраты'], ['undelivered', 'Не вручены'], ['cancelled', 'Отменены'], ['all', 'Все'],
 ] as const;
-export const NEXT_ACTION: Record<string, [string, string]> = { new: ['confirm', 'Подтвердить'], confirmed: ['pack', 'Упаковано'], packed: ['waybill', 'Накладная СДЭК'] };
+const NEXT_ACTION: Record<string, [string, string]> = { new: ['confirm', 'Подтвердить'], confirmed: ['pack', 'Упаковано'], packed: ['waybill', 'Накладная СДЭК'] };
+/** Следующее действие. С накладной посылку осталось сдать в СДЭК: статус сменится, когда её там примут */
+export const nextAction = (r: { status: string; hasWaybill?: boolean }) => (r.status === 'packed' && r.hasWaybill ? undefined : NEXT_ACTION[r.status]);
 
 // Короткие подписи статусов, как в макете (полные — в SHIPMENT_STATUS_LABEL)
-const SHORT_LABEL: Record<string, string> = { new: 'Новый · оплачен', confirmed: 'Подтверждён', rejected: 'Отклонён' };
+const SHORT_LABEL: Record<string, string> = { new: 'Новый · оплачен', confirmed: 'Подтверждён', rejected: 'Отклонён', returning: 'Едет обратно', returned: 'Вернулся к вам' };
 
-export function StatusBadge({ status, overdue }: { status: string; overdue?: boolean }) {
-  return <span className={`${s.badge} ${s[`b_s_${overdue ? 'overdue' : status}`] ?? ''}`}>{overdue ? 'Ждёт > 24 ч' : (SHORT_LABEL[status] ?? SHIPMENT_STATUS_LABEL[status])}</span>;
+export function StatusBadge({ status, overdue, returnAction }: { status: string; overdue?: boolean; returnAction?: boolean }) {
+  if (returnAction) return <span className={`${s.badge} ${s.b_requested}`}>Возврат ждёт вас</span>;
+  return <span className={`${s.badge} ${s[`b_s_${overdue ? 'overdue' : status}`] ?? ''}`}>{overdue ? (status === 'new' ? 'Ждёт > 24 ч' : 'Срок отгрузки прошёл') : (SHORT_LABEL[status] ?? SHIPMENT_STATUS_LABEL[status])}</span>;
 }
 
 /** Отправления поставщика (ТЗ §7.5): поиск, фильтр статуса, следующее действие в строке. */
@@ -185,7 +188,7 @@ export function OrdersTable() {
           </thead>
           <tbody>
             {rows?.map((r) => {
-              const next = NEXT_ACTION[r.status];
+              const next = nextAction(r);
               return (
                 <tr key={r.id} className={r.overdue ? s.rowWarn : undefined}>
                   <td className={s.pick}>
@@ -215,9 +218,14 @@ export function OrdersTable() {
                   </td>
                   <td data-label="Статус">
                     <StatusBadge status={r.status} overdue={r.overdue} />
-                    {r.returnRequested && (
+                    {r.shipBy && !r.overdue && (
+                      <div className={s.sub}>
+                        {r.hasWaybill ? 'сдать в СДЭК' : 'отгрузить'} до {dateRu(r.shipBy)}
+                      </div>
+                    )}
+                    {r.returnAction && (
                       <div style={{ marginTop: 4 }}>
-                        <span className={`${s.badge} ${s.b_requested}`}>Запрошен возврат</span>
+                        <span className={`${s.badge} ${s.b_requested}`}>Возврат ждёт вас</span>
                       </div>
                     )}
                   </td>
@@ -226,6 +234,10 @@ export function OrdersTable() {
                       <Button className={`${s.rowBtn} ${s.rowBtnWide}`} variant={r.status === 'new' ? 'primary' : 'outline'} disabled={busy === r.id} onClick={() => act(r, next[0])}>
                         {next[1]}
                       </Button>
+                    ) : r.returnAction ? (
+                      <Link href={`/supplier/orders/${r.id}`} className={s.track}>
+                        К возврату
+                      </Link>
                     ) : r.trackNo ? (
                       <Link href={`/supplier/orders/${r.id}`} className={s.track} title={`Трек ${r.trackNo}`}>
                         трек {r.trackNo.length > 4 ? `${r.trackNo.slice(0, 4)}…` : r.trackNo}

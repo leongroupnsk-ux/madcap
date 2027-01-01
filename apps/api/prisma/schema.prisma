@@ -308,6 +308,8 @@ model Supplier {
   warehouseAddress  String?
   cdekCityCode      Int?
   shipDays          Int            @default(1)
+  /// Куда покупатели отправляют возвраты; подставляется в согласие на возврат
+  returnAddress     String?
   ymlFeedUrl        String?
   /// Пункт СДЭК, куда поставщик сдаёт посылки (тарифы «склад-…»)
   cdekShipmentPoint String?
@@ -899,6 +901,12 @@ enum ShipmentStatus {
   delivered
   cancelled
   rejected
+  /// СДЭК не вручил посылку, она едет обратно поставщику
+  returning
+  /// Посылка вернулась поставщику
+  returned
+  /// СДЭК потерял или повредил посылку
+  lost
 }
 
 /// Отправление: часть заказа от одного поставщика (ТЗ §6)
@@ -918,6 +926,8 @@ model Shipment {
   deliveryPrice     Int
   periodMin         Int
   periodMax         Int
+  /// Дней в пути по тарифу СДЭК, без отгрузки: от приёмки по ним считается новая дата доставки
+  transitDays       Int?
   eta               DateTime?
   goodsTotal        Int
   commissionBp      Int
@@ -928,6 +938,14 @@ model Shipment {
   /// Магазин ЮKassa, которому ушли деньги при оплате: возврат списывается с него же
   payoutAccountId   String?
   trackNo           String?
+  /// Последний код статуса СДЭК: о незнакомом коде сообщаем один раз, а не при каждом опросе
+  cdekStatus        String?
+  /// Заказ СДЭК, которым невручённая посылка едет обратно
+  cdekReturnUuid    String?        @unique
+  /// Накладная отменённого отправления удалена в СДЭК. Пусто — опрос повторит удаление
+  cdekRemovedAt     DateTime?
+  /// До какого дня посылка ждёт в пункте выдачи
+  keepUntil         DateTime?
   rejectReason      String?
   paidAt            DateTime?
   /// Уведомление «не подтверждён 24 ч» отправлено
@@ -935,6 +953,12 @@ model Shipment {
   /// Письмо «Оставьте отзыв» через 7 дней после доставки отправлено или пропущено (одно на отправление)
   reviewInviteAt    DateTime?
   confirmedAt       DateTime?
+  /// Сдать в СДЭК не позже этого момента; ставится при подтверждении
+  shipBy            DateTime?
+  /// Напоминание «сегодня последний день отгрузки» отправлено
+  shipRemindedAt    DateTime?
+  /// О просрочке сообщили поставщику и поддержке
+  shipOverdueAt     DateTime?
   /// СДЭК принял посылку: вещи ушли со склада поставщика
   handedOverAt      DateTime?
   deliveredAt       DateTime?
@@ -975,7 +999,11 @@ model ShipmentItem {
   /// Комиссия по позиции: льготная, если товар куплен по акции
   commissionBp Int     @default(1000)
   promotionId  String? @db.Uuid
+  /// Вес и упаковка на момент заказа: по ним считалась доставка, их же получит СДЭК
   weightG      Int     @default(400)
+  lengthMm     Int     @default(300)
+  widthMm      Int     @default(250)
+  heightMm     Int     @default(50)
 
   shipment Shipment        @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
   variant  ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
@@ -984,15 +1012,23 @@ model ShipmentItem {
 }
 
 model ShipmentEvent {
-  id         String   @id @default(uuid()) @db.Uuid
-  shipmentId String   @db.Uuid
+  id         String    @id @default(uuid()) @db.Uuid
+  shipmentId String    @db.Uuid
   status     String
   note       String?
-  at         DateTime @default(now())
+  at         DateTime  @default(now())
+  /// Покупатель и поставщик узнали об этом событии. Пусто у события, о котором сообщают, — дошлёт news.sweep
+  notifiedAt DateTime?
+  /// О какой заявке на возврат событие: у отправления их бывает несколько
+  returnId   String?   @db.Uuid
+  /// Решила поддержка, а не поставщик: тогда о решении узнаёт и он
+  bySupport  Boolean   @default(false)
 
-  shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  shipment Shipment       @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  return   ReturnRequest? @relation(fields: [returnId], references: [id], onDelete: SetNull)
 
   @@index([shipmentId, at])
+  @@index([status, notifiedAt])
   @@map("shipment_events")
 }
 
@@ -1079,30 +1115,71 @@ model Refund {
 }
 
 enum ReturnStatus {
+  /// Ждёт ответа поставщика
   requested
+  /// Согласован: покупателю известны адрес и способ отправки
   approved
   rejected
+  /// Покупатель отправил вещь
+  sent
+  /// Вещь у поставщика, деньги ещё не ушли
+  received
+  /// Деньги возвращены или возвращаются
+  refunded
+  /// Решает поддержка: поставщик молчит, не согласен с состоянием вещи, или покупатель не согласен с отказом
+  disputed
+  /// Покупатель передумал
+  cancelled
 }
 
-/// Возврат доставленного отправления в течение 7 дней (ТЗ §6.6).
-/// ВНИМАНИЕ: в миграции stage6_security есть частичный уникальный индекс return_requests_one_open_per_shipment
-/// (shipmentId WHERE status = 'requested'); Prisma его не описывает — при migrate diff не удалять.
+enum ReturnKind {
+  /// Не подошла: 7 дней, обратную доставку платит покупатель
+  fit
+  /// Брак: и после 7 дней, доставка возвращается
+  defect
+  /// Прислали не то
+  wrong
+}
+
+/// Возврат вещи по шагам: заявка → адрес и способ → отправлена → получена → деньги (ТЗ §6.6).
+/// ВНИМАНИЕ: в миграциях есть частичный уникальный индекс return_requests_one_open_per_shipment
+/// (shipmentId WHERE status — один из открытых); Prisma его не описывает — при migrate diff не удалять.
 model ReturnRequest {
-  id           String       @id @default(uuid()) @db.Uuid
-  shipmentId   String       @db.Uuid
-  userId       String       @db.Uuid
+  id            String       @id @default(uuid()) @db.Uuid
+  shipmentId    String       @db.Uuid
+  userId        String       @db.Uuid
   /// [{ itemId, qty }]
-  items        Json
-  reason       String
-  amount       Int
-  status       ReturnStatus @default(requested)
-  rejectReason String?
-  createdAt    DateTime     @default(now())
-  decidedAt    DateTime?
+  items         Json
+  kind          ReturnKind   @default(fit)
+  reason        String
+  /// Стоимость вещей
+  amount        Int
+  /// Вместе с вещами возвращается и доставка заказа: брак или пересорт
+  withDelivery  Boolean      @default(false)
+  status        ReturnStatus @default(requested)
+  rejectReason  String?
+  /// Почему решает поддержка
+  disputeReason String?
+  /// Как отправить вещь: cdek, post, pickup (заберёт курьер поставщика), keep (возвращать не нужно)
+  method        String?
+  address       String?
+  note          String?
+  trackNo       String?
+  createdAt     DateTime     @default(now())
+  /// Поставщику напомнили, что покупатель ждёт ответа
+  remindedAt    DateTime?
+  approvedAt    DateTime?
+  sentAt        DateTime?
+  receivedAt    DateTime?
+  disputedAt    DateTime?
+  /// Заявка закрыта: деньги, отказ или отмена
+  decidedAt     DateTime?
 
-  shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
-  user     User     @relation(fields: [userId], references: [id])
+  shipment Shipment        @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  user     User            @relation(fields: [userId], references: [id])
+  events   ShipmentEvent[]
 
+  @@index([status, createdAt])
   @@map("return_requests")
 }
 

@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert, Button } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
-import { NEXT_ACTION, StatusBadge, type OrderRow } from './orders/OrdersTable';
+import { StatusBadge, nextAction, type OrderRow } from './orders/OrdersTable';
 
 /** Дашборд: «Заказы, требующие действий» с кнопкой следующего шага (ТЗ §7.2). */
 export function ActionOrders() {
@@ -61,7 +61,7 @@ export function ActionOrders() {
             </thead>
             <tbody>
               {rows.slice(0, 6).map((r) => {
-                const next = NEXT_ACTION[r.status];
+                const next = nextAction(r);
                 return (
                   <tr key={r.id}>
                     <td style={{ whiteSpace: 'nowrap' }}>
@@ -74,13 +74,18 @@ export function ActionOrders() {
                       {formatRub(r.goodsTotal)}
                     </td>
                     <td>
-                      <StatusBadge status={r.status} overdue={r.overdue} />
+                      <StatusBadge status={r.status} overdue={r.overdue} returnAction={r.returnAction} />
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>
                       {next && (
                         <Button className={s.rowBtn} variant={r.status === 'packed' ? 'outline' : 'primary'} disabled={busy === r.id} onClick={() => act(r, next[0])}>
                           {next[1]}
                         </Button>
+                      )}
+                      {!next && (
+                        <Link href={`/supplier/orders/${r.id}`} className={s.link}>
+                          Открыть
+                        </Link>
                       )}
                     </td>
                   </tr>

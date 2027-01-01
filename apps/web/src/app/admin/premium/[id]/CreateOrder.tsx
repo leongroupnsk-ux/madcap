@@ -1,6 +1,6 @@
 'use client';
 
-import { formatRub } from '@aesculap/shared/format';
+import { COURIER_COMMENT_MAX, formatRub } from '@aesculap/shared';
 import { useEffect, useId, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
@@ -14,7 +14,8 @@ type Draft = { recipient: { name: string; phone: string; email: string }; accoun
 type City = { code: number; city: string; region: string };
 type Point = { code: string; name: string; address: string };
 type Option = { type: 'pvz' | 'courier'; tariffCode: number; price: number; periodMin: number; periodMax: number };
-type Delivery = { type: 'pvz' | 'courier'; pvzCode: string; street: string; flat: string };
+type Delivery = { type: 'pvz' | 'courier'; pvzCode: string; street: string; flat: string; entrance: string; floor: string; intercom: string; comment: string };
+const NO_ADDRESS = { pvzCode: '', street: '', flat: '', entrance: '', floor: '', intercom: '', comment: '' };
 
 /**
  * «Создать заказ» из премиум-заявки: получатель, состав из капсулы (цены и наличие — на сейчас), город и доставка
@@ -29,7 +30,9 @@ export function CreateOrder({ leadId, onCreated }: { leadId: string; onCreated: 
   const [cityQ, setCityQ] = useState('');
   const [cities, setCities] = useState<City[]>([]);
   const [city, setCity] = useState<City | null>(null);
-  const [quotes, setQuotes] = useState<{ supplierId: string; options: Option[] }[]>([]);
+  /** failed — СДЭК не ответил: это не «не доставляет» */
+  const [quotes, setQuotes] = useState<{ supplierId: string; options: Option[]; failed?: boolean }[]>([]);
+  const [attempt, setAttempt] = useState(0);
   const [points, setPoints] = useState<Point[]>([]);
   const [delivery, setDelivery] = useState<Record<string, Delivery>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -56,18 +59,20 @@ export function CreateOrder({ leadId, onCreated }: { leadId: string; onCreated: 
   // Город или состав поменялись — пересчитать тарифы и загрузить ПВЗ
   useEffect(() => {
     if (!city || !picked.length) return setQuotes([]);
-    void api<{ supplierId: string; options: Option[] }[]>(`/admin/premium/${leadId}/quote`, { cityCode: city.code, variantIds: picked })
+    void api<{ supplierId: string; options: Option[]; failed?: boolean }[]>(`/admin/premium/${leadId}/quote`, { cityCode: city.code, variantIds: picked })
       .then((q) => {
         setQuotes(q);
-        setDelivery((cur) => Object.fromEntries(q.map((x) => [x.supplierId, cur[x.supplierId] ?? { type: x.options[0]?.type ?? 'pvz', pvzCode: '', street: '', flat: '' }])));
+        setDelivery((cur) => Object.fromEntries(q.map((x) => [x.supplierId, cur[x.supplierId] ?? { type: x.options[0]?.type ?? 'pvz', ...NO_ADDRESS }])));
       })
       .catch((e) => setMsg({ tone: 'error', text: isApiError(e) ? e.message : 'Не удалось посчитать доставку' }));
     void api<Point[]>(`/delivery/points?cityCode=${city.code}`).then(setPoints).catch(() => setPoints([]));
-  }, [city, picked, leadId]);
+  }, [city, picked, leadId, attempt]);
 
   if (!draft) return msg ? <Alert tone={msg.tone}>{msg.text}</Alert> : <p className={s.muted}>Загружаем состав…</p>;
   const supplierName = (id: string) => draft.items.find((i) => i.supplier?.id === id)?.supplier?.name ?? 'Поставщик';
   const goods = draft.items.filter((i) => picked.includes(i.variantId)).reduce((sum, i) => sum + (i.price ?? 0), 0);
+  /** У каждого отправления есть тариф на выбранный способ — иначе «Итого» было бы без доставки */
+  const priced = quotes.length > 0 && quotes.every((q) => q.options.some((o) => o.type === delivery[q.supplierId]?.type));
   const deliveryTotal = quotes.reduce((sum, q) => sum + (q.options.find((o) => o.type === delivery[q.supplierId]?.type)?.price ?? 0), 0);
 
   const submit = async () => {
@@ -83,7 +88,7 @@ export function CreateOrder({ leadId, onCreated }: { leadId: string; onCreated: 
           quotes.map((q) => {
             const d = delivery[q.supplierId];
             const pt = points.find((p) => p.code === d.pvzCode);
-            return [q.supplierId, d.type === 'pvz' ? { type: 'pvz', cityCode: city.code, city: city.city, pvzCode: d.pvzCode, pvzAddress: pt?.address } : { type: 'courier', cityCode: city.code, city: city.city, street: d.street, flat: d.flat || undefined }];
+            return [q.supplierId, d.type === 'pvz' ? { type: 'pvz', cityCode: city.code, city: city.city, pvzCode: d.pvzCode, pvzAddress: pt?.address } : { type: 'courier', cityCode: city.code, city: city.city, street: d.street, flat: d.flat, entrance: d.entrance, floor: d.floor, intercom: d.intercom, comment: d.comment }];
           }),
         ),
       };
@@ -184,7 +189,12 @@ export function CreateOrder({ leadId, onCreated }: { leadId: string; onCreated: 
             <legend style={{ fontWeight: 600, padding: '0 4px' }}>
               Отправление {n + 1}: {supplierName(q.supplierId)}
             </legend>
-            {!q.options.length && <span className={s.muted}>СДЭК не доставляет в этот город — выберите другой</span>}
+            {!q.options.length && <span className={s.muted}>{q.failed ? 'СДЭК не ответил, стоимость не рассчиталась' : 'СДЭК не доставляет в этот город — выберите другой'}</span>}
+            {q.failed && (
+              <Button type="button" variant="outline" onClick={() => setAttempt((x) => x + 1)}>
+                Рассчитать ещё раз
+              </Button>
+            )}
             {q.options.map((o) => (
               <label key={o.type} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <input type="radio" name={`${uid}-${q.supplierId}`} checked={d.type === o.type} onChange={() => set({ type: o.type })} />
@@ -204,9 +214,15 @@ export function CreateOrder({ leadId, onCreated }: { leadId: string; onCreated: 
                 </select>
               </label>
             ) : (
-              <div style={{ display: 'grid', gap: 8, gridTemplateColumns: 'minmax(0, 1fr) 120px' }}>
-                <Field label="Улица и дом" value={d.street} onChange={(e) => set({ street: e.target.value })} />
-                <Field label="Кв./офис" value={d.flat} onChange={(e) => set({ flat: e.target.value })} />
+              <div style={{ display: 'grid', gap: 8 }}>
+                <Field label="Улица и дом" value={d.street} maxLength={200} onChange={(e) => set({ street: e.target.value })} />
+                <div style={{ display: 'grid', gap: 8, gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))' }}>
+                  <Field label="Кв./офис" value={d.flat} maxLength={20} onChange={(e) => set({ flat: e.target.value })} />
+                  <Field label="Подъезд" value={d.entrance} maxLength={20} onChange={(e) => set({ entrance: e.target.value })} />
+                  <Field label="Этаж" value={d.floor} maxLength={20} onChange={(e) => set({ floor: e.target.value })} />
+                  <Field label="Домофон" value={d.intercom} maxLength={20} onChange={(e) => set({ intercom: e.target.value })} />
+                </div>
+                <Field label="Комментарий курьеру" value={d.comment} maxLength={COURIER_COMMENT_MAX} onChange={(e) => set({ comment: e.target.value })} />
               </div>
             )}
           </fieldset>
@@ -216,14 +232,15 @@ export function CreateOrder({ leadId, onCreated }: { leadId: string; onCreated: 
       <p>
         <b>
           Итого: {formatRub(goods + deliveryTotal)}
+          {!priced && ' без доставки'}
         </b>
         <span className={s.muted}>
           {' '}
-          · товары {formatRub(goods)}, доставка {formatRub(deliveryTotal)} · резерв и ссылка на оплату — {draft.payHours} ч
+          · товары {formatRub(goods)}, {priced ? `доставка ${formatRub(deliveryTotal)}` : 'доставка не рассчитана'} · резерв и ссылка на оплату — {draft.payHours} ч
         </span>
       </p>
       <div>
-        <Button disabled={busy || !picked.length || !city || !quotes.length} onClick={submit}>
+        <Button disabled={busy || !picked.length || !city || !priced} onClick={submit}>
           {busy ? 'Создаём…' : 'Создать заказ и отправить ссылку'}
         </Button>
       </div>

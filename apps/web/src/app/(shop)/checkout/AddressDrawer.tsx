@@ -1,6 +1,6 @@
 'use client';
 
-import { addressSchema, dateRu, formatRub, mskParts, type AddressInput } from '@aesculap/shared';
+import { COURIER_COMMENT_MAX, addressSchema, dateRu, formatRub, mskParts, type AddressInput } from '@aesculap/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { useEscape } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -40,14 +40,30 @@ const clean = (a: SavedAddress): AddressInput => {
 function CityInput({ value, onPick, autoFocus }: { value: City | null; onPick: (c: City) => void; autoFocus?: boolean }) {
   const [q, setQ] = useState(value?.city ?? '');
   const [list, setList] = useState<City[]>([]);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
+    setFailed(false);
     if (q.trim().length < 2 || q === value?.city) return setList([]);
-    const t = setTimeout(() => api<City[]>(`/delivery/cities?q=${encodeURIComponent(q.trim())}`).then(setList).catch(() => setList([])), 250);
+    const t = setTimeout(
+      () =>
+        api<City[]>(`/delivery/cities?q=${encodeURIComponent(q.trim())}`)
+          .then(setList)
+          .catch(() => {
+            setList([]);
+            setFailed(true);
+          }),
+      250,
+    );
     return () => clearTimeout(t);
   }, [q, value?.city]);
   return (
     <>
       <input className={c.formInput} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Начните вводить: Казань" aria-label="Город" autoComplete="address-level2" autoFocus={autoFocus} />
+      {failed && (
+        <span className={c.fieldError} role="status">
+          СДЭК не ответил — измените запрос или попробуйте через минуту
+        </span>
+      )}
       {list.length > 0 && (
         <div className={c.suggest} role="listbox">
           {list.map((x) => (
@@ -167,8 +183,8 @@ export function AddressDrawer({
   features: DeliveryFeatures;
   saved: SavedAddress[];
   current?: AddressInput;
-  /** Тарифы этого отправления до города (из общего кэша оформления) */
-  quoteFor: (cityCode: number) => Promise<Quote[] | undefined>;
+  /** Тарифы этого отправления до города (из общего кэша оформления); null — СДЭК не ответил */
+  quoteFor: (cityCode: number) => Promise<Quote[] | null | undefined>;
   onClose: () => void;
   onPick: (a: AddressInput) => void;
   onDelete: (id: string) => void;
@@ -438,7 +454,7 @@ function CourierForm({
         </div>
         <label className={`${c.formField} ${c.formGrow}`}>
           <span>Комментарий курьеру</span>
-          <textarea className={c.formArea} value={form.comment} onChange={set('comment')} maxLength={500} />
+          <textarea className={c.formArea} value={form.comment} onChange={set('comment')} maxLength={COURIER_COMMENT_MAX} />
           {errors.comment && <span className={c.fieldError}>{errors.comment}</span>}
         </label>
       </div>
@@ -469,7 +485,7 @@ function PointPicker({
 }: {
   start: { city: City; point?: string };
   mapKey: string | null;
-  quoteFor: (cityCode: number) => Promise<Quote[] | undefined>;
+  quoteFor: (cityCode: number) => Promise<Quote[] | null | undefined>;
   onBack: () => void;
   onPick: (a: AddressInput) => Promise<void>;
 }) {
@@ -479,7 +495,10 @@ function PointPicker({
   const [city, setCity] = useState<City>(start.city);
   const [cityOpen, setCityOpen] = useState(false);
   const [points, setPoints] = useState<Point[] | null>(null);
-  const [quote, setQuote] = useState<Quote | null | undefined>(undefined);
+  // undefined — считается, null — СДЭК сюда не доставляет, 'failed' — не ответил
+  const [quote, setQuote] = useState<Quote | null | undefined | 'failed'>(undefined);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [q, setQ] = useState('');
   const [open, setOpen] = useState<string | null>(start.point ?? null);
   const [busy, setBusy] = useState(false);
@@ -489,17 +508,22 @@ function PointPicker({
   useEffect(() => {
     let stop = false;
     setPoints(null);
+    setFailed(false);
     setQuote(undefined);
     api<Point[]>(`/delivery/points?cityCode=${city.code}`)
       .then((p) => !stop && setPoints(p))
-      .catch(() => !stop && setPoints([]));
+      .catch(() => {
+        if (stop) return;
+        setPoints([]);
+        setFailed(true);
+      });
     quoteFor(city.code)
-      .then((list) => !stop && setQuote(list?.find((x) => x.type === 'pvz') ?? null))
-      .catch(() => !stop && setQuote(null));
+      .then((list) => !stop && setQuote(list ? (list.find((x) => x.type === 'pvz') ?? null) : 'failed'))
+      .catch(() => !stop && setQuote('failed'));
     return () => {
       stop = true;
     };
-  }, [city, quoteFor]);
+  }, [city, quoteFor, attempt]);
 
   const shown = useMemo(() => (points ?? []).filter((p) => !q.trim() || `${p.name} ${p.address}`.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 100), [points, q]);
   const point = points?.find((p) => p.code === open) ?? null;
@@ -509,6 +533,9 @@ function PointPicker({
     await onPick({ type: 'pvz', cityCode: city.code, city: city.city, pvzCode: p.code, pvzAddress: p.address });
     setBusy(false);
   };
+
+  const price = quote === 'failed' ? 'уточним при оформлении' : quote ? formatRub(quote.price) : quote === null ? 'недоступно' : '…';
+  const dated = quote && quote !== 'failed' ? quote : null;
 
   // «Пн-Пт 09:00-21:00, Сб-Вс 10:00-18:00» → по строке на интервал
   const hours = (w: string) => w.split(/[,;]\s*/).filter(Boolean);
@@ -567,11 +594,11 @@ function PointPicker({
                 <h3>{point.address}</h3>
                 <dl>
                   <dd>
-                    Стоимость — <b>{quote ? formatRub(quote.price) : quote === null ? 'недоступно' : '…'}</b>
+                    Стоимость — <b>{price}</b>
                   </dd>
-                  {quote && (
+                  {dated && (
                     <dd>
-                      Дата доставки — <b>{deliveryDates(quote)}</b>
+                      Дата доставки — <b>{deliveryDates(dated)}</b>
                     </dd>
                   )}
                 </dl>
@@ -618,6 +645,13 @@ function PointPicker({
             <div className={c.shopList} role="listbox" aria-label="Пункты выдачи">
               {points === null ? (
                 <p className={c.shopsMsg}>Загружаем пункты выдачи…</p>
+              ) : failed ? (
+                <p className={c.shopsMsg} role="status">
+                  СДЭК не ответил, список пунктов не загрузился.{' '}
+                  <button type="button" className={c.linkBtn} onClick={() => setAttempt((n) => n + 1)}>
+                    Загрузить ещё раз
+                  </button>
+                </p>
               ) : points.length === 0 ? (
                 <p className={c.shopsMsg}>В городе {city.city} нет пунктов выдачи СДЭК — выберите другой город или курьера.</p>
               ) : shown.length === 0 ? (
@@ -627,8 +661,8 @@ function PointPicker({
                   <button key={p.code} type="button" role="option" aria-selected={p.code === open} className={p.code === start.point ? c.shopItemOn : c.shopItem} onClick={() => setOpen(p.code)}>
                     <span className={c.shopBrand}>СДЭК</span>
                     <span className={c.shopAddr}>{p.address}</span>
-                    <span className={c.shopInfo}>стоимость - {quote ? formatRub(quote.price) : quote === null ? 'недоступно' : '…'}</span>
-                    {quote && <span className={c.shopInfo}>дата доставки - {deliveryDates(quote)}</span>}
+                    <span className={c.shopInfo}>стоимость - {price}</span>
+                    {dated && <span className={c.shopInfo}>дата доставки - {deliveryDates(dated)}</span>}
                   </button>
                 ))
               )}

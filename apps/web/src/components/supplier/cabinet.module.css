@@ -185,6 +185,9 @@
 }
 .b_s_cancelled,
 .b_s_rejected,
+.b_s_returning,
+.b_s_returned,
+.b_s_lost,
 .b_not_connected {
   background: #fbebeb;
   color: var(--c-error);
@@ -204,6 +207,9 @@
   display: flex;
   justify-content: space-between;
   gap: 12px;
+}
+.events li > span:last-child {
+  flex: none;
 }
 .neg {
   color: var(--c-error);
@@ -388,7 +394,7 @@
 }
 .sup .b_s_packed {
   background: rgba(169, 182, 137, 0.3);
-  color: #5b6b63;
+  color: #45534c;
 }
 .sup .b_draft,
 .sup .b_hidden {
@@ -400,6 +406,9 @@
 .sup .b_failed,
 .sup .b_s_cancelled,
 .sup .b_s_rejected,
+.sup .b_s_returning,
+.sup .b_s_returned,
+.sup .b_s_lost,
 .sup .b_not_connected {
   background: #fbebeb;
   color: var(--c-error);

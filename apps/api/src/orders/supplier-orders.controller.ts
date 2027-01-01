@@ -1,5 +1,5 @@
 import { BadRequestException, Body, Controller, Get, Header, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
-import { payoutDetailsSchema, shipmentRejectSchema, type PayoutDetailsInput, type ShipmentRejectInput } from '@aesculap/shared';
+import { payoutDetailsSchema, reasonSchema, returnApproveSchema, shipmentRejectSchema, type PayoutDetailsInput, type ReturnApproveInput, type ShipmentRejectInput } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import type { Response } from 'express';
 import { z } from 'zod';
@@ -10,10 +10,10 @@ import { PrismaService } from '../common/prisma.service';
 import { ZodPipe } from '../common/zod.pipe';
 import { CurrentSupplier, SupplierAccess, type SupplierContext } from '../suppliers/supplier.guard';
 import { PayoutRegistryService } from './payout-registry.service';
+import { ReturnsService } from './returns.service';
 import { SupplierOrdersService } from './supplier-orders.service';
 import { MAX_PRINT, SupplierPrintService } from './supplier-print.service';
 
-const optionalReason = z.object({ reason: z.string().trim().max(500).optional() });
 const modeSchema = z.object({ mode: z.enum(['split', 'registry']), reason: z.string().trim().min(5, 'Опишите причину').max(500) });
 const printSchema = z.object({
   ids: z.array(z.string().uuid('Неверный id отправления')).min(1, 'Выберите отправления').max(MAX_PRINT, `Не больше ${MAX_PRINT} отправлений за раз`),
@@ -25,6 +25,7 @@ const activateSchema = z.object({ accountId: z.string().trim().min(3, 'Укаж�
 export class SupplierOrdersController {
   constructor(
     private readonly svc: SupplierOrdersService,
+    private readonly returns: ReturnsService,
     private readonly print: SupplierPrintService,
   ) {}
 
@@ -103,18 +104,33 @@ export class SupplierOrdersController {
     return new StreamableFile(doc.pdf);
   }
 
+  /** Согласие на возврат: как и куда покупателю отправить вещь */
   @Post('returns/:id/approve')
   @SupplierAccess('owner', 'warehouse')
   @HttpCode(200)
-  approveReturn(@CurrentSupplier() ctx: SupplierContext, @Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: User) {
-    return this.svc.decideReturn(ctx.supplier, id, true, undefined, user);
+  async approveReturn(@CurrentSupplier() ctx: SupplierContext, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(returnApproveSchema)) body: ReturnApproveInput, @CurrentUser() user: User) {
+    return this.svc.detail(ctx.supplier, (await this.returns.approve({ supplierId: ctx.supplier.id, actor: user }, id, body)).id);
   }
 
   @Post('returns/:id/reject')
   @SupplierAccess('owner', 'warehouse')
   @HttpCode(200)
-  rejectReturn(@CurrentSupplier() ctx: SupplierContext, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(optionalReason)) body: { reason?: string }, @CurrentUser() user: User) {
-    return this.svc.decideReturn(ctx.supplier, id, false, body.reason, user);
+  async rejectReturn(@CurrentSupplier() ctx: SupplierContext, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(reasonSchema)) body: { reason: string }, @CurrentUser() user: User) {
+    return this.svc.detail(ctx.supplier, (await this.returns.reject({ supplierId: ctx.supplier.id, actor: user }, id, body.reason)).id);
+  }
+
+  @Post('returns/:id/received')
+  @SupplierAccess('owner', 'warehouse')
+  @HttpCode(200)
+  async returnReceived(@CurrentSupplier() ctx: SupplierContext, @Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: User) {
+    return this.svc.detail(ctx.supplier, (await this.returns.received({ supplierId: ctx.supplier.id, actor: user }, id)).id);
+  }
+
+  @Post('returns/:id/refund')
+  @SupplierAccess('owner', 'warehouse')
+  @HttpCode(200)
+  async refundReturn(@CurrentSupplier() ctx: SupplierContext, @Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: User) {
+    return this.svc.detail(ctx.supplier, (await this.returns.refund({ supplierId: ctx.supplier.id, actor: user }, id)).id);
   }
 
   @Get('payouts')

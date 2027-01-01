@@ -135,12 +135,12 @@ describe('поиск: синонимы, опечатки, журнал пуст�
     await prisma.supplier.update({ where: { id: supplierId }, data: { shipDays: 2 } });
     const p = await product('Костюм «Хирург»', 'kostyumy', { weightG: 2500 });
     const url = `/api/catalog/products/${p.slug}/delivery`;
-    // Гость без выбора — Москва; офлайн-СДЭК: Москва → Москва 200 ₽ + 40 ₽ за каждый кг сверх первого (2,5 кг → 3 кг)
+    // Гость без выбора — Москва; офлайн-СДЭК: Москва → Москва 200 ₽ + 40 ₽ за каждый кг сверх первого (2,5 кг → 3 кг) + страховка 0,8 % от 3000 ₽
     let r = (await anon().get(url)).body;
     expect(r.city).toEqual({ code: 44, name: 'Москва', source: 'default' });
     expect(r.from).toBe('Москва');
-    expect(r.pvz).toEqual({ price: 28000, periodMin: 3, periodMax: 4 });
-    expect(r.courier).toEqual({ price: 42500, periodMin: 3, periodMax: 4 });
+    expect(r.pvz).toEqual({ price: 30400, periodMin: 3, periodMax: 4 });
+    expect(r.courier).toEqual({ price: 44900, periodMin: 3, periodMax: 4 });
     expect([r.periodMin, r.periodMax]).toEqual([3, 4]);
 
     // Запомненный в браузере город
@@ -159,7 +159,7 @@ describe('поиск: синонимы, опечатки, журнал пуст�
 
     // Кэш на час по (склад, город, вес)
     const redis = app.get(RedisService).client;
-    const keys = await redis.keys('dlv:*:estimate:44:44:2500');
+    const keys = await redis.keys('dlv:*:estimate:44:44:2500:300000');
     expect(keys).toHaveLength(1);
     const ttl = await redis.ttl(keys[0]);
     expect(ttl).toBeGreaterThan(3500);

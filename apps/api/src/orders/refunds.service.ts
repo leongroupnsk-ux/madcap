@@ -1,12 +1,14 @@
 import { ConflictException, Inject, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { formatRub } from '@aesculap/shared';
-import { Prisma, type Refund } from '@prisma/client';
+import { Prisma, type Refund, type ReturnStatus } from '@prisma/client';
 import { AlertService } from '../common/alert.service';
 import { ExternalRefused, ExternalUnavailable, OUTAGE_STREAK, reasonOf } from '../common/external';
 import { JobsService } from '../common/jobs.service';
 import { PrismaService } from '../common/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PAYMENTS_PROVIDER, type CreateRefund, type ListedRefund, type PaymentsProvider, type RefundState } from '../payments/payments.provider';
+import { OPEN_RETURNS, returnTerms } from './return-view';
+import { ShipmentNewsService } from './shipment-news.service';
 
 const MIN = 60_000;
 /** ЮKassa помнит ключ идемпотентности 24 часа; час — запас на расхождение часов и долгий запрос */
@@ -35,8 +37,11 @@ type StoredRequest = {
   lines: Line[];
   /** Строка «возврат» в выплатах поставщика, которую надо добавить, когда платёжка примет возврат */
   payout: PayoutRow | null;
-  /** Заявка покупателя, которую закрыл этот возврат: при отказе она откроется снова */
+  /** Заявка покупателя, которую закрыл этот возврат: при отказе она откроется на том же шаге, где была */
   returnId?: string;
+  returnFrom?: ReturnStatus;
+  /** Событие «деньги возвращаются» в истории: по нему письмо узнаёт сумму, а при отказе платёжки оно неправда */
+  eventId?: string;
   /** Возвраты из кабинета, о которых сотрудник сказал: они за другое */
   unrelated?: string[];
 };
@@ -54,6 +59,8 @@ export type RefundPlan = {
   lines?: Line[];
   payout?: PayoutRow;
   returnId?: string;
+  returnFrom?: ReturnStatus;
+  eventId?: string;
 };
 
 /** done — деньги возвращены или платёжка приняла возврат; waiting — будет повтор; refused — отказ, решение отменено */
@@ -67,6 +74,8 @@ export const OWN_REFUNDS = { status: { not: 'canceled' }, NOT: { idempotenceKey:
 /** Доставка уже возвращена: в одном из возвратов сумма больше стоимости товаров */
 export const deliveryReturned = (refunds: { amount: number; goodsAmount: number }[]) => refunds.some((r) => r.amount > r.goodsAmount);
 /** Что возвращали — из сохранённого запроса; у завершённого возврата остаётся только это */
+/** Что остаётся от запроса после успеха: состав и событие, без адреса и телефона покупателя */
+const kept = (r: StoredRequest) => ({ lines: r.lines, ...(r.eventId ? { eventId: r.eventId } : {}) });
 export const refundLines = (r: { request: Prisma.JsonValue }) => (r.request as { lines?: Line[] } | null)?.lines ?? [];
 
 /**
@@ -84,6 +93,7 @@ export class RefundsService implements OnApplicationBootstrap {
     private readonly alerts: AlertService,
     private readonly jobs: JobsService,
     private readonly notifications: NotificationsService,
+    private readonly news: ShipmentNewsService,
   ) {}
 
   async onApplicationBootstrap() {
@@ -106,7 +116,7 @@ export class RefundsService implements OnApplicationBootstrap {
     // Отменить отправление уже нельзя, поэтому строка выплат пишется сразу: иначе в реестр попала бы продажа без возврата
     const payoutNow = p.payout && !reversible(p.key);
     if (payoutNow) await tx.payout.create({ data: { ...p.payout!, kind: 'refund' } });
-    const request: StoredRequest = { input: p.input, lines: p.lines ?? [], payout: payoutNow ? null : (p.payout ?? null), ...(p.returnId ? { returnId: p.returnId } : {}) };
+    const request: StoredRequest = { input: p.input, lines: p.lines ?? [], payout: payoutNow ? null : (p.payout ?? null), ...(p.returnId ? { returnId: p.returnId } : {}), ...(p.returnFrom ? { returnFrom: p.returnFrom } : {}), ...(p.eventId ? { eventId: p.eventId } : {}) };
     const data = {
       orderId: p.orderId, shipmentId: p.shipmentId, paymentId: p.input.paymentId, amount: p.amount, goodsAmount: p.goodsAmount, commission: p.commission,
       reason: p.reason, status: 'pending' as const, request: request as unknown as Prisma.InputJsonValue, nextAttemptAt: new Date(), lastError: null, attempts: 0, firstAttemptAt: null,
@@ -249,7 +259,7 @@ export class RefundsService implements OnApplicationBootstrap {
       const request = (await tx.refund.findUniqueOrThrow({ where: { id } })).request as unknown as StoredRequest | null;
       const done = await tx.refund.updateMany({
         where: { id, status: 'pending', lastError: HELD },
-        data: { status: 'succeeded', lastError: null, nextAttemptAt: null, request: request ? ({ lines: request.lines } as unknown as Prisma.InputJsonValue) : Prisma.DbNull },
+        data: { status: 'succeeded', lastError: null, nextAttemptAt: null, request: request ? (kept(request) as unknown as Prisma.InputJsonValue) : Prisma.DbNull },
       });
       if (!done.count) throw new ConflictException({ message: 'Состояние возврата изменилось — обновите страницу' });
       if (request?.payout) await tx.payout.create({ data: { ...request.payout, kind: 'refund' } });
@@ -271,7 +281,7 @@ export class RefundsService implements OnApplicationBootstrap {
           nextAttemptAt: succeeded ? null : new Date(Date.now() + 5 * MIN),
           // Принят, но деньги ещё не ушли: запрос храним до успеха — при отмене понадобится новая попытка. Потом нужен
           // только состав, без адреса и телефона покупателя
-          request: !request ? Prisma.DbNull : ((succeeded ? { lines: request.lines } : { ...request, payout: null }) as unknown as Prisma.InputJsonValue),
+          request: !request ? Prisma.DbNull : ((succeeded ? kept(request) : { ...request, payout: null }) as unknown as Prisma.InputJsonValue),
         },
       });
       if (request?.payout) await tx.payout.create({ data: { ...request.payout, kind: 'refund' } });
@@ -300,13 +310,17 @@ export class RefundsService implements OnApplicationBootstrap {
       if (request === undefined) return null;
       const s = r.shipmentId ? await tx.shipment.findUnique({ where: { id: r.shipmentId }, include: { order: true } }) : null;
       const closed = s?.status === 'cancelled' || s?.status === 'rejected';
-      if (request && (closed || !reversible(r.idempotenceKey))) {
+      const returnId = byRequest ? r.idempotenceKey.slice('return:'.length) : request?.returnId;
+      // Покупатель успел подать новую заявку, а открытой бывает одна: прежнюю не вернуть на её шаг. Деньги по ней уже
+      // решено отдать — пробуем дальше, как при отмене
+      const another = returnId ? await tx.returnRequest.count({ where: { shipmentId: r.shipmentId!, status: { in: OPEN_RETURNS }, id: { not: returnId } } }) : 0;
+      if (request && (closed || another || !reversible(r.idempotenceKey))) {
         const pause = REFUSED_MIN[Math.min(r.generation, REFUSED_MIN.length - 1)] * MIN;
         await tx.refund.update({
           where: { id: r.id },
           data: { generation: { increment: 1 }, providerRefundId: null, firstAttemptAt: null, lastError, nextAttemptAt: new Date(Date.now() + pause) },
         });
-        return { again: true, reopened: false, supplierId: null, number: '' };
+        return { again: true, reopened: false, eventId: null, supplierId: null, number: '' };
       }
       await tx.refund.update({ where: { id: r.id }, data: { status: 'canceled', providerRefundId: null, nextAttemptAt: null, lastError, request: Prisma.DbNull } });
       for (const l of request?.lines ?? []) await tx.shipmentItem.update({ where: { id: l.itemId }, data: { returnedQty: { decrement: l.qty } } });
@@ -314,29 +328,29 @@ export class RefundsService implements OnApplicationBootstrap {
       if (r.providerRefundId && s && r.goodsAmount > 0 && reversible(r.idempotenceKey)) {
         await tx.payout.create({ data: { shipmentId: s.id, supplierId: s.supplierId, kind: 'refund', amountGoods: r.goodsAmount, commission: r.commission, transferred: r.goodsAmount - r.commission, manual: s.order.settlement === 'registry' } });
       }
-      const returnId = byRequest ? r.idempotenceKey.slice('return:'.length) : request?.returnId;
-      const reopened = returnId ? await this.reopenReturn(tx, returnId) : false;
-      return { again: false, reopened, supplierId: s?.supplierId ?? null, number: s ? `${s.order.number}-${s.no}` : '' };
+      const told = await this.dropEvent(tx, request?.eventId);
+      if (returnId) await this.reopenReturn(tx, returnId, request?.returnFrom ?? (byRequest ? 'received' : 'requested'));
+      if (s) await this.syncOpenReturn(tx, s.id);
+      const event = s && (returnId || told) ? await tx.shipmentEvent.create({ data: { shipmentId: s.id, returnId, status: returnId ? 'return_reopened' : 'refund_refused', note: 'Платёжный сервис отклонил возврат денег', notifiedAt: told ? null : new Date() } }) : null;
+      return { again: false, reopened: Boolean(returnId), eventId: told ? event?.id : null, supplierId: s?.supplierId ?? null, number: s ? `${s.order.number}-${s.no}` : '' };
     });
     if (!after) return { result: 'waiting' };
     if (after.again) {
       await this.alert(r, `отклонён: ${reason}`, 'Покупателю деньги не вернулись. Устраните причину в кабинете ЮKassa: попытка повторится сама, сразу — кнопкой «Повторить» в карточке заказа.');
       return { result: 'waiting' };
     }
+    await this.news.announce(after.eventId);
     // Первая попытка из админки идёт при сотруднике — он видит отказ на экране. Остальные отказы заметить некому
     if (byRequest) {
-      const next = after.reopened
-        ? 'Деньги покупателю не ушли, его заявка снова ждёт решения поставщика. Если оформить возврат в карточке заказа, заявка закроется.'
-        : 'Деньги покупателю не ушли. У него уже открыта другая заявка, поэтому эта закрыта и решения поставщика не ждёт: оформите возврат этих вещей в карточке заказа.';
-      await this.alert(r, `отклонён: ${reason}`, next);
+      await this.alert(r, `отклонён: ${reason}`, 'Деньги покупателю не ушли, его заявка снова открыта. Если оформить возврат в карточке заказа, заявка закроется.');
     } else if (r.attempts > 0) {
       await this.alert(r, `отклонён: ${reason}`, 'Возврат отменён, деньги покупателю не ушли. Оформите его заново в карточке заказа.');
     }
     if (after.reopened && after.supplierId && r.attempts > 0) {
       await this.notifications
-        .notify(after.supplierId, 'order_overdue', {
+        .notify(after.supplierId, 'return', {
           title: `Возврат по заказу № ${after.number} не прошёл`,
-          body: 'Платёжный сервис отклонил возврат денег. Заявка покупателя снова ждёт вашего решения.',
+          body: 'Платёжный сервис отклонил возврат денег. Заявка покупателя снова открыта, поддержка уже знает.',
           link: `/supplier/orders/${r.shipmentId}`,
         })
         .catch((e: Error) => this.logger.error(`уведомление о возврате ${r.idempotenceKey}: ${e.message}`));
@@ -344,13 +358,30 @@ export class RefundsService implements OnApplicationBootstrap {
     return { result: 'refused', reason };
   }
 
-  /** Заявка снова ждёт решения. Если покупатель успел подать новую, прежняя закрывается: открытой бывает одна. */
-  private async reopenReturn(tx: Prisma.TransactionClient, id: string): Promise<boolean> {
-    const rr = await tx.returnRequest.findUnique({ where: { id } });
-    if (!rr) return false;
-    const another = await tx.returnRequest.count({ where: { shipmentId: rr.shipmentId, status: 'requested', id: { not: id } } });
-    await tx.returnRequest.update({ where: { id }, data: another ? { status: 'rejected', rejectReason: 'Рассматривается новая заявка' } : { status: 'requested', decidedAt: null } });
-    return !another;
+  /** «Деньги возвращаются» оказалось неправдой. Не успели сказать — событие исчезает; true — покупателю уже написали */
+  private async dropEvent(tx: Prisma.TransactionClient, id?: string): Promise<boolean> {
+    if (!id) return false;
+    const event = await tx.shipmentEvent.findUnique({ where: { id } });
+    if (event?.bySupport) await this.settlePartial(tx, event.shipmentId, false);
+    const gone = await tx.shipmentEvent.deleteMany({ where: { id, notifiedAt: null } });
+    return gone.count === 0;
+  }
+
+  /** Заявка снова открыта на том же шаге. «Отправлять не нужно» решали вместе с деньгами: способ ещё предстоит выбрать */
+  private async reopenReturn(tx: Prisma.TransactionClient, id: string, from: ReturnStatus) {
+    const { method } = await tx.returnRequest.findUniqueOrThrow({ where: { id }, select: { method: true } });
+    await tx.returnRequest.update({ where: { id }, data: { status: from, decidedAt: null, ...(method === 'keep' ? { method: null, address: null, note: null, approvedAt: null } : {}) } });
+  }
+
+  /** Сумма открытой заявки после возврата из карточки заказа или его отказа: доставку могли вернуть отдельно */
+  async syncOpenReturn(tx: Prisma.TransactionClient, shipmentId: string) {
+    const rr = await tx.returnRequest.findFirst({ where: { shipmentId, status: { in: OPEN_RETURNS } }, include: { shipment: { include: { items: true, refunds: { where: OWN_REFUNDS } } } } });
+    if (rr) await tx.returnRequest.update({ where: { id: rr.id }, data: returnTerms(rr, rr.shipment.items, deliveryReturned(rr.shipment.refunds)) });
+  }
+
+  /** Поддержка решила, что с деньгами за невручённую часть посылки; false — платёжка отказала, вопрос снова открыт */
+  async settlePartial(tx: Prisma.TransactionClient, shipmentId: string, done = true) {
+    await tx.shipmentEvent.updateMany({ where: { shipmentId, status: 'delivered_partial' }, data: { bySupport: done } });
   }
 
   private async orderNumber(r: Refund) {

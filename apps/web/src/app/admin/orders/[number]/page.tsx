@@ -1,18 +1,25 @@
 'use client';
 
-import { ORDER_STATUS_LABEL, SHIPMENT_STATUS_LABEL, cdekTrackUrl, formatRub, dateTimeRu } from '@aesculap/shared';
+import {
+  OPEN_RETURN, ORDER_STATUS_LABEL, RETURN_KIND_LABEL, RETURN_METHOD_LABEL, RETURN_STATUS_LABEL, SHIPMENT_EVENT_LABEL, SHIPMENT_STATUS_LABEL, cdekTrackUrl, dateRu, dateTimeRu, formatRub, sellerFault, type ReturnKind, type ReturnMethod,
+} from '@aesculap/shared';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useState, useRef } from 'react';
 import s from '@/components/admin/admin.module.css';
+import { ApproveReturn } from '@/components/returns/ApproveReturn';
 import { Alert, Button, Field, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 
 type Item = { id: string; title: string; sku: string; size: string; color: string; price: number; qty: number; returnedQty: number; image: string | null };
+type ReturnRow = {
+  id: string; status: string; kind: ReturnKind; amount: number; withDelivery: boolean; reason: string; rejectReason: string | null; disputeReason: string | null; method: ReturnMethod | null; address: string | null; note: string | null;
+  trackNo: string | null; createdAt: string; sentAt: string | null; receivedAt: string | null; moneyUntil: string; canReceive: boolean; items: { itemId: string; qty: number; title: string }[];
+};
 type Shipment = {
-  no: number; supplier: string; status: string; deliveryType: string; address: string; trackNo: string | null; cdekUuid: string | null; goodsTotal: number; deliveryPrice: number; commission: number;
+  no: number; supplier: string; status: string; deliveryType: string; address: string; entrance: string | null; comment: string | null; shipBy: string | null; handedOver: boolean; partialOpen: boolean; returnAddress: string; trackNo: string | null; cdekUuid: string | null; goodsTotal: number; deliveryPrice: number; commission: number;
   items: Item[]; events: { status: string; note: string | null; at: string }[]; payouts: { kind: string; amountGoods: number; commission: number; transferred: number; createdAt: string }[];
-  returns: { status: string; amount: number; reason: string }[];
+  returns: ReturnRow[];
 };
 type Order = {
   number: string; status: string; paymentStatus: string; paymentId: string | null; paymentMethod: string | null; settlement: 'split' | 'registry'; createdAt: string; paidAt: string | null; expiresAt: string; cancelReason: string | null;
@@ -28,8 +35,15 @@ const refundState = (r: Order['refunds'][number]) => {
   if (r.held) return `${r.lastError}.`;
   return `${r.lastError ?? 'отправляется'}${r.nextAttemptAt ? ` · следующая попытка ${when(r.nextAttemptAt)}` : ''}`;
 };
-const EVENT_LABEL: Record<string, string> = { ...SHIPMENT_STATUS_LABEL, refund_manual: 'Возврат от поддержки', track: 'Трек-номер', return_requested: 'Запрошен возврат', return_approved: 'Возврат принят', return_rejected: 'Возврат отклонён' };
 const CLOSED = ['delivered', 'cancelled', 'rejected', 'awaiting_payment'];
+
+/** Что при отмене будет с самой посылкой */
+const aboutParcel = (sh: Shipment) => {
+  if (sh.status === 'lost') return 'Возмещение за утраченную посылку оформите в личном кабинете СДЭК.';
+  if (['returning', 'returned'].includes(sh.status)) return 'Посылку СДЭК возвращает поставщику сам.';
+  if (sh.handedOver) return 'Посылка уже у СДЭК: её возврат поставщику оформите в личном кабинете СДЭК, сама она не вернётся.';
+  return 'Накладная СДЭК, если она есть, удалится сама.';
+};
 
 /** Карточка заказа для поддержки (ТЗ §8): всё о заказе, ручная отмена и возврат, перечитывание платежа. */
 export default function AdminOrderPage() {
@@ -38,6 +52,9 @@ export default function AdminOrderPage() {
   const [error, setError] = useState<string | null>(null);
   const [cancel, setCancel] = useState<{ no: number; reason: string } | null>(null);
   const [refund, setRefund] = useState<{ no: number; qty: Record<string, number>; withDelivery: boolean; reason: string } | null>(null);
+  const [approve, setApprove] = useState<{ r: ReturnRow; address: string } | null>(null);
+  /** Отказ или деньги по заявке на возврат */
+  const [decide, setDecide] = useState<{ r: ReturnRow; no: number; refund: boolean; reason: string; withDelivery: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   // Номер формы возврата держим, пока сервер не подтвердил итог: если ответ потерялся, та же форма не вернёт деньги дважды
   const forms = useRef(new Map<number, string>());
@@ -126,6 +143,8 @@ export default function AdminOrderPage() {
               </div>
               <p className={s.muted}>
                 {sh.deliveryType === 'pvz' ? 'ПВЗ' : 'Курьер'} · {sh.address}
+                {sh.entrance && `, ${sh.entrance}`}
+                {sh.comment && ` · комментарий: ${sh.comment}`}
                 {sh.trackNo && (
                   <>
                     {' · трек '}
@@ -136,6 +155,59 @@ export default function AdminOrderPage() {
                 )}
                 {sh.cdekUuid && ` · uuid СДЭК ${sh.cdekUuid}`}
               </p>
+              {sh.shipBy && <p className={new Date(sh.shipBy) < new Date() ? s.neg : s.muted}>Поставщик должен сдать посылку в СДЭК до {dateRu(sh.shipBy)}</p>}
+              {sh.partialOpen && (
+                <div className={s.notice} style={{ marginTop: 10 }}>
+                  <b>Вручена часть вещей</b>
+                  <div>Остальное едет обратно к поставщику. Уточните у покупателя, что он не забрал, и верните за это деньги кнопкой «Возврат». Если возвращать нечего, закройте вопрос.</div>
+                  <div className={s.actions} style={{ marginTop: 8 }}>
+                    <Button variant="outline" disabled={busy} onClick={() => run(() => api<Order>(`/admin/orders/${o.number}/shipments/${sh.no}/partial-settled`, {}))}>
+                      Вопрос решён
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {sh.returns.map((r) => (
+                <div key={r.id} className={s.notice} style={{ marginTop: 10 }}>
+                  <b>
+                    Возврат · {formatRub(r.amount)}
+                    {r.withDelivery && ' вместе с доставкой'} · {RETURN_STATUS_LABEL[r.status]}
+                  </b>
+                  <div>
+                    {when(r.createdAt)} · {RETURN_KIND_LABEL[r.kind]} · {r.items.map((x) => `${x.title} × ${x.qty}`).join(', ')}
+                  </div>
+                  <div>Покупатель: {r.reason}</div>
+                  {r.method && (
+                    <div>
+                      {RETURN_METHOD_LABEL[r.method]}
+                      {r.address && `: ${r.address}`}
+                      {r.trackNo && ` · трек ${r.trackNo}`}
+                    </div>
+                  )}
+                  {r.rejectReason && <div>Отказ: {r.rejectReason}</div>}
+                  {r.disputeReason && r.status === 'disputed' && <div className={s.neg}>{r.disputeReason}</div>}
+                  {OPEN_RETURN.includes(r.status) && (
+                    <>
+                      <div>
+                        {r.receivedAt ? 'Вещь у поставщика' : r.sentAt ? 'Вещь в пути к поставщику' : 'Вещь у покупателя'}. {new Date(r.moneyUntil) > new Date() ? `По закону деньги нужно вернуть до ${dateRu(r.moneyUntil)}.` : `Законный срок возврата денег прошёл ${dateRu(r.moneyUntil)}.`}
+                      </div>
+                      <div className={s.actions} style={{ marginTop: 8 }}>
+                        <Button disabled={busy} onClick={() => (setError(null), setDecide({ r, no: sh.no, refund: true, reason: '', withDelivery: r.withDelivery }))}>
+                          Вернуть деньги
+                        </Button>
+                        {['requested', 'disputed'].includes(r.status) && !r.sentAt && !r.receivedAt && (
+                          <Button variant="outline" disabled={busy} onClick={() => (setError(null), setApprove({ r, address: sh.returnAddress }))}>
+                            Согласовать отправку
+                          </Button>
+                        )}
+                        <Button variant="ghost" disabled={busy} onClick={() => (setError(null), setDecide({ r, no: sh.no, refund: false, reason: '', withDelivery: false }))}>
+                          Отказать
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              ))}
               <table className={s.table}>
                 <tbody>
                   {sh.items.map((i) => (
@@ -161,7 +233,7 @@ export default function AdminOrderPage() {
                 {sh.events.map((e, n) => (
                   <li key={n}>
                     <span>
-                      {EVENT_LABEL[e.status] ?? e.status}
+                      {SHIPMENT_EVENT_LABEL[e.status] ?? e.status}
                       {e.note && <span className={s.muted}> · {e.note}</span>}
                     </span>
                     <span className={s.muted}>{when(e.at)}</span>
@@ -255,13 +327,63 @@ export default function AdminOrderPage() {
       {cancel && (
         <Modal eyebrow={`Отправление ${cancel.no}`} title="Отменить с возвратом денег" onClose={() => setCancel(null)}>
           <p className={s.muted} style={{ marginBottom: 12 }}>
-            Покупателю вернутся деньги за товары и доставку. Если посылка уже у СДЭК, отмену заказа в СДЭК и возврат посылки оформите в личном кабинете СДЭК.
+            Покупателю вернутся деньги за товары и доставку.{' '}
+            {aboutParcel(o.shipments.find((x) => x.no === cancel.no)!)}
           </p>
           <Field label="Причина" value={cancel.reason} onChange={(e) => setCancel({ ...cancel, reason: e.target.value })} />
           {error && <Alert tone="error">{error}</Alert>}
           <div style={{ marginTop: 12 }}>
-            <Button disabled={busy || cancel.reason.trim().length < 3} onClick={async () => (await run(() => api<Order>(`/admin/orders/${o.number}/shipments/${cancel.no}/cancel`, { reason: cancel.reason }))) && setCancel(null)}>
+            <Button disabled={busy || cancel.reason.trim().length < 3} onClick={async () => (await run(() => api<Order>(`/admin/orders/${o.number}/shipments/${cancel.no}/cancel`, { reason: cancel.reason, handedOver: o.shipments.find((x) => x.no === cancel.no)!.handedOver }))) && setCancel(null)}>
               Отменить отправление
+            </Button>
+          </div>
+        </Modal>
+      )}
+
+      {approve && (
+        <ApproveReturn
+          r={approve.r}
+          address={approve.address}
+          busy={busy}
+          error={error}
+          onClose={() => setApprove(null)}
+          onSubmit={async (body) => {
+            if (await run(() => api<Order>(`/admin/orders/${o.number}/returns/${approve.r.id}/approve`, body))) setApprove(null);
+          }}
+        />
+      )}
+
+      {decide && (
+        <Modal eyebrow={`Отправление ${decide.no}`} title={decide.refund ? 'Вернуть деньги' : 'Отказать в возврате'} onClose={() => setDecide(null)}>
+          {decide.refund ? (
+            <>
+              <p className={s.muted} style={{ marginBottom: 12 }}>
+                Вещи: {decide.r.items.map((x) => `${x.title} × ${x.qty}`).join(', ')}. Решение окончательное, даже если вещь ещё в пути.
+              </p>
+              <label style={{ display: 'flex', gap: 8, fontSize: 14 }}>
+                <input type="checkbox" checked={decide.withDelivery} onChange={(e) => setDecide({ ...decide, withDelivery: e.target.checked })} />
+                Вернуть и доставку заказа ({formatRub(o.shipments.find((x) => x.no === decide.no)!.deliveryPrice)})
+              </label>
+            </>
+          ) : (
+            <>
+              <p className={s.muted} style={{ marginBottom: 12 }}>
+                {sellerFault(decide.r.kind) ? 'Основание для отказа: брака нет или он появился по вине покупателя.' : 'Основание для отказа: вещь носили или она потеряла товарный вид. Отсутствие бирки основанием не считается.'} Решение поддержки
+                покупатель оспорить на сайте не сможет.{(decide.r.sentAt || decide.r.receivedAt) && ` Вещь ${decide.r.receivedAt ? 'у поставщика' : 'в пути к поставщику'}: мы напишем ему, что её нужно вернуть покупателю.`}
+              </p>
+              <Field label="Причина для покупателя" value={decide.reason} onChange={(e) => setDecide({ ...decide, reason: e.target.value })} maxLength={500} />
+            </>
+          )}
+          {error && <Alert tone="error">{error}</Alert>}
+          <div style={{ marginTop: 12 }}>
+            <Button
+              disabled={busy || (!decide.refund && decide.reason.trim().length < 3)}
+              onClick={async () => {
+                const path = `/admin/orders/${o.number}/returns/${decide.r.id}`;
+                if (await run(() => (decide.refund ? api<Order>(`${path}/refund`, { withDelivery: decide.withDelivery }) : api<Order>(`${path}/reject`, { reason: decide.reason })))) setDecide(null);
+              }}
+            >
+              {decide.refund ? 'Вернуть деньги' : 'Отказать'}
             </Button>
           </div>
         </Modal>

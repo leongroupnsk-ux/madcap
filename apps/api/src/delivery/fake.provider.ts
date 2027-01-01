@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ShipmentStatus } from '@prisma/client';
-import type { City, CreateDeliveryOrder, DeliveryOrderCheck, DeliveryOrderState, DeliveryProvider, Parcel, Point, Quote } from './delivery.provider';
+import type { City, CreateDeliveryOrder, DeliveryOrderCheck, DeliveryOrderRemoval, DeliveryOrderState, DeliveryProvider, Parcel, Point, Quote } from './delivery.provider';
 
 const CITIES: (City & { lat: number; lon: number; zone: number })[] = [
   { code: 44, city: 'Москва', region: 'Москва', lat: 55.75, lon: 37.62, zone: 0 },
@@ -13,7 +13,7 @@ const CITIES: (City & { lat: number; lon: number; zone: number })[] = [
 const STREETS = ['ул. Ленина, 12', 'пр-т Мира, 45', 'ул. Садовая, 7'];
 const FLOW: { code: string; name: string; status: ShipmentStatus | null }[] = [
   { code: 'CREATED', name: 'Создан', status: null },
-  { code: 'RECEIVED_AT_SHIPMENT_WAREHOUSE', name: 'Принят на склад отправителя', status: 'in_transit' },
+  { code: 'RECEIVED_AT_SHIPMENT_WAREHOUSE', name: 'Принят на склад отправителя', status: 'handed_over' },
   { code: 'SENT_TO_RECIPIENT_CITY', name: 'Отправлен в г. получателя', status: 'in_transit' },
   { code: 'ACCEPTED_AT_PICK_UP_POINT', name: 'Принят на склад до востребования', status: 'ready_for_pickup' },
   { code: 'DELIVERED', name: 'Вручен', status: 'delivered' },
@@ -76,7 +76,9 @@ export class FakeDeliveryProvider implements DeliveryProvider {
     if (!a || !b) return [];
     const zone = Math.abs(a.zone - b.zone) + (a.code === b.code ? 0 : 1);
     const kg = Math.max(1, Math.ceil(parcel.weightG / 1000));
-    const pvz = 200 + zone * 90 + (kg - 1) * 40;
+    // Страховой сбор: 0,8 % объявленной ценности — примерно как в договорах СДЭК
+    const insurance = Math.ceil((parcel.value * 0.008) / 100);
+    const pvz = 200 + zone * 90 + (kg - 1) * 40 + insurance;
     const days = 1 + zone * 2;
     return [
       { type: 'pvz', tariffCode: 136, price: pvz * 100, periodMin: days, periodMax: days + 1 },
@@ -94,12 +96,21 @@ export class FakeDeliveryProvider implements DeliveryProvider {
     return { state: 'ok' };
   }
 
+  async deleteOrder(uuid: string): Promise<DeliveryOrderRemoval> {
+    const o = this.orders.get(uuid);
+    // Шаг 0 — «создан», на первом опросе его и увидели; дальше посылка уже у СДЭК
+    if (o && o.step > 1) return 'taken';
+    this.orders.delete(uuid);
+    return 'removed';
+  }
+
   async findOrder(number: string): Promise<string | null> {
     return [...this.orders].find(([, o]) => o.number === number)?.[0] ?? null;
   }
 
   async getOrder(uuid: string): Promise<DeliveryOrderState> {
     const o = this.orders.get(uuid);
+    // Процесс перезапустили — заказы в памяти пропали: статус неизвестен, но это не «удалён»
     if (!o) return { trackNo: null, statusCode: null, status: null, statusName: null };
     const s = FLOW[Math.min(o.step, FLOW.length - 1)];
     o.step++;

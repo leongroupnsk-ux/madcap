@@ -1,6 +1,6 @@
 'use client';
 
-import { ORDER_STATUS_LABEL, REVIEW_STATUS_LABEL, RETURN_DAYS, SHIPMENT_FLOW, SHIPMENT_STATUS_LABEL, cdekTrackUrl, dateRu, formatRub, mskParts, timeRu } from '@aesculap/shared';
+import { ORDER_STATUS_LABEL, REVIEW_STATUS_LABEL, RETURN_DAYS, SHIPMENT_FLOW, SHIPMENT_STATUS_LABEL, UNDELIVERED_SHIPMENT, cdekTrackUrl, dateRu, formatRub, mskParts, timeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -9,11 +9,16 @@ import { Alert, Button, Field, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 import { addToCart } from '@/lib/cart';
 import o from '@/components/shop/order.module.css';
+import { ReturnCard, ReturnForm, type ReturnRow } from './Returns';
 
 type Item = { id: string; variantId: string | null; slug: string | null; title: string; brand: string; size: string; heightRange: string | null; color: string; price: number; qty: number; returnedQty: number; image: string | null };
-type Shipment = {
+export type Shipment = {
   no: number; supplier: string; status: string; deliveryType: 'pvz' | 'courier'; address: string; deliveryPrice: number; eta: string | null; trackNo: string | null; goodsTotal: number;
-  rejectReason: string | null; canReturn: boolean; returns: { id: string; status: string; amount: number; reason: string; rejectReason: string | null }[];
+  /** До какого дня посылка ждёт в пункте выдачи */
+  keepUntil: string | null;
+  /** До какого дня можно вернуть вещь: не подошла / брак; null — возврат сейчас не оформить */
+  returnUntil: { fit: string; defect: string } | null;
+  rejectReason: string | null; returns: ReturnRow[];
   events: { status: string; note: string | null; at: string }[]; items: Item[];
 };
 export type OrderData = {
@@ -32,11 +37,12 @@ const date = (d: string | null, time = false) => {
 export function orderLabel(o: { status: string; shipments: { status: string }[] }) {
   if (o.status !== 'paid') return ORDER_STATUS_LABEL[o.status] ?? o.status;
   const live = o.shipments.filter((s) => !['cancelled', 'rejected'].includes(s.status));
-  if (live.length && live.every((s) => s.status === 'delivered')) return 'Доставлен';
-  if (live.some((s) => ['handed_over', 'in_transit', 'ready_for_pickup'].includes(s.status))) return 'В доставке';
+  const way = live.filter((s) => !UNDELIVERED_SHIPMENT.includes(s.status));
+  if (live.length && !way.length) return 'Не вручён';
+  if (way.length && way.every((s) => s.status === 'delivered')) return way.length < live.length ? 'Доставлен частично' : 'Доставлен';
+  if (way.some((s) => ['handed_over', 'in_transit', 'ready_for_pickup'].includes(s.status))) return 'В доставке';
   return 'Оплачен';
 }
-const RETURN_LABEL: Record<string, string> = { requested: 'Возврат на рассмотрении', approved: 'Возврат принят, деньги возвращаются', rejected: 'Возврат отклонён' };
 
 /** Детали заказа покупателя (ТЗ §6.6). */
 export function OrderView({ initial }: { initial: OrderData }) {
@@ -44,8 +50,6 @@ export function OrderView({ initial }: { initial: OrderData }) {
   const [order, setOrder] = useState(initial);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [ret, setRet] = useState<Shipment | null>(null);
-  const [retQty, setRetQty] = useState<Record<string, number>>({});
-  const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // Отзывы: товары из доставленных отправлений, на которые можно написать отзыв, и уже написанные
@@ -71,8 +75,9 @@ export function OrderView({ initial }: { initial: OrderData }) {
     }
   };
 
+  const call = (path: string, body: object) => run(() => api<OrderData>(path, body));
   const label = orderLabel(order);
-  const tone = order.status === 'cancelled' ? o.statusBad : order.status === 'pending_payment' ? o.statusWarn : o.status;
+  const tone = order.status === 'cancelled' || label === 'Не вручён' ? o.statusBad : order.status === 'pending_payment' ? o.statusWarn : o.status;
   const repeat = () => {
     for (const s of order.shipments) for (const i of s.items) if (i.variantId) addToCart(i.variantId, i.qty);
     router.push('/cart');
@@ -96,7 +101,7 @@ export function OrderView({ initial }: { initial: OrderData }) {
         <span className={tone}>{label}</span>
       </div>
       <p className={o.lead}>
-        Отмена возможна до передачи в доставку; возврат — {RETURN_DAYS} дней после получения.
+        Отмена возможна до передачи в доставку. Если вещь не подошла, её можно вернуть {RETURN_DAYS} дней после получения, при браке — до двух лет.
       </p>
       {error && <Alert tone="error">{error}</Alert>}
       {order.status === 'pending_payment' && (
@@ -125,7 +130,7 @@ export function OrderView({ initial }: { initial: OrderData }) {
         </div>
         <div className={o.factAction}>
           {order.canCancel && (
-            <button className={o.link} onClick={() => setConfirmCancel(true)}>
+            <button className={o.link} onClick={() => (setError(null), setConfirmCancel(true))}>
               ×&nbsp;&nbsp;Отменить заказ
             </button>
           )}
@@ -137,7 +142,7 @@ export function OrderView({ initial }: { initial: OrderData }) {
           const idx = SHIPMENT_FLOW.indexOf(s.status as (typeof SHIPMENT_FLOW)[number]);
           const at = (st: string) => s.events.find((e) => e.status === st)?.at ?? null;
           const off = s.status === 'cancelled' || s.status === 'rejected';
-          const flow = SHIPMENT_FLOW.filter((st) => st !== 'ready_for_pickup' || s.deliveryType === 'pvz');
+          const flow = SHIPMENT_FLOW.filter((st) => st !== 'ready_for_pickup' || s.deliveryType === 'pvz' || at(st)); // курьерскую доставку СДЭК может перевести на пункт
           return (
             <div key={s.no} className={o.shipment}>
               <div className={o.shipmentHead}>
@@ -152,8 +157,17 @@ export function OrderView({ initial }: { initial: OrderData }) {
                 <div className={o.shipmentNote}>
                   <span className={o.statusBad}>{SHIPMENT_STATUS_LABEL[s.status]}</span>
                   <p>
-                    {s.status === 'rejected' ? `Поставщик отклонил заказ: ${s.rejectReason}` : (s.events.at(-1)?.note ?? 'Отправление отменено')}
+                    {s.status === 'rejected' ? `Поставщик отклонил заказ: ${s.rejectReason}` : (s.events.filter((e) => e.status === 'cancelled').at(-1)?.note ?? 'Отправление отменено')}
                     {order.paymentMethod && '. Деньги за отправление возвращаются тем же способом, которым вы платили.'}
+                  </p>
+                </div>
+              ) : UNDELIVERED_SHIPMENT.includes(s.status) ? (
+                <div className={o.shipmentNote}>
+                  <span className={o.statusBad}>{SHIPMENT_STATUS_LABEL[s.status]}</span>
+                  <p>
+                    {s.items.every((i) => i.returnedQty >= i.qty)
+                      ? 'Деньги за отправление возвращаются тем же способом, которым вы платили.'
+                      : 'Мы уже знаем об этом и вернём деньги. Если вещи всё ещё нужны или это ошибка, ответьте на наше письмо.'}
                   </p>
                 </div>
               ) : order.status === 'pending_payment' ? (
@@ -181,6 +195,7 @@ export function OrderView({ initial }: { initial: OrderData }) {
                               </>
                             ) : null}
                             {done && when ? ` · ${date(when, true)}` : ''}
+                            {st === 'ready_for_pickup' && s.keepUntil ? ` · ждёт до ${dateRu(s.keepUntil)}` : ''}
                           </span>
                         </span>
                         {i + 1 < flow.length && <span className={nextDone ? o.lineDone : o.lineTodo} />}
@@ -198,21 +213,10 @@ export function OrderView({ initial }: { initial: OrderData }) {
                 </p>
               )}
               {s.returns.map((r) => (
-                <p key={r.id} className={o.shipmentMeta}>
-                  {RETURN_LABEL[r.status]} · {formatRub(r.amount)}
-                  {r.rejectReason && ` · ${r.rejectReason}`}
-                </p>
+                <ReturnCard key={r.id} r={r} number={order.number} busy={busy} error={error} call={call} onOpen={() => setError(null)} />
               ))}
-              {s.canReturn && !s.returns.some((r) => r.status === 'requested') && (
-                <button
-                  className={o.link}
-                  style={{ marginTop: 16, alignSelf: 'flex-start' }}
-                  onClick={() => {
-                    setRet(s);
-                    setRetQty(Object.fromEntries(s.items.map((i) => [i.id, 0])));
-                    setReason('');
-                  }}
-                >
+              {s.returnUntil && (
+                <button type="button" className={o.link} style={{ marginTop: 16, alignSelf: 'flex-start' }} onClick={() => (setError(null), setRet(s))}>
                   Оформить возврат →
                 </button>
               )}
@@ -326,11 +330,14 @@ export function OrderView({ initial }: { initial: OrderData }) {
               ? 'Заказ не оплачен — резерв товаров снимется.'
               : 'Отменятся отправления, которые ещё не переданы в доставку. Деньги за них вернутся на карту или счёт СБП.'}
           </p>
-          <div className={o.actions}>
+          {error && <Alert tone="error">{error}</Alert>}
+          <div className={o.actions} style={error ? { marginTop: 14 } : undefined}>
             <Button
               disabled={busy}
               onClick={async () => {
-                if (await run(() => api<OrderData>(`/orders/${order.number}/cancel`, {}))) setConfirmCancel(false);
+                if (await run(() => api<OrderData>(`/orders/${order.number}/cancel`, {}))) return setConfirmCancel(false);
+                // Отказ — значит, посылку только что приняли: показываем заказ таким, какой он теперь
+                await api<OrderData>(`/orders/${order.number}`).then(setOrder, () => undefined);
               }}
             >
               Да, отменить
@@ -342,48 +349,7 @@ export function OrderView({ initial }: { initial: OrderData }) {
         </Modal>
       )}
 
-      {ret && (
-        <Modal eyebrow={`Отправление ${ret.no}`} title="Оформить возврат" onClose={() => setRet(null)}>
-          <p className={o.muted} style={{ marginBottom: 12 }}>
-            Выберите вещи и количество. Поставщик рассмотрит заявку, деньги за товары вернутся тем же способом оплаты. Доставка не возвращается.
-          </p>
-          {ret.items
-            .filter((i) => i.qty > i.returnedQty)
-            .map((i) => (
-              <div key={i.id} className={o.addr} style={{ alignItems: 'center' }}>
-                <span>
-                  {i.title}, {i.size} · {formatRub(i.price)}
-                </span>
-                <span className={o.qty}>
-                  <button aria-label="Меньше" onClick={() => setRetQty({ ...retQty, [i.id]: Math.max(0, (retQty[i.id] ?? 0) - 1) })}>
-                    −
-                  </button>
-                  <span>{retQty[i.id] ?? 0}</span>
-                  <button aria-label="Больше" onClick={() => setRetQty({ ...retQty, [i.id]: Math.min(i.qty - i.returnedQty, (retQty[i.id] ?? 0) + 1) })}>
-                    +
-                  </button>
-                </span>
-              </div>
-            ))}
-          <div style={{ marginTop: 14 }}>
-            <Field label="Причина возврата" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Не подошёл размер" maxLength={500} />
-          </div>
-          {error && <Alert tone="error">{error}</Alert>}
-          <div style={{ marginTop: 14 }}>
-            <Button
-              disabled={busy}
-              onClick={async () => {
-                const items = Object.entries(retQty)
-                  .filter(([, q]) => q > 0)
-                  .map(([itemId, qty]) => ({ itemId, qty }));
-                if (await run(() => api<OrderData>(`/orders/${order.number}/shipments/${ret.no}/return`, { items, reason }))) setRet(null);
-              }}
-            >
-              Отправить заявку
-            </Button>
-          </div>
-        </Modal>
-      )}
+      {ret && <ReturnForm s={ret} number={order.number} busy={busy} error={error} call={call} onClose={() => setRet(null)} />}
     </section>
   );
 }

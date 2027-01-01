@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
+import { problemWhere } from '../orders/return-view';
 
 const CACHE_KEY = 'admin:dashboard:v1';
 const CACHE_TTL = 300;
@@ -180,17 +181,15 @@ export class DashboardService {
     const day = new Date(now.getTime() - 24 * 3600000);
     const [r] = await this.prisma.$queryRaw<Record<string, unknown>[]>(Prisma.sql`
       SELECT
-        (SELECT COUNT(DISTINCT s."orderId") FROM shipments s
-          WHERE (s.status = 'new' AND s."paidAt" < ${day})
-             OR EXISTS (SELECT 1 FROM return_requests r WHERE r."shipmentId" = s.id AND r.status = 'requested'))::int AS "problemOrders",
         (SELECT COUNT(*) FROM shipments WHERE status = 'new' AND "paidAt" < ${day})::int AS unconfirmed,
         (SELECT COUNT(*) FROM supplier_applications WHERE status = 'new')::int AS applications,
         ((SELECT COUNT(*) FROM products WHERE "moderationStatus" = 'pending') + (SELECT COUNT(*) FROM product_revisions WHERE status = 'pending'))::int AS "moderationProducts",
         ((SELECT COUNT(*) FROM articles WHERE status = 'pending') + (SELECT COUNT(*) FROM collections WHERE status = 'pending'))::int AS "moderationContent",
         (SELECT COUNT(*) FROM reviews WHERE status = 'pending')::int AS "moderationReviews",
         (SELECT COUNT(*) FROM premium_leads WHERE status = 'new')::int AS premium,
-        (SELECT COUNT(*) FROM return_requests WHERE status = 'requested')::int AS returns`);
-    return Object.fromEntries(Object.entries(r).map(([k, v]) => [k, num(v)])) as Record<
+        (SELECT COUNT(*) FROM return_requests WHERE status = 'disputed')::int AS returns`);
+    const problemOrders = await this.prisma.order.count({ where: { shipments: { some: problemWhere(this.prisma, now) } } });
+    return Object.fromEntries(Object.entries({ ...r, problemOrders }).map(([k, v]) => [k, num(v)])) as Record<
       'problemOrders' | 'unconfirmed' | 'applications' | 'moderationProducts' | 'moderationContent' | 'moderationReviews' | 'premium' | 'returns',
       number
     >;

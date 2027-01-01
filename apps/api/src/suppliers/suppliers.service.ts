@@ -112,6 +112,7 @@ export class SuppliersService {
       cdekCityCode: supplier.cdekCityCode,
       shipDays: supplier.shipDays,
       cdekShipmentPoint: supplier.cdekShipmentPoint ?? '',
+      returnAddress: supplier.returnAddress ?? '',
       ymlFeedUrl: supplier.ymlFeedUrl,
     };
   }
@@ -119,7 +120,7 @@ export class SuppliersService {
   async updateSettings(supplier: Supplier, input: SupplierSettingsInput, actor: User) {
     const updated = await this.prisma.supplier.update({
       where: { id: supplier.id },
-      data: { description: input.description, warehouseAddress: input.warehouseAddress, cdekCityCode: input.cdekCityCode, shipDays: input.shipDays, cdekShipmentPoint: input.cdekShipmentPoint || null },
+      data: { description: input.description, warehouseAddress: input.warehouseAddress, cdekCityCode: input.cdekCityCode, shipDays: input.shipDays, cdekShipmentPoint: input.cdekShipmentPoint || null, returnAddress: input.returnAddress || null },
     });
     await this.audit.log(actor.id, 'supplier.settings', 'supplier', supplier.id, input);
     return this.view(updated);

@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { CANCELLABLE_SHIPMENT, RETURN_DAYS, dateRu, formatRub, plural, type AddressInput, type CartLineInput, type CheckoutInput } from '@aesculap/shared';
+import { CANCELLABLE_SHIPMENT, OPEN_RETURN, UNDELIVERED_SHIPMENT, dateRu, formatRub, plural, returnUntil, type AddressInput, type CartLineInput, type CheckoutInput } from '@aesculap/shared';
 import { Prisma, type Order, type Shipment, type ShipmentItem, type ShipmentStatus, type Supplier, type User } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -17,6 +17,9 @@ import { RestockService } from '../favorites/restock.service';
 import { AlertService } from '../common/alert.service';
 import { ExternalUnavailable, eachUntilOutage } from '../common/external';
 import { OWN_REFUNDS, deliveryReturned, RefundsService, type RefundPlan } from './refunds.service';
+import { OPEN_RETURNS, returnView } from './return-view';
+import { ShipmentNewsService } from './shipment-news.service';
+import { ShippingService } from './shipping.service';
 
 const DAY = 86400000;
 /** Платёжка молчит — неоплаченный заказ ждёт её ответа ещё столько, потом отменяется и освобождает товар */
@@ -51,6 +54,8 @@ export class OrdersService {
     private readonly refunds: RefundsService,
     private readonly alerts: AlertService,
     private readonly stock: StockService,
+    private readonly shipping: ShippingService,
+    private readonly news: ShipmentNewsService,
   ) {}
 
   // ─── оформление ──────────────────────────────────────────────────────
@@ -61,18 +66,19 @@ export class OrdersService {
     return groups;
   }
 
-  /** Варианты доставки для каждого поставщика в выбранный город (ТЗ §6.2). */
+  /** Варианты доставки для каждого поставщика в выбранный город (ТЗ §6.2). failed — СДЭК не ответил: это не «не доставляет» */
   async quote(lines: CartLineInput[], cityCode: number) {
     const checked = (await this.cart.check(lines)).filter((l) => l.available);
     const suppliers = await this.prisma.supplier.findMany({ where: { id: { in: checked.map((l) => l.supplier.id) } } });
-    const out = [];
-    for (const [supplierId, items] of this.group(checked)) {
-      const s = suppliers.find((x) => x.id === supplierId)!;
-      const parcel = parcelOf(items.map((i) => ({ ...i, qty: Math.min(i.qty, i.stock) })));
-      const options = s.cdekCityCode ? await this.delivery.quote(s.cdekCityCode, cityCode, parcel) : [];
-      out.push({ supplierId, options: options.map((o) => ({ ...o, periodMin: o.periodMin + s.shipDays, periodMax: o.periodMax + s.shipDays })) });
-    }
-    return out;
+    return Promise.all(
+      [...this.group(checked)].map(async ([supplierId, items]) => {
+        const s = suppliers.find((x) => x.id === supplierId)!;
+        const parcel = parcelOf(items.map((i) => ({ ...i, qty: Math.min(i.qty, i.stock) })));
+        const options = s.cdekCityCode ? await this.delivery.quote(s.cdekCityCode, cityCode, parcel).catch((e: Error) => (this.logger.warn(`расчёт доставки ${s.cdekCityCode} → ${cityCode}: ${e.message}`), null)) : [];
+        if (!options) return { supplierId, options: [], failed: true };
+        return { supplierId, options: options.map((o) => ({ ...o, periodMin: o.periodMin + s.shipDays, periodMax: o.periodMax + s.shipDays })), failed: false };
+      }),
+    );
   }
 
   /**
@@ -91,7 +97,7 @@ export class OrdersService {
 
     // Аварийный режим (сбой сплита ЮKassa): оплату принимает платформа, поставщикам — реестром (ТЗ §8)
     const settlement = await this.settings.payoutsMode();
-    const plan: { supplier: Supplier; items: CheckedLine[]; address: AddressInput; tariffCode: number; price: number; periodMin: number; periodMax: number; goods: number }[] = [];
+    const plan: { supplier: Supplier; items: CheckedLine[]; address: AddressInput; tariffCode: number; price: number; periodMin: number; periodMax: number; transitDays: number; goods: number }[] = [];
     for (const [supplierId, items] of groups) {
       const supplier = suppliers.find((s) => s.id === supplierId)!;
       const address = input.delivery[supplierId];
@@ -108,7 +114,7 @@ export class OrdersService {
       const q = quotes.find((x) => x.type === address.type);
       if (!q) throw new BadRequestException({ message: `СДЭК не доставляет ${address.type === 'pvz' ? 'в пункт выдачи' : 'курьером'} в ${address.city}` });
       const goods = items.reduce((s, i) => s + i.price * i.qty, 0);
-      plan.push({ supplier, items, address, tariffCode: q.tariffCode, price: q.price, periodMin: q.periodMin + supplier.shipDays, periodMax: q.periodMax + supplier.shipDays, goods });
+      plan.push({ supplier, items, address, tariffCode: q.tariffCode, price: q.price, periodMin: q.periodMin + supplier.shipDays, periodMax: q.periodMax + supplier.shipDays, transitDays: q.periodMax, goods });
     }
 
     const goodsTotal = plan.reduce((s, p) => s + p.goods, 0);
@@ -147,6 +153,7 @@ export class OrdersService {
               deliveryPrice: p.price,
               periodMin: p.periodMin,
               periodMax: p.periodMax,
+              transitDays: p.transitDays,
               eta: new Date(now.getTime() + p.periodMax * DAY),
               goodsTotal: p.goods,
               commissionBp: p.supplier.commissionBp,
@@ -155,6 +162,7 @@ export class OrdersService {
                 create: p.items.map((l) => ({
                   variantId: l.variantId, productSlug: l.product.slug, title: l.product.title, brand: l.product.brand, sku: l.sku, size: l.size,
                   heightRange: l.heightRange, color: l.color, imageKey: l.product.imageKey, price: l.price, qty: l.qty, fromCapsule: l.fromCapsule, weightG: l.weightG ?? 400,
+                  lengthMm: l.lengthMm ?? undefined, widthMm: l.widthMm ?? undefined, heightMm: l.heightMm ?? undefined,
                   commissionBp: l.commissionBp, promotionId: l.promotionId,
                 })),
               },
@@ -371,7 +379,7 @@ export class OrdersService {
       if (r.count === 0) return false;
       const shipments = await tx.shipment.findMany({ where: { orderId }, include: { items: true } });
       for (const s of shipments) {
-        await tx.shipment.update({ where: { id: s.id }, data: { status: 'cancelled', events: { create: { status: 'cancelled', note: reason } } } });
+        await tx.shipment.update({ where: { id: s.id }, data: { status: 'cancelled', events: { create: { status: 'cancelled', note: reason, notifiedAt: new Date() } } } });
         released.push(...s.items);
       }
       // Одним списком: два отправления с общими вещами не должны брать строки в разном порядке
@@ -405,14 +413,17 @@ export class OrdersService {
    * доставка — из доли платформы (ТЗ §6.6, §7.5).
    */
   /**
-   * force — отмена поддержкой уже переданного в СДЭК отправления (возврат посылки СДЭК оформляется вручную).
+   * force — отмена поддержкой уже принятого СДЭК отправления (возврат посылки СДЭК оформляется вручную).
+   * handedOver — знал ли сотрудник, что посылка у СДЭК: без этого отмена означала бы не то, что он прочитал в окне.
    * outOfStock — позиции, которых у поставщика не оказалось: они снимаются с продажи.
    */
-  async cancelShipment(shipmentId: string, status: Extract<ShipmentStatus, 'cancelled' | 'rejected'>, reason: string, opts: { force?: boolean; onlyNew?: boolean; outOfStock?: string[] } = {}) {
-    const allowed = opts.force ? [...CANCELLABLE_SHIPMENT, 'handed_over', 'in_transit', 'ready_for_pickup'] : CANCELLABLE_SHIPMENT;
-    const { orderId } = await this.prisma.shipment.findUniqueOrThrow({ where: { id: shipmentId }, select: { orderId: true } });
+  async cancelShipment(shipmentId: string, status: Extract<ShipmentStatus, 'cancelled' | 'rejected'>, reason: string, opts: { force?: boolean; handedOver?: boolean; onlyNew?: boolean; outOfStock?: string[] } = {}) {
+    const allowed = opts.force ? [...CANCELLABLE_SHIPMENT, 'handed_over', 'in_transit', 'ready_for_pickup', ...UNDELIVERED_SHIPMENT] : CANCELLABLE_SHIPMENT;
+    const { orderId, ...known } = await this.prisma.shipment.findUniqueOrThrow({ where: { id: shipmentId }, select: { orderId: true, status: true, cdekUuid: true, handedOverAt: true } });
+    // Посылку могли уже сдать, а мы об этом ещё не знаем: вещь вернулась бы в продажу. СДЭК молчит — отменяем так
+    if (known.status === 'packed' && known.cdekUuid) await this.shipping.sync(shipmentId).catch(() => undefined);
     // Статус, склад, решение о возврате и статус заказа — вместе: сбой не оставит отменённое отправление без возврата
-    const { s, refundId } = await this.prisma.$transaction(async (tx) => {
+    const { s, refundId, eventId } = await this.prisma.$transaction(async (tx) => {
       const refuse = (items: ShipmentItem[]) => this.stock.refuse(tx, items.filter((i) => opts.outOfStock?.includes(i.id)));
       await this.refunds.lockOrder(tx, orderId);
       // И само отправление: поставщик в этот момент может передавать его в СДЭК
@@ -423,42 +434,35 @@ export class OrdersService {
         if (opts.force) throw new BadRequestException({ message: 'Отправление уже отменено' });
         // Покупатель отменил заказ в тот же миг, но вещи у поставщика всё равно нет
         await refuse(s.items);
-        return { s: null, refundId: null };
+        return { s: null, refundId: null, eventId: null };
       }
       // Автоотмена шла по списку, а поставщик тем временем подтвердил заказ
-      if (opts.onlyNew && s.status !== 'new') return { s: null, refundId: null };
+      if (opts.onlyNew && s.status !== 'new') return { s: null, refundId: null, eventId: null };
+      // Поддержка отменяла посылку, которая лежит у поставщика, а она уже едет к покупателю — это другое решение
+      if (opts.force && s.handedOverAt && !(opts.handedOver ?? known.handedOverAt)) throw new ConflictException({ message: 'СДЭК только что принял эту посылку, накладную уже не удалить. Если отменить всё равно нужно, нажмите «Отменить» ещё раз и оформите возврат посылки в кабинете СДЭК.' });
       if (!allowed.includes(s.status)) throw new BadRequestException({ message: opts.force ? 'Доставленное отправление не отменить — оформите возврат' : 'Отправление уже передано в доставку' });
       if (s.order.status === 'pending_payment') throw new BadRequestException({ message: 'Заказ ещё не оплачен — он отменяется целиком' });
-      await tx.shipment.update({ where: { id: s.id }, data: { status, ...(status === 'rejected' ? { rejectReason: reason } : {}), events: { create: { status, note: reason } } } });
+      await tx.shipment.update({ where: { id: s.id }, data: { status, ...(status === 'rejected' ? { rejectReason: reason } : {}) } });
+      const event = await tx.shipmentEvent.create({ data: { shipmentId: s.id, status, note: reason } });
       // Принятое СДЭК едет обратно: в продажу его вернёт поставщик, когда получит. До приёмки посылка у поставщика
-      const atSupplier = [...CANCELLABLE_SHIPMENT, 'handed_over'].includes(s.status);
-      if (atSupplier) await this.stock.release(tx, s.items);
+      if (!s.handedOverAt) await this.stock.release(tx, s.items);
       await refuse(s.items);
+      // Деньги вернутся за всё отправление: открытая заявка на эти же вещи вернула бы их второй раз
+      await tx.returnRequest.updateMany({ where: { shipmentId: s.id, status: { in: OPEN_RETURNS } }, data: { status: 'cancelled', decidedAt: new Date() } });
       // Доставку поддержка могла вернуть раньше частичным возвратом: второй раз её не возвращаем
       await this.refunds.settlePending(tx, s.id);
       const plan = this.refundPlan(s, s.items.filter((i) => i.qty > i.returnedQty).map((i) => ({ item: i, qty: i.qty - i.returnedQty })), !deliveryReturned(s.refunds), reason, `cancel:${s.id}`);
       const refundId = s.order.status === 'paid' && plan.amount > 0 ? (await this.refunds.plan(tx, plan)).id : null;
       const left = await tx.shipment.count({ where: { orderId, status: { notIn: ['cancelled', 'rejected'] } } });
       if (left === 0) await tx.order.update({ where: { id: orderId }, data: { status: 'cancelled', cancelledAt: new Date(), cancelReason: reason } });
-      return { s, refundId };
+      return { s, refundId, eventId: event.id };
     });
     if (!s) return;
     // Автоотмена отправляет возвраты в конце, все вместе: молчащая платёжка не растянет её на полчаса
     if (refundId && !opts.onlyNew) await this.refunds.send(refundId).catch((e: Error) => this.logger.error(`возврат за ${s.order.number}-${s.no}: ${e.message}`));
     await this.restock.check({ variantIds: s.items.map((i) => i.variantId) }).catch((e: Error) => this.logger.warn(`restock ${s.id}: ${e.message}`));
-    // Собирать и сдавать больше нечего; о своём отказе поставщик и так знает
-    if (status === 'cancelled' && ['confirmed', 'packed', 'handed_over'].includes(s.status)) {
-      await this.notifications.notify(s.supplierId, 'order_overdue', {
-        title: `Заказ № ${s.order.number}-${s.no} отменён — ${s.status === 'confirmed' ? 'не собирайте его' : 'посылку не сдавайте'}`,
-        body: `Причина: ${reason}. Вещи снова в продаже.`,
-        link: `/supplier/orders/${s.id}`,
-      });
-    }
-    await this.mail.later('order.shipment_cancelled', s.order.recipientEmail, {
-      'shipment.number': `${s.order.number}-${s.no}`,
-      reason,
-      refundNote: refundId ? 'Деньги вернутся на карту или счёт СБП, обычно в течение нескольких дней.' : '',
-    });
+    await this.shipping.dropCancelled(s.id);
+    await this.news.announce(eventId);
   }
 
   /** Запрос возврата по отправлению: суммы, чей перевод уменьшается, чек и строка в выплатах поставщика */
@@ -489,33 +493,20 @@ export class OrdersService {
       return this.view(user, number);
     }
     const cancellable = order.shipments.filter((s) => CANCELLABLE_SHIPMENT.includes(s.status));
-    if (!cancellable.length) throw new BadRequestException({ message: 'Все отправления уже переданы в доставку — оформите возврат после получения' });
-    for (const s of cancellable) await this.cancelShipment(s.id, 'cancelled', 'Отменён покупателем');
-    return this.view(user, number);
-  }
-
-  // ─── возвраты товаров ────────────────────────────────────────────────
-
-  async requestReturn(user: User, number: string, shipmentNo: number, input: { items: { itemId: string; qty: number }[]; reason: string }) {
-    const order = await this.full(user, number);
-    const s = order.shipments.find((x) => x.no === shipmentNo);
-    if (!s) throw new NotFoundException();
-    if (s.status !== 'delivered' || !s.deliveredAt) throw new BadRequestException({ message: 'Возврат оформляется после получения' });
-    if (Date.now() - s.deliveredAt.getTime() > RETURN_DAYS * DAY) throw new BadRequestException({ message: `Возврат возможен в течение ${RETURN_DAYS} дней после получения` });
-    if (await this.prisma.returnRequest.findFirst({ where: { shipmentId: s.id, status: 'requested' } })) throw new ConflictException({ message: 'Заявка на возврат уже на рассмотрении' });
-    if (new Set(input.items.map((r) => r.itemId)).size !== input.items.length) throw new BadRequestException({ message: 'Каждый товар — одной строкой' });
-    let amount = 0;
-    for (const r of input.items) {
-      const item = s.items.find((i) => i.id === r.itemId);
-      if (!item || r.qty > item.qty - item.returnedQty) throw new BadRequestException({ message: 'Неверное количество для возврата' });
-      amount += item.price * r.qty;
+    if (!cancellable.length) throw new BadRequestException({ message: 'Посылки уже в доставке. Откажитесь от них при получении, и мы вернём деньги, или оформите возврат после' });
+    // Одну из посылок СДЭК мог принять только что: остальные всё равно отменяем
+    let done = 0;
+    let late: BadRequestException | null = null;
+    for (const s of cancellable) {
+      await this.cancelShipment(s.id, 'cancelled', 'Отменён покупателем').then(
+        () => done++,
+        (e) => {
+          if (!(e instanceof BadRequestException)) throw e;
+          late = e;
+        },
+      );
     }
-    // Одна открытая заявка на отправление гарантируется уникальным индексом (гонка двух запросов).
-    await this.prisma.returnRequest.create({ data: { shipmentId: s.id, userId: user.id, items: input.items, reason: input.reason, amount } }).catch((e) => {
-      if (e?.code === 'P2002') throw new ConflictException({ message: 'Заявка на возврат уже на рассмотрении' });
-      throw e;
-    });
-    await this.prisma.shipmentEvent.create({ data: { shipmentId: s.id, status: 'return_requested', note: `Запрошен возврат на ${formatRub(amount)}` } });
+    if (!done && late) throw late;
     return this.view(user, number);
   }
 
@@ -545,7 +536,7 @@ export class OrdersService {
 
   async view(user: User, number: string) {
     const o = await this.full(user, number);
-    const eta = o.shipments.filter((s) => !['cancelled', 'rejected'].includes(s.status)).map((s) => s.eta?.getTime() ?? 0);
+    const eta = o.shipments.filter((s) => !['cancelled', 'rejected', ...UNDELIVERED_SHIPMENT].includes(s.status)).map((s) => s.eta?.getTime() ?? 0);
     return {
       number: o.number,
       status: o.status,
@@ -577,8 +568,13 @@ export class OrdersService {
         trackNo: s.trackNo,
         goodsTotal: s.goodsTotal,
         rejectReason: s.rejectReason,
-        canReturn: s.status === 'delivered' && !!s.deliveredAt && Date.now() - s.deliveredAt.getTime() <= RETURN_DAYS * DAY && s.items.some((i) => i.qty > i.returnedQty),
-        returns: s.returns.map((r) => ({ id: r.id, status: r.status, amount: r.amount, reason: r.reason, rejectReason: r.rejectReason, createdAt: r.createdAt })),
+        keepUntil: s.status === 'ready_for_pickup' ? s.keepUntil : null,
+        // Последний день для «не подошла» и для брака; пусто — возврат сейчас не оформить
+        returnUntil:
+          s.status === 'delivered' && s.deliveredAt && s.items.some((i) => i.qty > i.returnedQty) && !s.returns.some((r) => OPEN_RETURN.includes(r.status)) && returnUntil(s.deliveredAt, 'defect') > new Date()
+            ? { fit: returnUntil(s.deliveredAt, 'fit'), defect: returnUntil(s.deliveredAt, 'defect') }
+            : null,
+        returns: s.returns.map((r) => returnView(r, s)),
         events: s.events.map((e) => ({ status: e.status, note: e.note, at: e.at })),
         items: s.items.map((i) => ({
           id: i.id, variantId: i.variantId, slug: i.productSlug, title: i.title, brand: i.brand, size: i.size, heightRange: i.heightRange, color: i.color,

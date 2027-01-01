@@ -11,6 +11,8 @@ import { TelegramService } from './telegram.service';
 const ROLES: Record<NotifyEvent, SupplierMemberRole[]> = {
   order_paid: ['owner', 'warehouse'],
   order_overdue: ['owner', 'warehouse'],
+  order_problem: ['owner', 'warehouse'],
+  return: ['owner', 'warehouse'],
   capsule_zero_stock: ['owner', 'catalog', 'warehouse'],
   moderation: ['owner', 'catalog'],
   import_report: ['owner', 'catalog'],
