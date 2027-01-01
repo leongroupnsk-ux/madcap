@@ -49,6 +49,43 @@ describe('раскупленный товар', () => {
     expect((await page()).body).toMatchObject({ soldOut: false });
   });
 
+  it('«Посмотреть похожие»: свой раздел, если в нём есть что купить, иначе родительский, иначе — весь каталог', async () => {
+    const { category, product } = shop.prisma;
+    const halat = { id: (await shop.prisma.productVariant.findUniqueOrThrow({ where: { id: shop.vb } })).productId };
+    const similar = async () => (await page()).body.similar;
+    expect(await similar()).toEqual({ name: 'Костюмы', slug: 'kostyumy' });
+    const parent = await category.create({ data: { name: 'Обувь-тест', slug: 'so-obuv' } });
+    const child = await category.create({ data: { name: 'Кроксы-тест', slug: 'so-kroksy', parentId: parent.id } });
+    const other = await category.create({ data: { name: 'Сабо-тест', slug: 'so-sabo', parentId: parent.id } });
+    try {
+      await product.update({ where: { id: p.id }, data: { categoryId: child.id } });
+      expect(await similar()).toBeNull();
+      // В соседнем подразделе товары есть — ведём в общий раздел
+      await product.update({ where: { id: halat.id }, data: { categoryId: other.id } });
+      expect(await similar()).toEqual({ name: 'Обувь-тест', slug: 'so-obuv' });
+      await product.update({ where: { id: halat.id }, data: { categoryId: child.id } });
+      expect(await similar()).toEqual({ name: 'Кроксы-тест', slug: 'so-kroksy' });
+      // Товар в наличии ссылку не показывает
+      await stock(teal, 1);
+      expect(await similar()).toBeNull();
+    } finally {
+      await product.deleteMany({ where: { categoryId: { in: [parent.id, child.id, other.id] } } });
+      await category.deleteMany({ where: { id: { in: [child.id, other.id] } } });
+      await category.delete({ where: { id: parent.id } });
+    }
+  });
+
+  it('подборка, в которой всё раскуплено, на странице товара не показана; с другим товаром в наличии — показана с верным числом', async () => {
+    const halat = (await shop.prisma.productVariant.findUniqueOrThrow({ where: { id: shop.vb } })).productId;
+    const collection = (slug: string, ids: string[]) => shop.prisma.collection.create({ data: { title: slug, slug, status: 'published', publishedAt: new Date(), products: { create: ids.map((productId, position) => ({ productId, position })) } } });
+    await collection('letnyaya', [p.id]);
+    await collection('zimnyaya', [p.id, halat]);
+    const shown = async () => (await page()).body.collections.map((c: { slug: string; count: number }) => [c.slug, c.count]).sort();
+    expect(await shown()).toEqual([['zimnyaya', 1]]);
+    await stock(white, 1);
+    expect(await shown()).toEqual([['letnyaya', 1], ['zimnyaya', 2]]);
+  });
+
   it('купить нельзя: ни в корзине, ни при оформлении, и доставку до покупателя не считаем', async () => {
     const lines = [{ variantId: white, qty: 1 }];
     expect((await anon().post('/api/cart/check').set('Origin', ORIGIN).send({ lines })).body.items[0]).toMatchObject({ available: false });

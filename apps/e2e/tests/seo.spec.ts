@@ -132,6 +132,21 @@ test('бренд и распродажа из меню называются по
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Распродажа');
 });
 
+test('распродажа, в которой ничего нет: текст про скидки, а не про фильтры, которых покупатель не ставил', async ({ page, request }) => {
+  let section: Pick<Section, 'slug'> | undefined;
+  for (const s of await filled(request)) if (!section && (await json<{ total: number }>(request, `/catalog/products?category=${s.slug}&sale=1`)).total === 0) section = s;
+  test.skip(!section, 'в каждом разделе демо-каталога есть скидки');
+  const main = page.locator('main');
+  await page.goto(`/catalog/${section!.slug}?sale=1`);
+  await expect(main.getByText('Сейчас нет товаров со скидкой.')).toBeVisible();
+  await expect(main.getByText(/Попробуйте убрать часть фильтров/)).toHaveCount(0);
+  await main.getByRole('link', { name: 'Посмотреть весь раздел' }).click();
+  await expect(page).toHaveURL(new RegExp(`/catalog/${section!.slug}$`));
+  // Вместе с другими фильтрами — прежний текст
+  await page.goto(`/catalog/${section!.slug}?sale=1&gender=female`);
+  await expect(main.getByText(/Попробуйте убрать часть фильтров/)).toBeVisible();
+});
+
 test('«Поставщикам»: свой заголовок, описание и канонический адрес', async ({ page }) => {
   await page.goto('/suppliers?utm_source=ya');
   await expect(page).toHaveTitle(/^Поставщикам: продажа медицинской одежды/);

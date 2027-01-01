@@ -1,6 +1,8 @@
 import type { PrismaService } from '../common/prisma.service';
 
 const DAY = 86_400_000;
+/** Номер суток: популярность и возраст товаров считаются раз в сутки — порядок не меняется, пока покупатель листает страницы */
+export const rankingDay = (now = Date.now()) => Math.floor(now / DAY);
 
 /**
  * Популярность товара за 90 дней — одно число на товар:
@@ -44,10 +46,10 @@ export async function popularity(prisma: PrismaService): Promise<Record<string, 
 /**
  * Общий порядок «Рекомендуемых»: популярность и свежесть вместе. Логарифм — чтобы один хит не обгонял всех навсегда;
  * новинка начинает наравне с товаром, у которого около двух продаж, и за месяц теряет две трети этой форы.
- * Возраст — в целых днях: порядок не меняется, пока покупатель листает страницы.
+ * Возраст — в целых днях (rankingDay).
  */
 export function recommendedScore(popular: number, publishedAt: Date | null, now = Date.now()): number {
-  const days = publishedAt ? Math.max(0, Math.floor(now / DAY) - Math.floor(publishedAt.getTime() / DAY)) : Infinity;
+  const days = publishedAt ? Math.max(0, rankingDay(now) - rankingDay(publishedAt.getTime())) : Infinity;
   return Math.log1p(popular) + 3 * Math.exp(-days / 30);
 }
 

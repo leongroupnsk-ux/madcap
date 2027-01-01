@@ -359,8 +359,8 @@ describe('кабинет поставщика: автоимпорт, партн�
       expect(r.totals).toMatchObject({ revenue: 1518000, units: 3, orders: 2, avgOrder: 759000, returnedUnits: 1, returnedSum: 600000 });
       expect(r.totals.returnRate).toBeCloseTo(1 / 3);
       expect(r.top.map((t: { title: string; units: number }) => [t.title, t.units])).toEqual([['Костюм А', 2], ['Халат Б', 1]]);
-      // Просмотров нет — воронка с корзины: А добавили дважды (1 → 2), Б — один раз
-      expect(r.funnel).toMatchObject({ viewsTracked: false, views: 0, cartAdds: 3, orderLines: 2, orders: 2 });
+      // Просмотров нет — воронка с корзины: А и Б добавил один покупатель, увеличенное количество А — то же добавление
+      expect(r.funnel).toMatchObject({ viewsTracked: false, views: 0, cartAdds: 2, orderLines: 2, orders: 2 });
       expect(r.capsules.map((c: { title: string; hits: number }) => [c.title, c.hits])).toEqual([['Халат Б', 3], ['Костюм А', 2]]);
       expect(r.zeroInCapsules).toEqual([expect.objectContaining({ title: 'Халат Б', zeroHits: 3, hits: 3, stock: 3 })]);
 

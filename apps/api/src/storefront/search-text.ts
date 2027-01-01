@@ -1,4 +1,4 @@
-import { cut } from '@aesculap/shared';
+import { ONE_SIZE, cut, normalizeSize, sizeLabels, sizesOf } from '@aesculap/shared';
 
 /**
  * Разбор поисковой строки каталога: нормализация, синонимы, исправление опечаток по словарю витрины.
@@ -47,7 +47,34 @@ const STOP = new Set([
   'медицинский', 'медицинская', 'медицинские', 'медицинское', 'медицинскую', 'мед', 'для', 'и', 'с', 'со', 'в', 'на', 'по', 'из', 'от',
   // «Халат врача», «костюм для клиники» — это любой халат и костюм; «белого цвета» — то же, что «белый»
   'врач', 'врача', 'врачу', 'врачи', 'врачей', 'врачам', 'клиника', 'клиники', 'цвет', 'цвета',
+  // «Халат размер 48» — то же, что «халат 48»
+  'размер', 'размера', 'р.', 'р-р',
 ]);
+
+/** Окончания, по которым отличаются формы одного слова, и последняя гласная: «шапочки» — «шапочк», «белья» — «бель» */
+const INFLECTION = '(?:[ыиая]ми|[ое]го|[ое]му|[ыиое]й|ая|яя|ое|ее|[ыи]е|[ыи]х|ую|юю|[ыиоеая]м|[ая]х|[ое]в)';
+const TAIL = '[аеиоуыэюяьй]';
+const LONG_TAIL = new RegExp(`${INFLECTION}$`);
+/**
+ * Основа слова — короче четырёх букв только у слова из четырёх: «бельё» не должно совпасть с «белым». Сравниваем основы только
+ * у верно написанных слов: опечатку ищет corrections.
+ */
+export function stem(w: string): string {
+  if (!/^[а-я]{4,}$/.test(w)) return w;
+  const long = w.replace(LONG_TAIL, '');
+  return long !== w && long.length >= 4 ? long : w.replace(new RegExp(`${TAIL}$`), '');
+}
+/** Основа с любым окончанием, целым словом — для поиска в названии */
+export const anyForm = (base: string) => `${escapeRe(base)}(?:${INFLECTION}|${TAIL})?(?![a-zа-я0-9])`;
+
+/** Начало синонима: слово ещё набирают, исправлять его рано */
+export const isBegun = (w: string) => w.length >= 4 && SYNONYMS.some((group) => group.some((term) => term.startsWith(w)));
+/** Слово — этот синоним: в любой форме или без последних двух букв. Короче нельзя: «хирург» — это ещё не «хирургичка» */
+const isTerm = (w: string, term: string) => stem(term) === stem(w) || (w.length >= 4 && term.startsWith(w) && term.length - w.length <= 2);
+/** Слово из словаря синонимов или то, что ничего не уточняет: опечаток в нём нет */
+export const isCommon = (w: string) => STOP.has(w) || SYNONYMS.some((group) => group.some((term) => isTerm(w, term)));
+/** Однокоренные синонимы: «блузка» — «блуза», «шапка» — «шапочка». В названии такое слово — не хуже набранного */
+export const kindred = (w: string) => SYNONYMS.filter((group) => group.some((term) => isTerm(w, term))).flat().filter((term) => term !== w && term.slice(0, 3) === w.slice(0, 3) && !term.includes(' '));
 
 /** Слова запроса: разделитель — пробел, кавычки и скобки по краям слова отбрасываются (точку и запятую — нет: в другой раскладке это буквы). */
 export function words(q: string): string[] {
@@ -70,7 +97,7 @@ export function expandSynonyms(q: string, limit = 8): string[] {
   const padded = ` ${q} `;
   for (const group of SYNONYMS) {
     // Сначала длинные фразы: «медицинский халат» раньше «халат»
-    const hit = [...group].sort((a, b) => b.length - a.length).find((term) => padded.includes(` ${term} `));
+    const hit = [...group].sort((a, b) => b.length - a.length).find((term) => padded.includes(` ${term} `)) ?? q.split(' ').find((w) => group.some((term) => isTerm(w, term)));
     if (!hit) continue;
     for (const alt of group) {
       if (alt === hit) continue;
@@ -285,10 +312,25 @@ export function specialtiesOf(word: string, all: string[], specialties: Named[])
 }
 
 /**
+ * Размеры вещи, которой подойдёт «48», «XL», «хл», «48-50» или «38»: число — и размер одежды, и размер обуви, у самих вещей
+ * они записаны по-разному и не путаются. «С» кириллицей — предлог, а не размер. Пусто — слово не про размер.
+ */
+export function sizesOfWord(w: string): string[] {
+  if (!/^(?:\d{2}(?:[-–]\d{2})?|[2-8]?[xх]{0,3}[smlмл]|[2-8]?[xх]{1,3}с|[2-8][xх])$/.test(w)) return [];
+  const sizes = [normalizeSize(w), normalizeSize(w, { shoes: true })].flatMap((x) => (x && x.size !== ONE_SIZE ? sizesOf(x.size) : []));
+  return [...new Set(sizes.flatMap((s) => sizeLabels(s)))];
+}
+
+/** Артикул так, как он написан на странице товара («арт. MT-1101», «№ 1101»), — без приставки. Дальше должно идти то, что на него похоже */
+export const articleText = (q: string) => q.replace(/(^| )(?:арт(?:икул)?(?:[.:]+ ?| )(?:[№#] ?)?|[№#] ?)(?=\S*\d|[a-z]+[-_/])/g, '$1');
+
+/**
  * Артикул без разделителей: «MT-1101», «mt 1101» и «MT_1101» — один и тот же. Слово без цифр — артикул,
  * только если оно латиницей и через дефис («UNI-TOP-M»); null — это не артикул.
  */
-export function articleKey(text: string): string | null {
+export function articleKey(raw: string): string | null {
+  // Знаки по краям — от текста вокруг: «№1101», «MT-1101,»
+  const text = raw.replace(/^[№#]+|[,:;]+$/g, '');
   const key = text.replace(/[-_/.\s]/g, '');
   return key.length >= 3 && (/\d/.test(key) || /^[a-z]+([-_/][a-z]+)+$/.test(text)) ? key : null;
 }

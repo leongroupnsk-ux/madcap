@@ -109,7 +109,8 @@ export function ProductBuy({ product, viewer = null }: { product: ProductDetails
       {product.soldOut && (
         <div className={p.soldOutNote}>
           <p>Сейчас нет ни одного размера и цвета. Выберите свои — напишем на почту, когда они появятся. К новому поступлению цена может измениться.</p>
-          <Link href={`/catalog/${product.category.slug}`}>Посмотреть похожие →</Link>
+          {/* Весь раздел тоже может быть раскуплен — тогда похожего предложить нечего */}
+          {product.similar ? <Link href={`/catalog/${product.similar.slug}`}>Посмотреть похожие →</Link> : <Link href="/catalog">Посмотреть весь каталог →</Link>}
         </div>
       )}
       {product.promo && !product.soldOut && (

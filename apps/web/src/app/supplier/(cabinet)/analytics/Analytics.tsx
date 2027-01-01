@@ -245,6 +245,7 @@ export function Analytics({ data, days }: { data: AnalyticsData; days: 30 | 90 }
             Воронка
           </h2>
           {!f.viewsTracked && <p className={s.muted}>Просмотров карточек пока нет в данных — воронка начинается с корзины.</p>}
+          <p className={s.muted}>Добавление в корзину — одно в сутки на покупателя и товар, сколько бы раз он его ни добавлял.</p>
           <ol className={a.funnel}>
             {steps.map((st, i) => {
               const prev = i ? steps[i - 1].value : 0;
