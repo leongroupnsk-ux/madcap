@@ -1,4 +1,5 @@
 import { mskParts } from './format.js';
+import { isValidInn } from './inn.js';
 import { z } from './zod.js';
 
 /** Корзина (ТЗ §6.1): строки одинаковы у гостя и у вошедшего. */
@@ -180,7 +181,7 @@ export const cdekTrackUrl = (track: string) => `https://www.cdek.ru/ru/tracking?
 /** Реквизиты получателя выплат (ТЗ §7.8): после сохранения — повторная проверка ЮKassa */
 export const payoutDetailsSchema = z.object({
   legalName: z.string().trim().min(3, 'Укажите юрлицо').max(200),
-  inn: z.string().trim().regex(/^\d{10}(\d{2})?$/, 'ИНН — 10 или 12 цифр'),
+  inn: z.string().trim().refine(isValidInn, 'Проверьте ИНН: 10 цифр для организации, 12 — для ИП'),
   account: z.string().trim().regex(/^\d{20}$/, 'Расчётный счёт — 20 цифр'),
   bik: z.string().trim().regex(/^04\d{7}$/, 'БИК — 9 цифр, начинается с 04'),
 });

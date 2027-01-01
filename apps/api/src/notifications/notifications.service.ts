@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { NOTIFY_EVENTS, type NotifyEvent } from '@aesculap/shared';
 import type { SupplierMemberRole, User } from '@prisma/client';
+import type { MailTemplateKey, MailVars } from '../common/mail-templates';
 import { MailTemplatesService } from '../common/mail-templates.service';
 import { PrismaService } from '../common/prisma.service';
 import { RateLimitService } from '../common/rate-limit.service';
@@ -21,7 +22,8 @@ const ROLES: Record<NotifyEvent, SupplierMemberRole[]> = {
   account: ['owner'],
 };
 
-export type NotifyPayload = { title: string; body?: string; link?: string };
+/** mailed — об этом уже ушло отдельное письмо: копию колокольчика на почту не шлём */
+export type NotifyPayload = { title: string; body?: string; link?: string; mailed?: boolean };
 
 /**
  * Уведомления поставщику (ТЗ §7.9): запись в центр уведомлений всегда, email и Telegram —
@@ -50,7 +52,7 @@ export class NotificationsService {
         const st = m.user.notificationSettings[0];
         if (st?.mutedEvents.includes(event)) continue;
         const url = p.link ? `${config.webOrigin}${p.link}` : '';
-        if (st?.email ?? true) {
+        if (!p.mailed && (st?.email ?? true)) {
           await this.mail.later('supplier.notification', m.user.email, { title: p.title, body: p.body, link: url });
         }
         if (st?.telegramChatId) await this.telegram.later(st.telegramChatId, [p.title, p.body, url].filter(Boolean).join('\n'));
@@ -58,6 +60,20 @@ export class NotificationsService {
     } catch (e) {
       this.logger.error(`notify ${event}: ${(e as Error).message}`);
     }
+  }
+
+  /**
+   * Важное о самом кабинете: письмо своим шаблоном каждому владельцу — в настройках его не выключить — и колокольчик.
+   * bell = null — кабинет закрыт, колокольчик никто не увидит.
+   */
+  async tellOwners<K extends MailTemplateKey>(supplierId: string, key: K, vars: MailVars<K>, bell: NotifyPayload | null) {
+    try {
+      const owners = await this.prisma.supplierMember.findMany({ where: { supplierId, role: 'owner', user: { deletedAt: null, blockedAt: null } }, select: { user: { select: { email: true } } } });
+      for (const o of owners) await this.mail.later(key, o.user.email, vars);
+    } catch (e) {
+      this.logger.error(`${key}: ${(e as Error).message}`);
+    }
+    if (bell) await this.notify(supplierId, 'account', { ...bell, mailed: true });
   }
 
   // ─── центр уведомлений ───────────────────────────────────────────────

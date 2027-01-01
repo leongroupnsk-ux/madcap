@@ -1,4 +1,4 @@
-import { formatRub } from '@aesculap/shared';
+import { formatRub, percentRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { ActionOrders } from './ActionOrders';
 import s from '@/components/supplier/cabinet.module.css';
@@ -94,7 +94,7 @@ export default async function DashboardPage() {
           <Link href="/supplier/payouts" className={s.tile}>
             <span className={s.tileLabel}>Продажи за {month}</span>
             <b>{formatRub(counters.salesMonth)}</b>
-            <span className={`${s.tileHint} ${s.tileOk}`}>выплаты напрямую, комиссия {me.supplier.commissionBp / 100}%</span>
+            <span className={`${s.tileHint} ${s.tileOk}`}>выплаты напрямую, комиссия {percentRu(me.supplier.commissionBp)}</span>
           </Link>
         )}
       </div>

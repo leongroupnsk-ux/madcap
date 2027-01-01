@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Header, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, Header, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
 import { payoutDetailsSchema, reasonSchema, returnApproveSchema, shipmentRejectSchema, type PayoutDetailsInput, type ReturnApproveInput, type ShipmentRejectInput } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import type { Response } from 'express';
@@ -19,7 +19,8 @@ const printSchema = z.object({
   ids: z.array(z.string().uuid('Неверный id отправления')).min(1, 'Выберите отправления').max(MAX_PRINT, `Не больше ${MAX_PRINT} отправлений за раз`),
   kind: z.enum(['waybill', 'barcode']).default('waybill'),
 });
-const activateSchema = z.object({ accountId: z.string().trim().min(3, 'Укажите ID получателя ЮKassa').max(64) });
+/** requestedAt — когда поставщик прислал реквизиты, которые видел сотрудник: сменил их после этого — проверять нужно заново */
+const activateSchema = z.object({ accountId: z.string().trim().min(3, 'Укажите ID получателя ЮKassa').max(64), requestedAt: z.coerce.date().nullish() });
 
 @Controller('supplier')
 export class SupplierOrdersController {
@@ -210,11 +211,19 @@ export class AdminPayoutsController {
     }));
   }
 
+  /** Куда уходят деньги поставщика, решает только владелец */
   @Post(':supplierId/activate')
+  @Area('supplierTerms')
   @HttpCode(200)
-  async activate(@Param('supplierId', ParseUUIDPipe) id: string, @Body(new ZodPipe(activateSchema)) body: { accountId: string }, @CurrentUser() admin: User) {
-    const s = await this.prisma.supplier.update({ where: { id }, data: { yookassaAccountId: body.accountId, payoutStatus: 'active' } });
-    await this.audit.log(admin.id, 'supplier.payouts.activate', 'supplier', id, { accountId: body.accountId });
-    return { id: s.id, payoutStatus: s.payoutStatus };
+  async activate(@Param('supplierId', ParseUUIDPipe) id: string, @Body(new ZodPipe(activateSchema)) body: z.infer<typeof activateSchema>, @CurrentUser() admin: User) {
+    const before = await this.prisma.supplier.findUnique({ where: { id }, select: { yookassaAccountId: true } });
+    if (!before) throw new NotFoundException({ message: 'Поставщик не найден' });
+    await this.prisma.$transaction(async (tx) => {
+      const u = await tx.supplier.updateMany({ where: { id, ...(body.requestedAt === undefined ? {} : { payoutRequestedAt: body.requestedAt }) }, data: { yookassaAccountId: body.accountId, payoutStatus: 'active' } });
+      if (!u.count) throw new ConflictException({ message: 'Поставщик только что сменил реквизиты. Обновите страницу и проверьте новые.' });
+      await this.audit.record(tx, admin.id, 'supplier.payouts.activate', 'supplier', id, { from: before.yookassaAccountId, to: body.accountId });
+    });
+    await this.audit.applied('supplier.payouts.activate');
+    return { id, payoutStatus: 'active' as const };
   }
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { dateRu, formatRub, mskInput, mskParts, payoutDetailsSchema, timeRu } from '@aesculap/shared';
+import { commissionBpOf, dateRu, formatRub, mskInput, percentRu, mskParts, payoutDetailsSchema, timeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
@@ -15,6 +15,8 @@ type Data = {
   details: { legalName: string; inn: string; account: string; bik: string; requestedAt: string | null } | null;
   items: {
     id: string; kind: 'sale' | 'refund'; number: string; shipmentId: string; amountGoods: number; commission: number; transferred: number; createdAt: string;
+    /** Комиссия поставщика на день заказа */
+    baseBp: number;
     method?: 'split' | 'registry' | 'registry_pending'; registryNumber?: number | null;
   }[];
 };
@@ -102,8 +104,8 @@ export function Payouts() {
         </div>
         <div className={s.cashCard}>
           <span className={s.cashLabel}>Комиссия платформы</span>
-          <b className={s.cashValue}>{data.commissionBp / 100}%</b>
-          <span className={s.cashHint}>{promo && promo.commissionBp < data.commissionBp ? `на время «${promo.name}» — ${promo.commissionBp / 100}%` : 'удерживается при оплате; в акциях может быть ниже'}</span>
+          <b className={s.cashValue}>{percentRu(data.commissionBp)}</b>
+          <span className={s.cashHint}>{promo && promo.commissionBp < data.commissionBp ? `на время «${promo.name}» — ${percentRu(promo.commissionBp)}` : 'удерживается при оплате; в акциях может быть ниже'}</span>
         </div>
         <div className={s.cashCard}>
           <span className={s.cashLabel}>Перечислено за {MONTH[mskParts(now).month]}</span>
@@ -134,7 +136,7 @@ export function Payouts() {
             </thead>
             <tbody>
               {data.items.map((p) => {
-                const pct = p.amountGoods ? Math.round((Math.abs(p.commission) / Math.abs(p.amountGoods)) * 1000) / 10 : 0;
+                const bp = commissionBpOf(p.commission, p.amountGoods);
                 return (
                   <tr key={p.id}>
                     <td data-label="Заказ">
@@ -148,7 +150,7 @@ export function Payouts() {
                     </td>
                     <td data-label="Комиссия" className={s.cashMuted}>
                       {p.commission > 0 ? '−' : '+'}
-                      {formatRub(Math.abs(p.commission))} ({pct.toLocaleString('ru-RU')}%{pct * 100 < data.commissionBp ? ', акция' : ''})
+                      {formatRub(Math.abs(p.commission))} ({percentRu(bp)}{bp < p.baseBp ? ', акция' : ''})
                     </td>
                     <td data-label="Вам перечислено" className={`${s.cashStrong} ${p.transferred < 0 ? s.neg : ''}`}>
                       {formatRub(p.transferred)}

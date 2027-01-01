@@ -5,7 +5,9 @@ import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
 import { StorageService } from '../common/storage.service';
+import { config } from '../config';
 import { DeliveryService } from '../delivery/delivery.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { catalogChanged } from '../storefront/catalog-cache';
 import { OrdersService } from './orders.service';
 import { OPEN_RETURNS, SUPPLIER_TURN, returnView, sendBack, supplierTurn } from './return-view';
@@ -30,6 +32,7 @@ export class SupplierOrdersService {
     private readonly audit: AuditService,
     private readonly shipping: ShippingService,
     private readonly redis: RedisService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   private async own(supplier: Supplier, id: string) {
@@ -193,7 +196,7 @@ export class SupplierOrdersService {
         : null,
       items: rows.map((p) => ({
         id: p.id, kind: p.kind, number: `${p.shipment.order.number}-${p.shipment.no}`, shipmentId: p.shipmentId,
-        amountGoods: p.amountGoods, commission: p.commission, transferred: p.transferred, createdAt: p.createdAt,
+        amountGoods: p.amountGoods, commission: p.commission, transferred: p.transferred, createdAt: p.createdAt, baseBp: p.shipment.commissionBp,
         // Способ перечисления: сплит ЮKassa или реестр платформы (аварийный режим, ТЗ §8)
         method: !p.manual ? ('split' as const) : p.registry ? ('registry' as const) : ('registry_pending' as const),
         registryNumber: p.registry?.number ?? null,
@@ -225,7 +228,16 @@ export class SupplierOrdersService {
       where: { id: supplier.id },
       data: { payoutLegalName: input.legalName, payoutInn: input.inn, payoutAccount: input.account, payoutBik: input.bik, payoutRequestedAt: new Date(), payoutStatus: 'in_review' },
     });
-    await this.audit.log(actor.id, 'supplier.payout_details', 'supplier', supplier.id, { inn: input.inn, bik: input.bik, account: maskAccount(input.account) });
+    const account = maskAccount(input.account);
+    await this.audit.log(actor.id, 'supplier.payout_details', 'supplier', supplier.id, { inn: input.inn, bik: input.bik, account });
+    // Реквизиты мог сменить тот, кто узнал чужой пароль: об этом узнают все владельцы кабинета
+    const effects = `Пока мы их проверяем, выплаты на этот счёт не идут${config.storefrontRequirePayouts ? ', а товары скрыты с витрины' : ''}.`;
+    await this.notifications.tellOwners(
+      supplier.id,
+      'supplier.payout_details_changed',
+      { 'supplier.name': supplier.legalName, account, effects },
+      { title: 'Изменены реквизиты выплат', body: `Счёт ${account}. ${effects} Если это сделали не вы, смените пароль и напишите в поддержку.`, link: '/supplier/payouts' },
+    );
     return this.payouts(await this.prisma.supplier.findUniqueOrThrow({ where: { id: supplier.id } }), {});
   }
 

@@ -33,8 +33,8 @@ export class AdminOrdersController {
   ) {}
 
   @Get()
-  search(@Query('q') q?: string, @Query('status') status?: string) {
-    return this.svc.search({ q, status });
+  search(@Query('q') q?: string, @Query('status') status?: string, @Query('supplier', new ParseUUIDPipe({ optional: true })) supplier?: string) {
+    return this.svc.search({ q, status, supplier });
   }
 
   /** Сверка с платёжкой за период (по умолчанию — двое суток) */

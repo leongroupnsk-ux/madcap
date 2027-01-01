@@ -1,8 +1,10 @@
-import { dateRu } from '@aesculap/shared/format';
+import { dateRu, percentRu } from '@aesculap/shared/format';
 import s from '@/components/supplier/cabinet.module.css';
 
 export type Promo = {
-  id: string; name: string; description: string; badge: string; minDiscountPct: number; commissionBp: number;
+  id: string; name: string; description: string; badge: string; minDiscountPct: number;
+  /** Сколько заплатит этот поставщик: меньшая из своей комиссии и акционной */
+  commissionBp: number;
   applyFrom: string; applyTo: string; startsAt: string; endsAt: string; onHomepage: boolean; newsletter: boolean; requirements: string;
   phase: 'scheduled' | 'applying' | 'waiting' | 'running' | 'finished'; acceptsApplications: boolean;
   stats: { products: number; pending: number; soldWeek: number };
@@ -30,5 +32,6 @@ export function PhaseBadge({ p, dark }: { p: Promo; dark?: boolean }) {
 export function conditionsText(p: Promo, baseBp: number) {
   const extras = [`бейдж «${p.badge}» в каталоге`, p.onHomepage && 'раздел на главной', p.newsletter && 'рассылка'].filter(Boolean).join(', ');
   const desc = p.description ? `${p.description.replace(/\.?\s*$/, '.')} ` : '';
-  return `${desc}Скидка от ${p.minDiscountPct}%. ${extras[0].toUpperCase()}${extras.slice(1)}. Комиссия на время акции — ${p.commissionBp / 100}% вместо ${baseBp / 100}%. Акция: ${day(p.startsAt)} — ${day(p.endsAt)}.`;
+  const commission = p.commissionBp < baseBp ? `Комиссия на время акции — ${percentRu(p.commissionBp)} вместо ${percentRu(baseBp)}` : `Комиссия — ваша обычная, ${percentRu(baseBp)}`;
+  return `${desc}Скидка от ${p.minDiscountPct}%. ${extras[0].toUpperCase()}${extras.slice(1)}. ${commission}. Акция: ${day(p.startsAt)} — ${day(p.endsAt)}.`;
 }

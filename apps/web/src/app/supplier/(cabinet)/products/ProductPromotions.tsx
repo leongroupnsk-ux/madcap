@@ -1,6 +1,6 @@
 'use client';
 
-import { PROMO_STATUS_LABEL, formatRub, salePriceOf } from '@aesculap/shared';
+import { PROMO_STATUS_LABEL, formatRub, percentRu, salePriceOf } from '@aesculap/shared';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { api, isApiError } from '@/lib/api';
@@ -75,7 +75,7 @@ export function ProductPromotions({ productId }: { productId: string }) {
               </div>
               <p className={f.promoText}>
                 до {day(p.endsAt)}
-                {joined && p.salePrice ? ` · цена ${formatRub(p.salePrice)} (−${p.discountPct}% от ${formatRub(p.price)})` : ` · скидка от ${p.minDiscountPct}%`} · бейдж «{p.badge}» в каталоге · комиссия {p.commissionBp / 100}%
+                {joined && p.salePrice ? ` · цена ${formatRub(p.salePrice)} (−${p.discountPct}% от ${formatRub(p.price)})` : ` · скидка от ${p.minDiscountPct}%`} · бейдж «{p.badge}» в каталоге · комиссия {percentRu(p.commissionBp)}
                 {p.rejectReason && ` · ${p.rejectReason}`}
               </p>
               {p.acceptsApplications && (

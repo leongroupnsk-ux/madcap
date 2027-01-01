@@ -1,6 +1,6 @@
 'use client';
 
-import { RETURN_KIND_LABEL, RETURN_METHOD_LABEL, RETURN_STATUS_LABEL, SHIPMENT_EVENT_LABEL, sellerFault, cdekTrackUrl, formatRub, dateRu, dateTimeRu, type ReturnKind, type ReturnMethod } from '@aesculap/shared';
+import { RETURN_KIND_LABEL, RETURN_METHOD_LABEL, RETURN_STATUS_LABEL, SHIPMENT_EVENT_LABEL, sellerFault, cdekTrackUrl, commissionBpOf, formatRub, dateRu, dateTimeRu, percentRu, type ReturnKind, type ReturnMethod } from '@aesculap/shared';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
@@ -133,7 +133,10 @@ export function ShipmentDetail({ id }: { id: string }) {
             </div>
             <div className={s.orderFees}>
               <div>
-                <span>Комиссия {d.commissionBp / 100}%</span>
+                <span>
+                  Комиссия {percentRu(commissionBpOf(d.commission, d.goodsTotal))}
+                  {commissionBpOf(d.commission, d.goodsTotal) < d.commissionBp && ', акция'}
+                </span>
                 <span className={s.neg}>−{formatRub(d.commission)}</span>
               </div>
               <div>

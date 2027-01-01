@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { DEFAULT_SIZE_CHART, fitsSize, heightGap, heightLabels, heightsOf, sizeLabels, sizeRank, sizeSpan, sizesOf } from '@aesculap/shared';
-import { Prisma } from '@prisma/client';
+import { Prisma, type SupplierStatus } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
 import { SettingsService } from '../common/settings.service';
@@ -48,12 +48,12 @@ export { swapLayout } from './search-text';
 
 /**
  * Что видит покупатель (ТЗ §4.3, §7): опубликован, поставщик активен (и с выплатами — в проде),
- * есть хотя бы один вариант в наличии.
+ * есть хотя бы один вариант в наличии. status — другой статус поставщика: что появилось бы на витрине, если вернуть ему продажи.
  */
-export function visibleWhere(): Prisma.ProductWhereInput {
+export function visibleWhere(status: SupplierStatus = 'active'): Prisma.ProductWhereInput {
   return {
     moderationStatus: 'published',
-    supplier: { status: 'active', ...(config.storefrontRequirePayouts ? { payoutStatus: 'active' as const } : {}) },
+    supplier: { status, ...(config.storefrontRequirePayouts ? { payoutStatus: 'active' as const } : {}) },
     variants: { some: { available: { gt: 0 } } },
   };
 }

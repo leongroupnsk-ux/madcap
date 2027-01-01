@@ -5,6 +5,13 @@ export const toKopecks = (rub: number) => Math.round(rub * 100);
 export const toRubles = (kop: number) => kop / 100;
 export const formatRub = (kop: number) => `${(kop / 100).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} ₽`;
 
+/** Проценты из базисных пунктов: 1250 → «12,5%» */
+export const percentRu = (bp: number) => `${(bp / 100).toLocaleString('ru-RU')}%`;
+/** В акции поставщик платит меньшую из двух комиссий — свою или акционную: участие не должно обходиться ему дороже обычных продаж */
+export const promoCommission = (own: number, promo: number) => Math.min(own, promo);
+/** Сколько удержано на деле, в базисных пунктах: в отправлении с акционными вещами это меньше обычной комиссии */
+export const commissionBpOf = (commission: number, goods: number) => (goods ? Math.round(Math.abs(commission / goods) * 10000) : 0);
+
 /** Склонение по числу: plural(4, 'вещь', 'вещи', 'вещей') → «вещи». */
 export const plural = (n: number, one: string, few: string, many: string) => {
   const m10 = n % 10, m100 = n % 100;

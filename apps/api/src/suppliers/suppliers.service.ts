@@ -44,7 +44,7 @@ export class SuppliersService {
   }
 
   listApplications(status?: 'new' | 'approved' | 'rejected') {
-    return this.prisma.supplierApplication.findMany({ where: status ? { status } : {}, orderBy: { createdAt: 'desc' }, take: 200 });
+    return this.prisma.supplierApplication.findMany({ where: status ? { status } : {}, omit: { ip: true }, orderBy: { createdAt: 'desc' }, take: 200 });
   }
 
   /** Одобрение: поставщик + владелец-пользователь + письмо-приглашение. */
@@ -104,9 +104,12 @@ export class SuppliersService {
       id: supplier.id,
       legalName: supplier.legalName,
       inn: supplier.inn,
+      kpp: supplier.kpp ?? '',
+      contact: { name: supplier.contactName ?? '', phone: supplier.contactPhone ?? '', email: supplier.contactEmail ?? '' },
       status: supplier.status,
       payoutStatus: supplier.payoutStatus,
       commissionBp: supplier.commissionBp,
+      vatCode: supplier.vatCode,
       description: supplier.description ?? '',
       warehouseAddress: supplier.warehouseAddress ?? '',
       cdekCityCode: supplier.cdekCityCode,

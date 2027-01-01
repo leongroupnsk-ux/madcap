@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { CartLineInput } from '@aesculap/shared';
+import { promoCommission, type CartLineInput } from '@aesculap/shared';
 import { ProductStatsService } from '../analytics/product-stats.service';
 import { PrismaService } from '../common/prisma.service';
 import { StorageService } from '../common/storage.service';
@@ -16,7 +16,7 @@ export type CheckedLine = {
   stock: number;
   price: number;
   oldPrice: number | null;
-  /** Акция, по которой продаётся вариант, и комиссия по позиции (льготная в акции) */
+  /** Акция, по которой продаётся вариант, и комиссия по позиции: в акции — меньшая из своей и акционной */
   promotionId: string | null;
   commissionBp: number;
   sku: string;
@@ -94,7 +94,7 @@ export class CartService {
         stock: v.available,
         ...shown(v),
         promotionId: v.salePromotionId,
-        commissionBp: v.salePromotion ? v.salePromotion.commissionBp : v.product.supplier.commissionBp,
+        commissionBp: v.salePromotion ? promoCommission(v.product.supplier.commissionBp, v.salePromotion.commissionBp) : v.product.supplier.commissionBp,
         sku: v.sku,
         size: v.size,
         heightRange: v.heightRange,
