@@ -1,0 +1,77 @@
+/* Карточка поставщика: адреса, почта и названия бывают длиннее колонки — переносятся, а не растягивают страницу */
+.kv > div > :last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.kv > div > :first-child {
+  flex: none;
+  max-width: 55%;
+}
+/* Числа «сейчас»: сколько колонок поместится */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 16px;
+  margin: 0;
+}
+.stats dt {
+  font: 400 13px/18px var(--font-sans);
+  color: var(--c-text-muted);
+}
+.stats dd {
+  margin: 2px 0 0;
+  font: 700 22px/28px var(--font-sans);
+  color: var(--c-text);
+}
+.list {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 400 14px/20px var(--font-sans);
+  overflow-wrap: anywhere;
+}
+.row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.row > :first-child {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.form {
+  display: grid;
+  gap: 16px;
+}
+.select {
+  display: grid;
+  gap: 8px;
+  font: 400 14px/20px var(--font-sans);
+}
+.select > label {
+  font: 600 11px/16px var(--font-sans);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.select > select {
+  width: 100%;
+}
+/* Что произойдёт: «чего — сколько — что будет» */
+.effects {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  font: 400 14px/20px var(--font-sans);
+}
+.effects dt {
+  font-weight: 700;
+}
+.effects dd {
+  margin: 2px 0 0;
+  color: var(--c-text-muted);
+}

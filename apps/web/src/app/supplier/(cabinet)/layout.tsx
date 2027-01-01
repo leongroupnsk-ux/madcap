@@ -5,7 +5,7 @@ import { Bell } from '@/components/supplier/Bell';
 import c from '@/components/supplier/cabinet.module.css';
 import s from '@/components/supplier/shell.module.css';
 import { Sidebar } from '@/components/supplier/Sidebar';
-import { requireSupplier } from '@/lib/supplier-session';
+import { requireSupplier, supplierAccess } from '@/lib/supplier-session';
 
 export const metadata: Metadata = { title: { default: 'Кабинет поставщика', template: '%s — кабинет поставщика' }, robots: { index: false } };
 
@@ -14,16 +14,22 @@ const sentence = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 
 export default async function CabinetLayout({ children }: { children: React.ReactNode }) {
   const me = await requireSupplier();
-  if (!me)
+  if (!me) {
+    const { hint } = await supplierAccess();
     return (
       <div className="container" style={{ padding: 64 }}>
         <h1 style={{ fontSize: 32 }}>Нет доступа к кабинету поставщика</h1>
-        <p>
-          Этот аккаунт не привязан к поставщику. <Link href="/supplier/apply">Оставить заявку на подключение</Link> или{' '}
-          <Link href="/supplier/login">войти под аккаунтом поставщика</Link>.
-        </p>
+        {hint ? (
+          <p>{hint}</p>
+        ) : (
+          <p>
+            Этот аккаунт не привязан к поставщику. <Link href="/supplier/apply">Оставить заявку на подключение</Link> или{' '}
+            <Link href="/supplier/login">войти под аккаунтом поставщика</Link>.
+          </p>
+        )}
       </div>
     );
+  }
   const pay = me.supplier.payoutStatus;
   return (
     <div className={s.shell}>

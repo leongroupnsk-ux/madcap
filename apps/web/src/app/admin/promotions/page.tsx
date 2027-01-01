@@ -1,6 +1,6 @@
 'use client';
 
-import { formatRub, plural, promotionSchema, dateRu, fromMskInput, mskInput } from '@aesculap/shared';
+import { formatRub, percentRu, plural, promotionSchema, dateRu, fromMskInput, mskInput } from '@aesculap/shared';
 import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field, Modal } from '@/components/ui';
@@ -197,7 +197,7 @@ export default function AdminPromotionsPage() {
                   акция {day(p.startsAt)}–{day(p.endsAt)}
                 </td>
                 <td className={s.muted}>
-                  от {p.minDiscountPct}% · комиссия {p.commissionBp / 100}%{p.onHomepage && ' · на главной'}
+                  от {p.minDiscountPct}% · комиссия {percentRu(p.commissionBp)}{p.onHomepage && ' · на главной'}
                   {p.newsletter && ' · рассылка'}
                   {p.mailing && <div>{mailingLabel(p.mailing)}</div>}
                 </td>
@@ -243,7 +243,7 @@ export default function AdminPromotionsPage() {
             <Field label="Бейдж на карточке" value={f.badge} error={errors.badge} onChange={(e) => set({ badge: e.target.value })} maxLength={24} />
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
               <Field label="Мин. скидка, %" type="number" value={f.minDiscountPct} error={errors.minDiscountPct} onChange={(e) => set({ minDiscountPct: e.target.value })} />
-              <Field label="Комиссия в акции, %" type="number" step="0.5" value={f.commissionPct} error={errors.commissionPct} onChange={(e) => set({ commissionPct: e.target.value })} />
+              <Field label="Комиссия в акции, %" type="number" step="0.5" value={f.commissionPct} error={errors.commissionPct} onChange={(e) => set({ commissionPct: e.target.value })} hint="У поставщика с меньшей комиссией остаётся его собственная" />
               <Field label="Приём заявок с (мск)" type="datetime-local" value={f.applyFrom} error={errors.applyFrom} onChange={(e) => set({ applyFrom: e.target.value })} />
               <Field label="Приём заявок до (мск)" type="datetime-local" value={f.applyTo} error={errors.applyTo} onChange={(e) => set({ applyTo: e.target.value })} />
               <Field label="Акция с (мск)" type="datetime-local" value={f.startsAt} error={errors.startsAt} onChange={(e) => set({ startsAt: e.target.value })} />

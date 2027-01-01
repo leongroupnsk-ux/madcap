@@ -10,7 +10,7 @@ export type ReturnRow = {
 /** Адрес курьерской доставки по полям */
 export type Place = { street: string; flat: string; entrance: string; floor: string; intercom: string; comment: string };
 export type Shipment = {
-  no: number; supplier: string; supplierContact: { name: string | null; phone: string | null; status: string }; status: string; deliveryType: string; address: string; entrance: string | null; comment: string | null;
+  no: number; supplierId: string; supplier: string; supplierContact: { name: string | null; phone: string | null; status: string }; status: string; deliveryType: string; address: string; entrance: string | null; comment: string | null;
   canEditAddress: boolean; cityCode: number; pvzCode: string | null; place: Place | null;
   shipBy: string | null; handedOver: boolean; partialOpen: boolean; returnAddress: string; trackNo: string | null; cdekUuid: string | null; goodsTotal: number; deliveryPrice: number; commission: number;
   items: Item[]; events: { status: string; note: string | null; at: string }[]; payouts: { kind: string; amountGoods: number; commission: number; transferred: number; createdAt: string }[];

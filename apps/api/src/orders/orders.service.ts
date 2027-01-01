@@ -162,6 +162,7 @@ export class OrdersService {
               goodsTotal: p.goods,
               commissionBp: p.supplier.commissionBp,
               commission: commissionOfLines(p.items),
+              vatCode: p.supplier.vatCode,
               items: {
                 create: p.items.map((l) => ({
                   variantId: l.variantId, productSlug: l.product.slug, title: l.product.title, brand: l.product.brand, sku: l.sku, size: l.size,
@@ -219,13 +220,14 @@ export class OrdersService {
 
   // ─── оплата ──────────────────────────────────────────────────────────
 
-  private receipt(order: { recipientEmail: string; recipientPhone: string }, shipments: { no: number; deliveryPrice: number; supplier: Supplier; items: { title: string; size: string; price: number; qty: number }[] }[], withDelivery = true): Receipt {
+  /** Ставка НДС — та, что была при заказе: чек возврата и повторной оплаты не расходится с условиями продажи */
+  private receipt(order: { recipientEmail: string; recipientPhone: string }, shipments: { no: number; deliveryPrice: number; vatCode: number | null; supplier: Supplier; items: { title: string; size: string; price: number; qty: number }[] }[], withDelivery = true): Receipt {
     return {
       customer: { email: order.recipientEmail, phone: order.recipientPhone },
       items: shipments.flatMap((s) => [
         ...s.items
           .filter((i) => i.qty > 0)
-          .map((i) => ({ description: `${i.title}, ${i.size}`, quantity: i.qty, amount: i.price, vatCode: s.supplier.vatCode, subject: 'commodity' as const, supplier: { name: s.supplier.legalName, inn: s.supplier.inn } })),
+          .map((i) => ({ description: `${i.title}, ${i.size}`, quantity: i.qty, amount: i.price, vatCode: s.vatCode ?? s.supplier.vatCode, subject: 'commodity' as const, supplier: { name: s.supplier.legalName, inn: s.supplier.inn } })),
         ...(withDelivery && s.deliveryPrice > 0 ? [{ description: `Доставка СДЭК, отправление ${s.no}`, quantity: 1, amount: s.deliveryPrice, vatCode: 1, subject: 'service' as const }] : []),
       ]),
     };

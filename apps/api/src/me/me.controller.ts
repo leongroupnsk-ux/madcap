@@ -165,13 +165,13 @@ export class AdminUsersController {
     const term = String(q).trim();
     const rows = await this.prisma.user.findMany({
       where: { deletedAt: null, ...(term ? { OR: [{ email: { contains: term, mode: 'insensitive' } }, { phone: { contains: term } }] } : {}) },
-      include: { _count: { select: { orders: true } }, supplierMembers: { include: { supplier: { select: { legalName: true } } } } },
+      include: { _count: { select: { orders: true } }, supplierMembers: { include: { supplier: { select: { id: true, legalName: true } } } } },
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
     return rows.map((u) => ({
       id: u.id, email: u.email, phone: u.phone, role: u.role, createdAt: u.createdAt, lastActiveAt: u.lastActiveAt, orders: u._count.orders,
-      blockedAt: u.blockedAt, blockReason: u.blockReason, suppliers: u.supplierMembers.map((m) => m.supplier.legalName),
+      blockedAt: u.blockedAt, blockReason: u.blockReason, suppliers: u.supplierMembers.map((m) => m.supplier),
     }));
   }
 

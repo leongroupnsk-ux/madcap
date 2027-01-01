@@ -53,7 +53,8 @@ export class OrdersController {
   @Post('cart/check')
   @HttpCode(200)
   async check(@Body(new ZodPipe(cartSchema)) body: { lines: CartLineInput[] }) {
-    return { items: await this.cart.check(body.lines) };
+    // Комиссия поставщика — его условия с площадкой: покупателю её не показываем
+    return { items: (await this.cart.check(body.lines)).map(({ commissionBp: _, ...line }) => line) };
   }
 
   @Post('checkout/quote')

@@ -60,6 +60,28 @@ describe('поставщики, товары, модерация', () => {
     expect((await admin.post(`/api/admin/applications/${again.body.id}/approve`).set('Origin', ORIGIN)).status).toBe(409);
   });
 
+  it('аккаунт с почтой поставщика завёл посторонний: в кабинет и админку он не попадёт, а приглашение откроет их владельцу почты', async () => {
+    for (const [email, path] of [['boss@medteks.ru', '/api/supplier/me'], ['moder@shop.ru', '/api/admin/moderation']] as const) {
+      const stranger = agent(app);
+      await stranger.post('/api/auth/register').set('Origin', ORIGIN).send({ email, password: PASSWORD, passwordRepeat: PASSWORD, acceptTerms: true }).expect(201);
+      if (path.includes('supplier')) {
+        const applied = await agent(app).post('/api/supplier-applications').set('Origin', ORIGIN).send({ company: 'ООО Тест', inn: '7707083893', contactName: 'Ирина', phone: '+79991234567', email, assortment: 'топы', acceptPdn: true }).expect(201);
+        await admin.post(`/api/admin/applications/${applied.body.id}/approve`).set('Origin', ORIGIN).expect(200);
+      } else await admin.post('/api/admin/system/staff').set('Origin', ORIGIN).send({ email, staffRole: 'moderator' }).expect(201);
+      const denied = await stranger.get(path);
+      expect([denied.status, denied.body.code]).toEqual([403, 'email_unverified']);
+
+      const letter = mails(app).filter((m) => m.to === email).at(-1)!;
+      const password = 'vladelec-pochty-1';
+      const real = agent(app);
+      await real.post(letter.text.includes('/supplier/invite') ? '/api/auth/accept-invite' : '/api/auth/reset-password').set('Origin', ORIGIN).send({ token: tokenFrom(letter.text), password, passwordRepeat: password }).expect(200);
+      if (!path.includes('supplier')) await real.post('/api/auth/login').set('Origin', ORIGIN).send({ email, password });
+      expect((await real.get(path)).status).toBe(200);
+      expect((await stranger.get('/api/auth/me')).status).toBe(401);
+      expect((await agent(app).post('/api/auth/login').set('Origin', ORIGIN).send({ email, password: PASSWORD })).status).toBe(401);
+    }
+  });
+
   it('доступы: покупатель не видит кабинет и админку, поставщики изолированы', async () => {
     const buyer = await makeUser(app, 'buyer@example.ru');
     expect((await buyer.get('/api/supplier/me')).status).toBe(403);

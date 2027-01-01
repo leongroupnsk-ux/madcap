@@ -85,6 +85,8 @@ describe('премиум-заявка → заказ одной кнопкой',
     const order = await prisma.order.findUniqueOrThrow({ where: { number: res.body.number }, include: { shipments: { include: { items: true } }, user: { include: { consents: true } } } });
     expect(order).toMatchObject({ status: 'pending_payment', goodsTotal: 459000 + 423000 + 389000, recipientEmail: 'anna@example.ru', recipientPhone: '+79991234567' });
     expect(order.shipments).toHaveLength(2);
+    // Ставка НДС запоминается и в заказе менеджера
+    expect(order.shipments.map((s) => s.vatCode)).toEqual([1, 1]);
     expect(order.shipments.flatMap((s) => s.items).every((i) => i.fromCapsule)).toBe(true);
     // Срок оплаты — сутки, а не 30 минут оформления
     expect(order.expiresAt.getTime() - Date.now()).toBeGreaterThan(23 * 3600000);

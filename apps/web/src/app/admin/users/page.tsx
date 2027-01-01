@@ -1,20 +1,31 @@
 'use client';
 
 import { dateRu } from '@aesculap/shared/format';
-import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { Fragment, Suspense, useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 
 type Row = {
   id: string; email: string; phone: string | null; role: string; createdAt: string; lastActiveAt: string; orders: number;
-  blockedAt: string | null; blockReason: string | null; suppliers: string[];
+  blockedAt: string | null; blockReason: string | null; suppliers: { id: string; legalName: string }[];
 };
 const ROLE: Record<string, string> = { buyer: 'Покупатель', supplier_staff: 'Поставщик', admin: 'Админ' };
 
 /** Пользователи (ТЗ §8): поиск, блокировка, выгрузка и удаление ПДн по запросу. */
 export default function AdminUsersPage() {
-  const [q, setQ] = useState('');
+  return (
+    <Suspense>
+      <Users />
+    </Suspense>
+  );
+}
+
+function Users() {
+  // Из карточки поставщика сюда ведут ссылки на его сотрудников
+  const [q, setQ] = useState(useSearchParams().get('q') ?? '');
   const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [block, setBlock] = useState<{ id: string; email: string; reason: string } | null>(null);
@@ -76,7 +87,12 @@ export default function AdminUsersPage() {
                   <b>{u.email}</b>
                   <div className={s.muted}>
                     {u.phone ?? ''}
-                    {u.suppliers.length > 0 && ` · ${u.suppliers.join(', ')}`}
+                    {u.suppliers.map((x, i) => (
+                      <Fragment key={x.id}>
+                        {i || u.phone ? ' · ' : ''}
+                        <Link href={`/admin/suppliers/${x.id}`}>{x.legalName}</Link>
+                      </Fragment>
+                    ))}
                   </div>
                 </td>
                 <td>{ROLE[u.role] ?? u.role}</td>

@@ -51,11 +51,12 @@ export class AdminOrdersService implements OnApplicationBootstrap {
     await this.jobs.repeat('payments.reconcile', DAY);
   }
 
-  async search(q: { q?: string; status?: string }) {
+  async search(q: { q?: string; status?: string; supplier?: string }) {
     const term = q.q?.trim();
     const where: Prisma.OrderWhereInput = {};
     if (q.status === 'pending_payment' || q.status === 'paid' || q.status === 'cancelled') where.status = q.status;
-    if (q.status === 'problem') where.shipments = { some: problemWhere(this.prisma) };
+    // Вместе: «проблемы поставщика» — это проблема у его отправления, а не у соседнего в том же заказе
+    if (q.status === 'problem' || q.supplier) where.shipments = { some: { ...(q.supplier ? { supplierId: q.supplier } : {}), ...(q.status === 'problem' ? problemWhere(this.prisma) : {}) } };
     if (term) {
       const digits = term.replace(/\D/g, '');
       where.AND = [
@@ -74,7 +75,7 @@ export class AdminOrdersService implements OnApplicationBootstrap {
     const rows = await this.prisma.order.findMany({ where, include: { shipments: { orderBy: { no: 'asc' }, include: { supplier: true, items: { select: { qty: true, returnedQty: true } }, returns: true, events: { where: { status: 'delivered_partial' } } } }, user: true }, orderBy: { createdAt: 'desc' }, take: 100 });
     return rows.map((o) => ({
       number: o.number, createdAt: o.createdAt, status: o.status, paymentStatus: o.paymentStatus, total: o.total, customer: o.recipientName, email: o.user.email,
-      shipments: o.shipments.map((s) => ({ no: s.no, status: s.status, supplier: s.supplier.legalName, problem: o.status === 'paid' ? problemOf(s) : null })),
+      shipments: o.shipments.map((s) => ({ no: s.no, status: s.status, supplierId: s.supplierId, supplier: s.supplier.legalName, problem: o.status === 'paid' ? problemOf(s) : null })),
     }));
   }
 
@@ -101,7 +102,7 @@ export class AdminOrdersService implements OnApplicationBootstrap {
       ...card,
       refunds: o.refunds.map((r) => ({ id: r.id, amount: r.amount, reason: r.reason, status: r.status, providerRefundId: r.providerRefundId, lastError: r.lastError, nextAttemptAt: r.nextAttemptAt, createdAt: r.createdAt, held: r.status === 'pending' && r.lastError === HELD })),
       shipments: o.shipments.map((s) => ({
-        no: s.no, supplier: s.supplier.legalName, supplierContact: { name: s.supplier.contactName, phone: s.supplier.contactPhone, status: s.supplier.status }, status: s.status, deliveryType: s.deliveryType, address: s.address, trackNo: s.trackNo, cdekUuid: s.cdekUuid,
+        no: s.no, supplierId: s.supplierId, supplier: s.supplier.legalName, supplierContact: { name: s.supplier.contactName, phone: s.supplier.contactPhone, status: s.supplier.status }, status: s.status, deliveryType: s.deliveryType, address: s.address, trackNo: s.trackNo, cdekUuid: s.cdekUuid,
         entrance: s.deliveryType === 'courier' ? entranceLine(s.addressJson as object) || null : null, comment: s.deliveryType === 'courier' ? ((s.addressJson as { comment?: string }).comment ?? null) : null,
         canEditAddress: editable.includes(s.no), cityCode: s.cityCode, pvzCode: s.pvzCode, place: s.deliveryType === 'courier' ? placeOf(s.addressJson) : null,
         shipBy: ['confirmed', 'packed'].includes(s.status) ? s.shipBy : null, handedOver: Boolean(s.handedOverAt), partialOpen: partialOpen(s), returnAddress: s.supplier.returnAddress || s.supplier.warehouseAddress || '',

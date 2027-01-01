@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import type { Browser } from '@playwright/test';
-import { audit, expect, expectNoHorizontalScroll, newPassword, test, uniqueEmail } from './fixtures';
+import { audit, expect, expectNoHorizontalScroll, test } from './fixtures';
 
 const ADMIN = 'demo.admin@example.ru';
 const PHONE = { width: 360, height: 780 };
@@ -23,23 +23,28 @@ async function signedIn(browser: Browser, baseURL: string, auth: string, data: o
   return { ctx, post };
 }
 
+/** Почта этого демо-покупателя подтверждена, а в других сценариях его нет: он и станет владельцем нового поставщика */
+const SELLER = 'demo.buyer5@example.ru';
+
 // Поставщик — свой, а не демо: блокировка отменяет заказы, и на общем стенде пострадали бы чужие
 test('кабинет: приостановленному — причина над каждым разделом, заблокированному — экран с причиной и выходом', async ({ browser, baseURL }) => {
-  const email = uniqueEmail();
-  const password = newPassword();
-  const seller = await signedIn(browser, baseURL!, '/auth/register', { email, password, passwordRepeat: password, acceptTerms: true });
-  const support = await signedIn(browser, baseURL!, '/auth/login', { email: ADMIN, password: process.env.E2E_DEMO_PASSWORD });
+  const password = process.env.E2E_DEMO_PASSWORD!;
+  const email = SELLER;
+  const seller = await signedIn(browser, baseURL!, '/auth/login', { email, password });
+  const support = await signedIn(browser, baseURL!, '/auth/login', { email: ADMIN, password });
+  // Прошлый прогон мог оборваться: кабинет открывается у первого незаблокированного поставщика, а он был бы прежним
+  const old: { items: { id: string; status: string }[] } = await (await support.ctx.request.get(`/api/admin/suppliers?q=${encodeURIComponent(email)}`)).json();
+  for (const x of old.items) if (x.status !== 'blocked') await support.post(`/admin/suppliers/${x.id}/status`, { from: x.status, to: 'blocked', reason: 'Прошлый прогон' });
 
   const applied = await seller.post('/supplier-applications', { company: 'ООО Проверка статуса', inn: newInn(), contactName: 'Ирина', phone: '+7 999 123-45-67', email, assortment: 'скраб-костюмы', acceptPdn: true });
   expect(applied.ok(), `заявка: ${applied.status()}`).toBe(true);
-  // Аккаунт с этим адресом уже есть — кабинет открывается ему сразу, без письма с приглашением
+  // Аккаунт с этим адресом уже есть и почта подтверждена — кабинет открывается сразу, без приглашения
   const approved = await support.post(`/admin/applications/${(await applied.json()).id}/approve`);
   expect(approved.ok(), `одобрение: ${approved.status()}`).toBe(true);
   const { supplierId } = await approved.json();
   const setStatus = (from: string, to: string) => support.post(`/admin/suppliers/${supplierId}/status`, { from, to, reason: REASON });
 
   const paused = await setStatus('active', 'paused');
-  test.skip(paused.status() === 404, 'статус поставщика в админке ещё не меняется');
   expect(paused.ok(), `приостановка: ${paused.status()}`).toBe(true);
 
   const page = await seller.ctx.newPage();

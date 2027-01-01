@@ -68,6 +68,8 @@ export type SupplierStatusInput = z.infer<typeof supplierStatusSchema>;
 /** Ставка НДС в чеке: код ЮKassa → название. Расчётные ставки (5/105, 22/122…) и отменённые 20% не предлагаем */
 export const VAT_LABEL: Record<number, string> = { 1: 'Без НДС', 2: '0%', 7: '5%', 8: '7%', 3: '10%', 11: '22%' };
 export const VAT_CODES = [1, 2, 7, 8, 3, 11];
+/** Ставка вне списка могла остаться в базе: показываем её как есть, а форма просит выбрать действующую */
+export const vatLabel = (code: number) => VAT_LABEL[code] ?? (code === 4 ? '20% (ставка отменена)' : `код ${code} (ставка не действует)`);
 
 export const supplierTermsSchema = z.object({
   commissionPct: z.coerce

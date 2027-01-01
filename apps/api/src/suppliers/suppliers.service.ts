@@ -44,7 +44,7 @@ export class SuppliersService {
   }
 
   listApplications(status?: 'new' | 'approved' | 'rejected') {
-    return this.prisma.supplierApplication.findMany({ where: status ? { status } : {}, orderBy: { createdAt: 'desc' }, take: 200 });
+    return this.prisma.supplierApplication.findMany({ where: status ? { status } : {}, omit: { ip: true }, orderBy: { createdAt: 'desc' }, take: 200 });
   }
 
   /** Одобрение: поставщик + владелец-пользователь + письмо-приглашение. */
@@ -57,7 +57,7 @@ export class SuppliersService {
 
     // Комиссия нового поставщика — из настроек платформы (ТЗ §8)
     const commissionBp = Math.round((await this.settings.get()).defaultCommissionPct * 100);
-    const { supplier, user, isNewUser } = await this.prisma.$transaction(async (tx) => {
+    const { supplier, user } = await this.prisma.$transaction(async (tx) => {
       const supplier = await tx.supplier.create({
         data: {
           commissionBp,
@@ -70,7 +70,6 @@ export class SuppliersService {
         },
       });
       let user = await tx.user.findUnique({ where: { email: app.email } });
-      const isNewUser = !user;
       if (!user) {
         // Пароль-заглушку никто не знает: вход только после установки пароля по приглашению.
         user = await tx.user.create({
@@ -79,10 +78,11 @@ export class SuppliersService {
       }
       await tx.supplierMember.create({ data: { supplierId: supplier.id, userId: user.id, role: 'owner' } });
       await tx.supplierApplication.update({ where: { id }, data: { status: 'approved', reviewedAt: new Date(), supplierId: supplier.id } });
-      return { supplier, user, isNewUser };
+      return { supplier, user };
     });
 
-    if (isNewUser) await this.auth.sendSupplierInvite(user, supplier.legalName);
+    // Аккаунт был, но почту не подтверждали — тоже приглашение: пароль из него подтвердит, что почта принадлежит поставщику
+    if (!user.emailVerifiedAt) await this.auth.sendSupplierInvite(user, supplier.legalName);
     else
       await this.mail.later('supplier.approved_existing', user.email, { 'supplier.name': supplier.legalName, loginUrl: `${config.webOrigin}/supplier/login` });
     await this.audit.log(admin.id, 'supplier.approve', 'supplier_application', id, { supplierId: supplier.id });
@@ -103,10 +103,13 @@ export class SuppliersService {
       id: supplier.id,
       legalName: supplier.legalName,
       inn: supplier.inn,
+      kpp: supplier.kpp ?? '',
+      contact: { name: supplier.contactName ?? '', phone: supplier.contactPhone ?? '', email: supplier.contactEmail ?? '' },
       status: supplier.status,
       statusReason: supplier.statusReason,
       payoutStatus: supplier.payoutStatus,
       commissionBp: supplier.commissionBp,
+      vatCode: supplier.vatCode,
       description: supplier.description ?? '',
       warehouseAddress: supplier.warehouseAddress ?? '',
       cdekCityCode: supplier.cdekCityCode,
@@ -136,10 +139,9 @@ export class SuppliersService {
     if (user && (await this.prisma.supplierMember.findUnique({ where: { supplierId_userId: { supplierId: supplier.id, userId: user.id } } }))) {
       throw new ConflictException({ message: 'Этот сотрудник уже есть в кабинете', errors: { email: 'Уже добавлен' } });
     }
-    const isNew = !user;
     if (!user) user = await this.prisma.user.create({ data: { email, role: 'supplier_staff', passwordHash: await argon2.hash(newToken()) } });
     await this.prisma.supplierMember.create({ data: { supplierId: supplier.id, userId: user.id, role } });
-    if (isNew) await this.auth.sendSupplierInvite(user, supplier.legalName);
+    if (!user.emailVerifiedAt) await this.auth.sendSupplierInvite(user, supplier.legalName);
     else
       await this.mail.later('supplier.member_access', email, { 'supplier.name': supplier.legalName, loginUrl: `${config.webOrigin}/supplier/login` });
     await this.audit.log(actor.id, 'supplier.member.invite', 'supplier', supplier.id, { email, role });

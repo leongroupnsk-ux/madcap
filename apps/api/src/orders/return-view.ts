@@ -70,6 +70,9 @@ export const partialOpenWhere = (prisma: PrismaClient) =>
 export const partialOpen = (s: { status: string; events: { status: string; bySupport: boolean }[]; items: { qty: number; returnedQty: number }[] }) =>
   s.status === 'delivered' && s.events.some((e) => e.status === 'delivered_partial' && !e.bySupport) && s.items.some((i) => i.returnedQty < i.qty);
 
+/** Не подтверждены за сутки или не отгружены в срок */
+export const overdueWhere = (now: Date) => ({ OR: [{ status: 'new', paidAt: { lt: new Date(now.getTime() - DAY) } }, { status: { in: ['confirmed', 'packed'] }, shipBy: { lt: now } }] }) satisfies Prisma.ShipmentWhereInput;
+
 /**
  * «Проблемные» отправления, одно условие для списка заказов и счётчика на главной админки: не подтверждены за сутки,
  * не отгружены в срок, не вручены целиком или частью и деньги не возвращены, возврат ждёт решения поддержки, дальше должен
@@ -78,8 +81,7 @@ export const partialOpen = (s: { status: string; events: { status: string; bySup
 export function problemWhere(prisma: PrismaClient, now = new Date()): Prisma.ShipmentWhereInput {
   return {
     OR: [
-      { status: 'new', paidAt: { lt: new Date(now.getTime() - DAY) } },
-      { status: { in: ['confirmed', 'packed'] }, shipBy: { lt: now } },
+      overdueWhere(now),
       { status: { in: UNDELIVERED_SHIPMENT as ShipmentStatus[] }, items: { some: { returnedQty: { lt: prisma.shipmentItem.fields.qty } } } },
       { status: 'delivered', ...partialOpenWhere(prisma) },
       { returns: { some: { OR: [{ status: 'disputed' }, moneyLate(now)] } } },

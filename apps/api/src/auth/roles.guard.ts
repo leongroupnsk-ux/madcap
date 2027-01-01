@@ -8,6 +8,13 @@ import { AuthGuard } from './auth.guard';
 const ROLES = 'roles';
 const AREA = 'staffArea';
 
+/**
+ * В админку и кабинет поставщика пускаем только с подтверждённой почтой: доступ выдают по адресу, а аккаунт с этим адресом
+ * мог завести кто угодно. Приглашение приходит на саму почту: пароль по ссылке из него её и подтверждает.
+ */
+export const needsVerifiedEmail = () =>
+  new ForbiddenException({ message: 'Почта не подтверждена. Откройте ссылку из письма-приглашения и задайте пароль — доступ откроется.', code: 'email_unverified' });
+
 @Injectable()
 export class RolesGuard implements CanActivate {
   constructor(
@@ -20,6 +27,7 @@ export class RolesGuard implements CanActivate {
     const user = ctx.switchToHttp().getRequest<{ user?: User }>().user;
     if (!user) throw new UnauthorizedException({ message: 'Нужно войти' });
     if (roles?.length && !roles.includes(user.role)) throw new ForbiddenException({ message: 'Недостаточно прав' });
+    if (user.role === 'admin' && !user.emailVerifiedAt) throw needsVerifiedEmail();
     // Обязательная 2FA: пока сотрудник её не включил, вся админка закрыта. Включение (/api/auth/totp/*),
     // /api/auth/me и выход живут вне @Roles и остаются доступны.
     if (user.role === 'admin' && twofaSetupRequired({ role: user.role, staffRole: user.staffRole, totpEnabled: Boolean(user.totpEnabledAt) }, await this.settings.security())) {

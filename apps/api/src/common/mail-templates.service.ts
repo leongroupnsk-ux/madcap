@@ -76,9 +76,10 @@ export class MailTemplatesService implements OnModuleInit {
    * тексты их бы не получили. Контакты не заданы или письмо своим сотрудникам — письмо остаётся как есть.
    */
   private async signed(key: MailTemplateKey, letter: { subject: string; text: string }): Promise<Pick<Mail, 'subject' | 'text' | 'replyTo'>> {
-    const support = (MAIL_TEMPLATES[key] as MailTemplateDef).internal ? null : await this.settings.support();
+    const { internal, secretLink } = MAIL_TEMPLATES[key] as MailTemplateDef;
+    const support = internal ? null : await this.settings.support();
     if (!support) return letter;
-    const foot = ['—', config.brandName, supportLine(support), support.email && 'Можно просто ответить на это письмо.'];
+    const foot = ['—', config.brandName, supportLine(support), support.email && !secretLink && 'Можно просто ответить на это письмо.'];
     return { subject: letter.subject, text: `${letter.text}\n\n${foot.filter(Boolean).join('\n')}`, ...(support.email ? { replyTo: support.email } : {}) };
   }
 

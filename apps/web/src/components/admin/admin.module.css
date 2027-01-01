@@ -203,6 +203,7 @@
   color: #666666;
 }
 .b_rejected,
+.b_blocked,
 .b_failed,
 .b_s_cancelled,
 .b_s_rejected,

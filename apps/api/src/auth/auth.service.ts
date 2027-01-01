@@ -121,19 +121,21 @@ export class AuthService {
   }
 
   /** Новый пароль; все сессии пользователя закрываются. Возвращает пользователя для автовхода. */
-  async resetPassword(token: string, password: string): Promise<User> {
-    const user = await this.setPassword(token, 'password_reset', password);
-    await this.prisma.session.deleteMany({ where: { userId: user.id } });
-    return user;
+  resetPassword(token: string, password: string): Promise<User> {
+    return this.setPassword(token, 'password_reset', password);
   }
 
-  /** Пароль по ссылке из письма. Заблокированному — отказ, и транзакция откатывается: прежними остаются и пароль, и ссылка */
+  /** Пароль по ссылке из письма; прежние сессии закрываются. Заблокированному — отказ, и транзакция откатывается: прежними остаются и пароль, и ссылка */
   private setPassword(token: string, type: AuthTokenType, password: string): Promise<User> {
     return this.prisma.$transaction(async (tx) => {
       const { userId } = await this.consumeToken(token, type, tx);
+      const before = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { emailVerifiedAt: true } });
       const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
       const { count } = await tx.user.updateMany({ where: { id: userId, blockedAt: null }, data: { passwordHash, emailVerifiedAt: new Date() } });
       if (!count) throw accountBlocked();
+      // Почту раньше не подтверждали: код входа мог включить не её владелец, и тогда он не вошёл бы в свой аккаунт
+      if (!before.emailVerifiedAt) await tx.user.update({ where: { id: userId }, data: { totpSecret: null, totpEnabledAt: null } });
+      await tx.session.deleteMany({ where: { userId } });
       return tx.user.findUniqueOrThrow({ where: { id: userId } });
     });
   }

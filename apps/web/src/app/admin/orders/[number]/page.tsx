@@ -115,7 +115,7 @@ export default function AdminOrderPage() {
             <section key={sh.no} className={`${s.panel} ${s.scroll}`}>
               <div className={s.head} style={{ marginBottom: 8 }}>
                 <h2 style={{ margin: 0 }}>
-                  {sh.no}. {sh.supplier}
+                  {sh.no}. <Link href={`/admin/suppliers/${sh.supplierId}`}>{sh.supplier}</Link>
                 </h2>
                 <div className={s.actions}>
                   <span className={`${s.badge} ${s[`b_s_${sh.status}`] ?? ''}`}>{SHIPMENT_STATUS_LABEL[sh.status]}</span>

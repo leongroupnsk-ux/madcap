@@ -3,6 +3,7 @@ import { Reflector } from '@nestjs/core';
 import type { Supplier, SupplierMemberRole, User } from '@prisma/client';
 import type { Request } from 'express';
 import { AuthGuard } from '../auth/auth.guard';
+import { needsVerifiedEmail } from '../auth/roles.guard';
 import { PrismaService } from '../common/prisma.service';
 
 export type SupplierContext = { supplier: Supplier; role: SupplierMemberRole };
@@ -33,6 +34,7 @@ export class SupplierGuard implements CanActivate {
     // Поставщиков несколько — открываем первого работающего: заблокированный не закрывает доступ к остальным
     const member = members.find((m) => m.supplier.status !== 'blocked') ?? members[0];
     if (!member) throw new ForbiddenException({ message: 'Нет доступа к кабинету поставщика' });
+    if (!req.user!.emailVerifiedAt) throw needsVerifiedEmail();
     if (member.supplier.status === 'blocked') throw new ForbiddenException({ message: 'Кабинет поставщика заблокирован. Свяжитесь с поддержкой.', code: 'supplier_blocked', reason: member.supplier.statusReason });
     const allowed = this.reflector.getAllAndOverride<SupplierMemberRole[]>(MEMBER_ROLES, [ctx.getHandler(), ctx.getClass()]);
     if (allowed?.length && !allowed.includes(member.role)) throw new ForbiddenException({ message: 'Недостаточно прав в кабинете поставщика' });

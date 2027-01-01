@@ -151,6 +151,7 @@ describe('контакты поддержки', () => {
 
     it('без контактов письма прежние: ни подписи, ни адреса для ответа', async () => {
       const sent = await sendAll();
+      // В письме одноразовая ссылка входа — «просто ответить» не предлагаем: цитата переслала бы её
       for (const k of keys) expect(sent[k], k).toEqual({ to: 'x@example.ru', ...(await templates(app).render(k, MAIL_TEMPLATES[k].sample as MailVars<typeof k>)), headers: undefined });
     });
 
@@ -159,7 +160,8 @@ describe('контакты поддержки', () => {
       await save(CONTACTS).expect(200);
       const sent = await sendAll();
       expect(keys.filter(internal).sort()).toEqual(['auth.staff_invite', 'premium.lead_manager', 'premium.lead_message', 'system.alert']);
-      for (const k of keys) expect(sent[k], k).toEqual(internal(k) ? plain[k] : { ...plain[k], text: `${plain[k]!.text}\n\n${FOOT}`, replyTo: CONTACTS.email });
+      // В письме одноразовая ссылка входа — «просто ответить» не предлагаем: цитата переслала бы её
+      for (const k of keys) expect(sent[k], k).toEqual(internal(k) ? plain[k] : { ...plain[k], text: `${plain[k]!.text}\n\n${/\/(reset-password|supplier\/invite)\?token=/.test(plain[k]!.text) ? FOOT.slice(0, FOOT.lastIndexOf('\n')) : FOOT}`, replyTo: CONTACTS.email });
       // Просим ответить на письмо — значит, ответ дойдёт
       const asks = keys.filter((k) => /ответьте на (это |наше )?письмо/i.test(sent[k]!.text));
       expect(asks).toEqual(expect.arrayContaining(['order.delivery_failed', 'order.return_disputed', 'order.return_rejected']));

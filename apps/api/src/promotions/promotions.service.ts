@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { dateRu, salePriceOf, type PromotionInput } from '@aesculap/shared';
+import { dateRu, percentRu, promoCommission, salePriceOf, type PromotionInput } from '@aesculap/shared';
 import type { Promotion, Supplier, User } from '@prisma/client';
 import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
@@ -36,9 +36,10 @@ export class PromotionsService {
     return now < p.applyFrom ? ('scheduled' as const) : ('waiting' as const);
   }
 
-  private view(p: Promotion) {
+  /** own — своя комиссия поставщика: ему показываем ту, которую он заплатит */
+  private view(p: Promotion, own?: number) {
     return {
-      id: p.id, name: p.name, slug: p.slug, description: p.description, badge: p.badge, minDiscountPct: p.minDiscountPct, commissionBp: p.commissionBp,
+      id: p.id, name: p.name, slug: p.slug, description: p.description, badge: p.badge, minDiscountPct: p.minDiscountPct, commissionBp: own === undefined ? p.commissionBp : promoCommission(own, p.commissionBp),
       applyFrom: p.applyFrom, applyTo: p.applyTo, startsAt: p.startsAt, endsAt: p.endsAt, onHomepage: p.onHomepage, newsletter: p.newsletter,
       requirements: p.requirements, phase: this.phase(p), acceptsApplications: new Date() >= p.applyFrom && new Date() <= p.applyTo,
     };
@@ -56,11 +57,12 @@ export class PromotionsService {
     if (await this.prisma.promotion.findUnique({ where: { slug } })) slug = `${slug}-${Date.now().toString(36)}`;
     const p = await this.prisma.promotion.create({ data: { ...this.data(input), slug } });
     await this.audit.log(admin.id, 'promotion.create', 'promotion', p.id, { name: p.name });
-    const suppliers = await this.prisma.supplier.findMany({ where: { status: 'active' }, select: { id: true } });
+    const suppliers = await this.prisma.supplier.findMany({ where: { status: 'active' }, select: { id: true, commissionBp: true } });
     for (const s of suppliers) {
+      const commission = promoCommission(s.commissionBp, p.commissionBp);
       await this.notifications.notify(s.id, 'promotion', {
         title: `Новая акция: ${p.name}`,
-        body: `Скидка от ${p.minDiscountPct}%, комиссия ${p.commissionBp / 100}% на время акции. Приём заявок до ${date(p.applyTo)}, акция ${date(p.startsAt)} — ${date(p.endsAt)}.`,
+        body: `Скидка от ${p.minDiscountPct}%, комиссия ${commission < s.commissionBp ? `${percentRu(commission)} вместо ${percentRu(s.commissionBp)} на время акции` : `ваша обычная, ${percentRu(commission)}`}. Приём заявок до ${date(p.applyTo)}, акция ${date(p.startsAt)} — ${date(p.endsAt)}.`,
         link: `/supplier/promotions/${p.id}`,
       });
     }
@@ -124,7 +126,7 @@ export class PromotionsService {
     const now = new Date();
     const rows = await this.prisma.promotion.findMany({ where: { endsAt: { gt: new Date(now.getTime() - 30 * DAY) } }, orderBy: { startsAt: 'asc' } });
     const out = [];
-    for (const p of rows) out.push({ ...this.view(p), stats: await this.stats(supplier, p) });
+    for (const p of rows) out.push({ ...this.view(p, supplier.commissionBp), stats: await this.stats(supplier, p) });
     return out;
   }
 
@@ -150,7 +152,7 @@ export class PromotionsService {
       orderBy: { title: 'asc' },
     });
     return {
-      promotion: { ...this.view(p), stats: await this.stats(supplier, p) },
+      promotion: { ...this.view(p, supplier.commissionBp), stats: await this.stats(supplier, p) },
       items: products.map((pr) => {
         const price = pr.variants.length ? Math.min(...pr.variants.map((v) => v.price)) : 0;
         const part = pr.promotions[0];
@@ -173,7 +175,7 @@ export class PromotionsService {
     return promos.map((p) => {
       const part = product.promotions.find((x) => x.promotionId === p.id);
       return {
-        ...this.view(p),
+        ...this.view(p, supplier.commissionBp),
         price,
         discountPct: part?.discountPct ?? null,
         salePrice: part ? salePriceOf(price, part.discountPct) : null,
