@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import {
-  anyForm, articleKey, articleText, colorFixes, colorsOf, corrections, escapeRe, expandSynonyms, isBegun, isCommon, joinShades, kindred, normalizeQuery, significant, sizesOfWord, specialtiesOf, stem, swapLayout, words,
+  anyForm, articleKey, articleText, colorFixes, colorsOf, corrections, escapeRe, expandSynonyms, isBegun, isCommon, joinShades, kindred, normalizeQuery, rootOf, significant, sizesOfWord, specialtiesOf, stem, swapLayout, vocabWords, words,
   type ColorHit, type Named,
 } from './search-text';
 
@@ -12,8 +12,12 @@ export type Lexicon = { words: string[]; colors: Named[]; specialties: Named[] }
 
 /** like — подстрока, start — с начала слова, form — слово с этой основой и любым окончанием, word — слово целиком */
 type Text = { w: string; how: 'like' | 'start' | 'form' | 'word' };
-/** Слово запроса: товар подходит, если совпало хоть что-то из этого. similar — похожее слово в названии: последнее, что показываем */
-type Word = { texts: Text[]; similar: string | null; colors: ColorHit[]; specialties: string[]; article: string | null; sizes: string[] };
+/**
+ * Слово запроса: товар подходит, если совпало хоть что-то из этого. В выдаче сначала слово, как его набрали (texts), потом
+ * исправленное (fixes), потом однокоренные (cognates), в конце — просто похожие (similar). numbered — у размера: как он
+ * выглядит в имени модели, «модель 48»
+ */
+type Word = { texts: Text[]; fixes: Text[]; cognates: Text[]; similar: string | null; colors: ColorHit[]; specialties: string[]; article: string | null; sizes: string[]; numbered: string | null };
 /** own — слова набрал покупатель, а не подставил словарь синонимов: такие совпадения в выдаче выше */
 type Variant = { words: Word[]; own: boolean };
 export type SearchPlan = {
@@ -27,15 +31,15 @@ export type SearchPlan = {
   titles: string[];
 };
 
-const only = (w: Partial<Word>): Word => ({ texts: [], similar: null, colors: [], specialties: [], article: null, sizes: [], ...w });
+const only = (w: Partial<Word>): Word => ({ texts: [], fixes: [], cognates: [], similar: null, colors: [], specialties: [], article: null, sizes: [], numbered: null, ...w });
 const isSize = (w: string) => sizesOfWord(w).length > 0;
 
 /**
  * План поиска: варианты строки (как есть, в другой раскладке, с заменой по синонимам), в каждом — значимые слова.
- * Товар подходит, если по какому-то варианту совпали все его слова. Верно написанное слово ищется как есть и в других формах,
- * незнакомое — ещё исправленным и просто похожим: «тапочки» и «майка» — не опечатки в «шапочке» и «маске». Слова из словаря
- * синонимов и исправления — только с начала слова, иначе «топ» находил бы «орТОПедические». Название цвета ищется только
- * целым словом: похожими на «белый» оказались бы и «Белла», и «бельё».
+ * Товар подходит, если по какому-то варианту совпали все его слова. Верно написанное слово ищется как есть, в других формах
+ * и в однокоренных словах, незнакомое — ещё исправленным и просто похожим: «тапочки» и «майка» — не опечатки в «шапочке» и «маске».
+ * Слова из словаря синонимов и исправления — только с начала слова, иначе «топ» находил бы «орТОПедические». Название цвета
+ * ищется только целым словом: похожими на «белый» оказались бы и «Белла», и «бельё».
  */
 export function planSearch(q: string, lex: Lexicon): SearchPlan {
   const norm = normalizeQuery(q);
@@ -53,7 +57,8 @@ export function planSearch(q: string, lex: Lexicon): SearchPlan {
       const main = significant(ws);
       return (sized ? ws.filter((w) => main.includes(w) || isSize(w)) : main).slice(0, MAX_FIXED_WORDS);
     };
-    const own = new Map(pick(all).map((w) => [w, sized && isSize(w) ? sizeWord(w) : ownWord(w, all, lex, typed === base)]));
+    const own = new Map<string, Word>();
+    for (const w of pick(all)) own.set(w, sized && isSize(w) ? sizeWord(w, own.get(all[all.indexOf(w) - 1])) : ownWord(w, all, lex, typed === base));
     for (const str of expandSynonyms(text)) {
       const ws = pick(words(str));
       if (ws.length) variants.push({ words: ws.map((w) => own.get(w) ?? only({ texts: forms(w, 'start') })), own: str === text });
@@ -88,7 +93,23 @@ const isClear = (q: string, lex: Lexicon) => significant(words(joinShades(q, lex
 /** Исправлять нечего: слово написано верно или это часть слова из названий или синонима — его ещё набирают */
 export const isKnown = (w: string, all: string[], lex: Lexicon) => isSpelled(w, all, lex) || isBegun(w) || lex.words.some((v) => v.includes(w));
 
-const sizeWord = (w: string) => only({ texts: [{ w, how: 'word' }], sizes: sizesOfWord(w), article: articleKey(w) });
+/** Специальности, о которых говорит слово целиком или его начало: «хирургический», «медсестринский». «Хирургичка» — это костюм */
+function jobsOf(w: string, all: string[], lex: Lexicon): string[] {
+  const ids = specialtiesOf(w, all, lex.specialties);
+  if (ids.length || isCommon(w)) return ids;
+  const job = lex.specialties.flatMap((s) => vocabWords(s.name)).map(stem).find((x) => w.startsWith(x));
+  return job ? specialtiesOf(job, all, lex.specialties) : [];
+}
+
+/**
+ * after — слово запроса перед размером. «Актив 48» — имя модели, если стоит в названии так же, подряд. После названия вещи («халат 48»),
+ * другого размера и в диапазоне («48-50», «48/170») это и в названии размер
+ */
+function sizeWord(w: string, after?: Word) {
+  const names = after && !after.sizes.length ? [...after.texts, ...after.fixes, ...after.cognates].map((t) => t.w) : [];
+  const isName = /^\d+$/.test(w) && names.length > 0 && !names.some(isCommon);
+  return only({ texts: [{ w, how: 'word' }], sizes: sizesOfWord(w), article: articleKey(w), numbered: isName ? `(${names.map(escapeRe).join('|')})[a-zа-я]*[^a-zа-я0-9]+${w}(?![a-zа-я0-9]|[-–/]\\d)` : null });
+}
 
 /** Слово и другие его формы. Короткое ищем с начала: «топ» есть в каждом «ортопедическом». Длинную основу — тоже: «хирурга» — это и «хирургическая» */
 function forms(w: string, how: 'like' | 'start' = w.length <= 3 ? 'start' : 'like'): Text[] {
@@ -101,18 +122,24 @@ function ownWord(w: string, all: string[], lex: Lexicon, guess: boolean): Word {
   const article = articleKey(w);
   const color = colorsOf(w, lex.colors);
   if (color) return only({ colors: [color], article });
-  const specialties = specialtiesOf(w, all, lex.specialties);
-  if (isSpelled(w, all, lex)) return only({ texts: [w, ...kindred(w)].flatMap((x) => forms(x, x === w ? undefined : 'start')), specialties, article });
+  const jobs = jobsOf(w, all, lex);
+  const startOf = (x: string): Text => ({ w: x, how: 'start' });
+  const root = rootOf(w);
+  const cognates = root ? [startOf(root)] : [];
+  if (isSpelled(w, all, lex)) return only({ texts: [w, ...kindred(w)].flatMap((x) => forms(x, x === w ? undefined : 'start')), cognates, specialties: jobs, article });
   const known = isKnown(w, all, lex);
   const fixes = known ? [] : corrections(w, lex.words);
   // Ошиблись в цвете — ищем как цвет, по наличию, а не как слово в названии
   const colors = (known ? [] : [...colorFixes(w, lex.colors), ...fixes]).flatMap((f) => colorsOf(f, lex.colors) ?? []);
   return only({
-    texts: [{ w, how: w.length <= 3 ? 'start' : 'like' }, ...fixes.filter((f) => !colorsOf(f, lex.colors)).map((f): Text => ({ w: f, how: 'start' }))],
+    texts: [{ w, how: w.length <= 3 ? 'start' : 'like' }],
+    fixes: fixes.filter((f) => !colorsOf(f, lex.colors)).map(startOf),
+    // Начало слова с ошибкой ни о чём не говорит
+    cognates: fixes.length ? [] : cognates,
     // Число похожим не ищем: «1101» и «1100» — разные модели
     similar: guess && w.length > 3 && !/\d/.test(w) ? w : null,
     colors: [...new Map(colors.map((c) => [c.text, c])).values()],
-    specialties: fixes.flatMap((f) => specialtiesOf(f, all, lex.specialties)),
+    specialties: [...jobs, ...fixes.flatMap((f) => specialtiesOf(f, all, lex.specialties))],
     article,
   });
 }
@@ -132,6 +159,9 @@ const inSizes = (sizes: string[]) => Prisma.sql`p.id IN (SELECT "productId" FROM
 /** Внутри кавычек: открывающая стоит не после слова, и до искомого их не закрыли */
 const QUOTED = '(^|[^a-zа-я0-9.!?)»”"])[«„“"]([^«»„“”"]*[^a-zа-я0-9«»„“”"])?';
 
+const TITLE = Prisma.sql`p.title`;
+const inTitle = (texts: Text[]) => any(texts.map((t) => matches(TITLE, t)));
+
 /**
  * Совпадение по названию, цвету или размеру — оно важнее бренда и категории. Цвет и размер — только те, что есть в наличии. Слово
  * в названии говорит о цвете, если такой цвет у товара бывает: «Халат белый» с распроданным белым по запросу «белый» не показываем.
@@ -139,16 +169,18 @@ const QUOTED = '(^|[^a-zа-я0-9.!?)»”"])[«„“"]([^«»„“”"]*[^a-z�
  */
 const titled = (w: Word) =>
   any([
-    ...w.texts.map((t) => matches(Prisma.sql`p.title`, t)),
+    inTitle(w.texts),
     ...(w.sizes.length ? [inSizes(w.sizes)] : []),
     ...w.colors.flatMap((c) => {
       const ids = [...c.exact, ...c.near];
-      const named = startsWith(Prisma.sql`p.title`, c.text);
-      return ids.length ? [inColors(ids, true), Prisma.sql`(${named} AND (NOT ${inColors(ids, false)} OR p.title ~ ${QUOTED + c.text}))`] : [named];
+      const named = startsWith(TITLE, c.text);
+      return ids.length ? [inColors(ids, true), Prisma.sql`(${named} AND (NOT ${inColors(ids, false)} OR ${TITLE} ~ ${QUOTED + c.text}))`] : [named];
     }),
   ]);
 /** Похожее слово в названии. Цвет, в котором ошиблись, так не ищем: он уже проверен по наличию */
-const similar = (w: Word) => every([Prisma.sql`${w.similar} <% p.title`, ...w.colors.map((c) => Prisma.sql`NOT ${startsWith(Prisma.sql`p.title`, c.text)}`)]);
+const similar = (w: Word) => (w.similar ? every([Prisma.sql`${w.similar} <% ${TITLE}`, ...w.colors.map((c) => Prisma.sql`NOT ${startsWith(TITLE, c.text)}`)]) : Prisma.sql`FALSE`);
+/** Число из запроса — в названии после того же слова, то есть в имени модели */
+const numbered = (w: Word) => (w.numbered ? startsWith(TITLE, w.numbered) : Prisma.sql`FALSE`);
 
 const ARTICLE = (col: string) => Prisma.raw(`translate(lower(${col}), 'ё-_/. ', 'е')`);
 /** Артикул целиком, а от четырёх знаков — и по началу. Одни цифры — ещё и без букв впереди: «1101» — это и «MT-1101» */
@@ -160,7 +192,7 @@ const startsWithKey = (col: Prisma.Sql, key: string) => (/^\d+$/.test(key) ? Pri
 
 const other = (w: Word) => {
   const name = Prisma.sql`translate(lower(name), 'ё', 'е')`;
-  const named = [...w.texts.map((t) => matches(name, t)), ...w.colors.map((c) => startsWith(name, c.text))];
+  const named = [...[...w.texts, ...w.fixes].map((t) => matches(name, t)), ...w.colors.map((c) => startsWith(name, c.text))];
   return any([
     ...(named.length ? [Prisma.sql`p."brandId" IN (SELECT id FROM brands WHERE ${any(named)})`, Prisma.sql`p."categoryId" IN (SELECT id FROM categories WHERE ${any(named)})`] : []),
     ...(w.specialties.length ? [Prisma.sql`p.id IN (SELECT "productId" FROM product_specialties WHERE "specialtyId" = ANY(${w.specialties}::uuid[]))`] : []),
@@ -170,28 +202,36 @@ const other = (w: Word) => {
 
 /**
  * Один запрос на весь план. Одни и те же слова повторяются почти в каждом варианте строки, поэтому каждое проверяется
- * один раз (столбцы t, o и s), а варианты складываются уже из ответов; OFFSET 0 не даёт планировщику считать их заново.
- * rank: 0 — артикул модели целиком (его видно на странице товара), 1 — артикул размера; дальше — совпало в названии (2–4),
- * только по бренду, категории, специальности и синониму (5–7) или просто похоже (8–10); внутри — сначала тот самый цвет,
- * потом близкий, потом цвет только словом в названии. skuColor — цвет вещи, артикул размера которой набрали.
+ * один раз (столбцы t, f, c, o и s), а варианты складываются уже из ответов; OFFSET 0 не даёт планировщику считать их заново.
+ * rank: 0 — артикул модели целиком (его видно на странице товара), 1 — артикул размера. Дальше решает первое отличие:
+ * набрали имя этой модели с числом (byName); где нашлись слова (steps); есть названный размер, а не только число в названии;
+ * тот самый цвет, близкий или только слово в названии. skuColor — цвет вещи, артикул размера которой набрали; bySize — есть
+ * названный размер, и это не число из имени модели.
  */
 export function searchSql(plan: SearchPlan): Prisma.Sql {
   const unique = [...new Map(plan.variants.flatMap((v) => v.words).map((w) => [JSON.stringify(w), w]))];
   const at = new Map(unique.map(([key], i) => [key, i]));
   const col = (prefix: string, w: Word) => Prisma.raw(`${prefix}${at.get(JSON.stringify(w))}`);
-  const columns = unique.flatMap(([, w]) => [Prisma.sql`${titled(w)} AS ${col('t', w)}, ${other(w)} AS ${col('o', w)}`, ...(w.similar ? [Prisma.sql`${similar(w)} AS ${col('s', w)}`] : [])]);
+  const checks: Record<string, (w: Word) => Prisma.Sql> = { t: titled, f: (w) => inTitle(w.fixes), c: (w) => inTitle(w.cognates), o: other, s: similar };
+  const columns = unique.flatMap(([, w]) => Object.entries(checks).map(([x, check]) => Prisma.sql`${check(w)} AS ${col(x, w)}`));
+  const sized = unique.flatMap(([, w]) => (w.sizes.length ? [w] : []));
   /** Варианты, у которых по каждому слову верно хоть что-то из названных столбцов */
-  const found = (variants: Variant[], prefixes: string) =>
-    any(variants.map((v) => every(v.words.map((w) => any([...prefixes].filter((x) => x !== 's' || w.similar).map((x) => col(x, w)))))));
+  const found = (variants: Variant[], prefixes: string) => any(variants.map((v) => every(v.words.map((w) => any([...prefixes].map((x) => col(x, w)))))));
+  const own = plan.variants.filter((v) => v.own);
+  // Слова запроса в названии: как набраны, исправленные, однокоренные. То же и ещё бренд, категория, специальность и синонимы.
+  // Дальше — просто похожие
+  const steps = [Prisma.sql`whole OR ${found(own, 't')}`, found(own, 'tf'), found(own, 'tfc'), found(plan.variants, 'tfo'), found(plan.variants, 'tfco')].map((x, i) => Prisma.sql`WHEN ${x} THEN ${i}::int`);
   const asked = [...plan.exact, ...plan.near];
   const yes = (ids: string[]) => (ids.length ? inColors(ids, true) : Prisma.sql`FALSE`);
   return Prisma.sql`
     SELECT id, "byColor", "bySize", CASE WHEN article = 1 THEN "skuColor" END AS "skuColor",
-      COALESCE(article, (CASE WHEN whole OR ${found(plan.variants.filter((v) => v.own), 't')} THEN 2 WHEN ${found(plan.variants, 'to')} THEN 5 ELSE 8 END) + (CASE WHEN "exactColor" THEN 0 WHEN "byColor" THEN 1 ELSE 2 END)) AS rank
+      COALESCE(article, 2 + (CASE WHEN "byName" THEN 0 ELSE 36 END) + 6 * (CASE ${Prisma.join(steps, ' ')} ELSE 5 END)
+        + (CASE WHEN "bySize" THEN 0 ELSE 3 END) + (CASE WHEN "exactColor" THEN 0 WHEN "byColor" THEN 1 ELSE 2 END)) AS rank
     FROM (
       SELECT p.id, sku."colorId" AS "skuColor", CASE WHEN ${ARTICLE('p."externalId"')} = ANY(${plan.articles}) THEN 0 WHEN sku."colorId" IS NOT NULL THEN 1 END AS article,
         ${plan.titles.length ? Prisma.sql`trim(regexp_replace(p.title, '[^a-zа-я0-9]+', ' ', 'g')) = ANY(${plan.titles})` : Prisma.sql`FALSE`} AS whole,
-        ${yes(asked)} AS "byColor", ${yes(plan.exact)} AS "exactColor", ${plan.sizes.length ? inSizes(plan.sizes) : Prisma.sql`FALSE`} AS "bySize", ${Prisma.join(columns)}
+        ${yes(asked)} AS "byColor", ${yes(plan.exact)} AS "exactColor", ${any(sized.map((w) => every([inSizes(w.sizes), Prisma.sql`NOT ${numbered(w)}`])))} AS "bySize",
+        ${any(sized.map(numbered))} AS "byName", ${Prisma.join(columns)}
       FROM (SELECT id, "brandId", "categoryId", "externalId", translate(lower(title), 'ё', 'е') AS title FROM products WHERE "moderationStatus" = 'published' OFFSET 0) p
       LEFT JOIN (
         SELECT DISTINCT ON ("productId") "productId", "colorId" FROM product_variants
@@ -199,7 +239,7 @@ export function searchSql(plan: SearchPlan): Prisma.Sql {
       ) sku ON sku."productId" = p.id
       OFFSET 0
     ) q
-    WHERE article IS NOT NULL OR whole OR ${found(plan.variants, 'tos')}
+    WHERE article IS NOT NULL OR whole OR ${found(plan.variants, 'tfcos')}
     ORDER BY rank, id
     LIMIT 2000`;
 }
