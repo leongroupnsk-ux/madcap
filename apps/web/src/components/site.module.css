@@ -217,6 +217,18 @@
 .footerRow .footerAccent {
   color: var(--c-sale);
 }
+.footerSupport {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 16px;
+  font-size: 14px;
+  line-height: 20px;
+  color: #53645b;
+}
+.footerSupport a {
+  overflow-wrap: anywhere;
+}
 .footerLegal {
   margin-top: 12px;
   font-size: 12px;

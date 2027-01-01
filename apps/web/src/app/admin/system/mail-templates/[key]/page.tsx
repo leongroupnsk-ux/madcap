@@ -12,7 +12,10 @@ type View = {
   key: string; group: string; title: string; description: string;
   vars: { name: string; label: string; required: boolean }[];
   subject: string; text: string; defaultSubject: string; defaultText: string; customized: boolean; updatedAt: string | null;
+  /** Письмо своим сотрудникам: без контактов поддержки */
+  internal: boolean;
 };
+type Preview = { subject: string; text: string; replyTo?: string };
 type Msg = { tone: 'error' | 'success'; text: string } | null;
 
 /** Редактор шаблона: тема и текст, переменные (клик — вставить), предпросмотр на тестовых данных, тест себе, сброс */
@@ -23,7 +26,7 @@ export default function MailTemplatePage() {
   const [text, setText] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<Msg>(null);
-  const [preview, setPreview] = useState<{ subject: string; text: string } | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
 
@@ -117,11 +120,20 @@ export default function MailTemplatePage() {
               </span>
             )}
           </label>
+          <p className={s.muted} style={{ margin: 0 }}>
+            {v.internal ? (
+              'Письмо уходит своим сотрудникам, поэтому контактов поддержки в нём нет.'
+            ) : (
+              <>
+                Контакты поддержки встанут под текст сами, ответ на письмо придёт туда же. Сюда их не вписывайте: они меняются в разделе <Link href="/admin/system">«Сотрудники и настройки»</Link> → «Настройки платформы».
+              </>
+            )}
+          </p>
           <div className={s.actions}>
             <Button disabled={busy || !dirty} onClick={() => run(() => api<View>(`/admin/system/mail-templates/${key}`, draft, 'PUT'), 'Шаблон сохранён').then((x) => x && apply(x))}>
               Сохранить
             </Button>
-            <Button variant="outline" disabled={busy} onClick={() => run(() => api<{ subject: string; text: string }>(`/admin/system/mail-templates/${key}/preview`, draft)).then((x) => x && setPreview(x))}>
+            <Button variant="outline" disabled={busy} onClick={() => run(() => api<Preview>(`/admin/system/mail-templates/${key}/preview`, draft)).then((x) => x && setPreview(x))}>
               Предпросмотр
             </Button>
             <Button variant="outline" disabled={busy} onClick={() => run(() => api<{ to: string }>(`/admin/system/mail-templates/${key}/test`, draft)).then((x) => x && setMsg({ tone: 'success', text: `Тестовое письмо отправлено на ${x.to}` }))}>
@@ -146,6 +158,11 @@ export default function MailTemplatePage() {
               <p>
                 <b>Тема:</b> {preview.subject}
               </p>
+              {preview.replyTo && (
+                <p style={{ overflowWrap: 'anywhere' }}>
+                  <b>Ответ придёт на:</b> {preview.replyTo}
+                </p>
+              )}
               <pre style={{ whiteSpace: 'pre-wrap', font: '400 14px/1.6 var(--font-sans)', background: 'var(--c-surface-soft)', padding: 16, borderRadius: 12, margin: 0 }}>{preview.text}</pre>
             </div>
           )}

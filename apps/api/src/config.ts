@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { supportEnv } from '@aesculap/shared';
 
 function required(name: string): string {
   const v = process.env[name];
@@ -15,6 +16,8 @@ export const config = {
   /** smtp://user:pass@smtp.example.ru:465 — для MAIL_DRIVER=smtp */
   smtpUrl: process.env.SMTP_URL ?? '',
   mailFrom: process.env.MAIL_FROM ?? 'aesculap <noreply@example.ru>',
+  /** Контакты поддержки по умолчанию: владелец меняет их в «Настройках платформы» (common/settings.service.ts) */
+  support: supportEnv(process.env),
   /** Куда слать алерты о сбоях (вебхуки оплаты) */
   alertEmail: process.env.ALERT_EMAIL ?? '',
   /** Чат Telegram для сообщений об ошибках API и сайта (monitoring/error-alerts.service.ts) и служебных — ops/notify.sh */
@@ -101,6 +104,7 @@ export function assertProductionConfig() {
     Boolean(config.captcha.serverKey) !== Boolean(config.captcha.clientKey) && 'SMARTCAPTCHA_SERVER_KEY и SMARTCAPTCHA_CLIENT_KEY задаются парой',
     !process.env.UNSUBSCRIBE_SECRET && 'нужен UNSUBSCRIBE_SECRET (подпись ссылок отписки от рассылки)',
     !config.webOrigin.startsWith('https://') && 'WEB_ORIGIN должен быть https://',
+    !config.support.email && 'нужен SUPPORT_EMAIL или OPERATOR_EMAIL: на сайте и в письмах просим написать в поддержку',
   ].filter(Boolean);
   if (problems.length) throw new Error(`Небезопасная конфигурация продакшена:\n- ${problems.join('\n- ')}\n(для демо-стенда — ALLOW_TEST_PROVIDERS=1)`);
 }

@@ -26,6 +26,11 @@ export default defineConfig({
       // Рассылка без пауз между пачками; маленькая пачка, чтобы проверить переход между пачками
       NEWSLETTER_PAUSE_MS: '0',
       NEWSLETTER_BATCH: '2',
+      // Контакты из .env разработчика добавили бы к письмам подпись; тесты, которым она нужна, задают её сами
+      SUPPORT_EMAIL: '',
+      SUPPORT_PHONE: '',
+      SUPPORT_HOURS: '',
+      OPERATOR_EMAIL: '',
     },
     include: ['test/**/*.test.ts'], fileParallelism: false, testTimeout: 20000 },
 });

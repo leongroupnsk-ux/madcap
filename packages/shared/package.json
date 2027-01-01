@@ -41,6 +41,11 @@
       "types": "./dist/sizes.d.ts",
       "import": "./dist/esm/sizes.js",
       "require": "./dist/sizes.js"
+    },
+    "./support": {
+      "types": "./dist/support.d.ts",
+      "import": "./dist/esm/support.js",
+      "require": "./dist/support.js"
     }
   }
 }

@@ -4,6 +4,7 @@ import {
   RETURN_ANSWER_DAYS, RETURN_KIND_LABEL, RETURN_METHOD_LABEL, RETURN_MONEY_DAYS, RETURN_STATUS_LABEL, cdekTrackUrl, dateRu, formatRub, plural, sellerFault, type ReturnKind, type ReturnMethod,
 } from '@aesculap/shared';
 import { useState } from 'react';
+import { SupportText } from '@/components/support/Support';
 import { Alert, Button, Field, Modal } from '@/components/ui';
 import o from '@/components/shop/order.module.css';
 import type { OrderData, Shipment } from './OrderView';
@@ -20,7 +21,7 @@ type Call = (path: string, body: object) => Promise<boolean>;
 const TONE: Record<string, string> = { rejected: o.statusBad, refunded: o.status, cancelled: o.statusOff };
 
 /** Что происходит с возвратом и что делать покупателю */
-function Next({ r }: { r: ReturnRow }) {
+function Next({ r, subject }: { r: ReturnRow; subject: string }) {
   // После спора законный день мог уже пройти
   const money = new Date(r.moneyUntil) > new Date() ? `Деньги вернём не позже ${dateRu(r.moneyUntil)}.` : 'Деньги вернём сразу, как решится вопрос с вещью.';
   if (r.status === 'requested') return <p>Поставщик ответит в течение {RETURN_ANSWER_DAYS} дней, иначе решит поддержка. {money}</p>;
@@ -66,8 +67,17 @@ function Next({ r }: { r: ReturnRow }) {
           {r.final ? 'Решение поддержки' : 'Причина'}: {r.rejectReason}
         </p>
         {r.paidApart && <p>Возврат денег за эти вещи оформлен отдельно от этой заявки.</p>}
-        {r.sendBack && <p>{r.receivedAt ? 'Вещь у поставщика, он' : 'Когда вещь дойдёт до поставщика, он'} отправит её вам обратно. Если посылки нет, ответьте на письмо об отказе.</p>}
-        {r.final && !r.paidApart && <p>Это окончательное решение. Если появились новые факты, ответьте на письмо об отказе.</p>}
+        {r.sendBack && (
+          <p>
+            {r.receivedAt ? 'Вещь у поставщика, он' : 'Когда вещь дойдёт до поставщика, он'} отправит её вам обратно.{' '}
+            <SupportText subject={subject}>Если посылки нет, напишите в поддержку или ответьте на письмо об отказе.</SupportText>
+          </p>
+        )}
+        {r.final && !r.paidApart && (
+          <p>
+            <SupportText subject={subject}>Это окончательное решение. Если появились новые факты, напишите в поддержку или ответьте на письмо об отказе.</SupportText>
+          </p>
+        )}
       </>
     );
   }
@@ -80,6 +90,7 @@ export function ReturnCard({ r, number, busy, error, call, onOpen }: { r: Return
   const [text, setText] = useState('');
   const path = `/orders/${number}/returns/${r.id}`;
   const pickup = r.method === 'pickup';
+  const subject = `Возврат, заказ № ${number}`;
   // Ошибка на странице одна: от прошлого действия в новом окне она сбила бы с толку
   const open = (f: typeof form) => (onOpen(), setText(''), setForm(f));
   const submit = async (action: string, body: object) => (await call(`${path}/${action}`, body)) && setForm(null);
@@ -92,7 +103,7 @@ export function ReturnCard({ r, number, busy, error, call, onOpen }: { r: Return
       <p>
         {RETURN_KIND_LABEL[r.kind]}: {r.items.map((i) => `${i.title}${i.qty > 1 ? ` × ${i.qty}` : ''}`).join(', ')}
       </p>
-      <Next r={r} />
+      <Next r={r} subject={subject} />
       <div className={o.returnActions}>
         {r.status === 'approved' && (
           <button type="button" className={o.link} onClick={() => open('sent')}>
@@ -129,7 +140,7 @@ export function ReturnCard({ r, number, busy, error, call, onOpen }: { r: Return
       {form === 'appeal' && (
         <Modal eyebrow="Возврат" title="Оспорить отказ" onClose={() => setForm(null)}>
           <p className={o.muted} style={{ marginBottom: 12 }}>
-            Заявку рассмотрит поддержка. Фото можно прислать ответом на письмо об отказе.
+            <SupportText subject={subject}>Заявку рассмотрит поддержка. Фото можно прислать ответом на письмо об отказе или в поддержку.</SupportText>
           </p>
           <Field label="Почему отказ неверный" value={text} onChange={(e) => setText(e.target.value)} placeholder="Вещь не ношена, бирка на месте" maxLength={500} />
           {error && <Alert tone="error">{error}</Alert>}

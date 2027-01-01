@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
 import { ApproveReturn } from '@/components/returns/ApproveReturn';
+import { SupportHint } from '@/components/support/Support';
 import { Alert, Button, Field, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 import { StatusBadge, nextAction } from '../OrdersTable';
@@ -98,11 +99,23 @@ export function ShipmentDetail({ id }: { id: string }) {
         <div className={s.notice}>
           {d.overdue ? `Посылку нужно было сдать в СДЭК до ${dateRu(d.shipBy)}. Сдайте её как можно скорее: покупатель ждёт, поддержка уже знает.` : `Сдайте посылку в СДЭК до ${dateRu(d.shipBy)} включительно.`}
           {d.hasWaybill && ' Накладная готова, статус сменится, когда СДЭК примет посылку.'}
+          {d.overdue && (
+            <SupportHint subject={`Заказ № ${d.number}`} className={s.noticeHint}>
+              Не получается отправить? Напишите в поддержку.
+            </SupportHint>
+          )}
         </div>
       )}
       {d.status === 'returning' && <div className={s.notice}>Покупатель не получил посылку, СДЭК везёт её обратно к вам. Когда она вернётся, внесите вещи в остаток.</div>}
       {d.status === 'returned' && <div className={s.notice}>Посылка вернулась к вам. Проверьте вещи и внесите их в остаток: сами они в продажу не возвращаются.</div>}
-      {d.status === 'lost' && <div className={s.notice}>СДЭК сообщил, что посылка утрачена. Поддержка займётся возмещением и напишет вам.</div>}
+      {d.status === 'lost' && (
+        <div className={s.notice}>
+          СДЭК сообщил, что посылка утрачена. Поддержка займётся возмещением и напишет вам.
+          <SupportHint subject={`Заказ № ${d.number}`} className={s.noticeHint}>
+            Есть вопросы? Напишите в поддержку.
+          </SupportHint>
+        </div>
+      )}
       {d.status === 'rejected' && d.rejectReason && <div className={s.notice}>Вы отклонили заказ: {d.rejectReason}</div>}
 
       {/* Кадр .Partner-Orders-Order: слева состав и итог, справа клиент (мятная) и доставка (тёмная) */}
@@ -182,7 +195,14 @@ export function ShipmentDetail({ id }: { id: string }) {
                           )}
                         </div>
                       )}
-                      {r.status === 'disputed' && <div>{r.disputeReason}. Поддержка решит сама, но вы можете сразу вернуть деньги.</div>}
+                      {r.status === 'disputed' && (
+                        <div>
+                          {r.disputeReason}. Поддержка решит сама, но вы можете сразу вернуть деньги.
+                          <SupportHint subject={`Возврат, заказ № ${d.number}`} className={s.noticeHint}>
+                            Есть что добавить? Напишите в поддержку.
+                          </SupportHint>
+                        </div>
+                      )}
                       {r.rejectReason && <div className={s.muted}>Отказ: {r.rejectReason}</div>}
                       {r.paidApart && <div>Возврат денег за эти вещи оформлен отдельно от этой заявки.{(r.sentAt || r.receivedAt) && ' Если вещь у вас, обратно её не отправляйте.'}</div>}
                       {r.sendBack && <div>{r.receivedAt ? 'Верните' : 'Вещь в пути к вам. Когда придёт, верните'} её покупателю: свяжитесь с ним и договоритесь об отправке.</div>}

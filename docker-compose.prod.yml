@@ -65,7 +65,7 @@ services:
       dockerfile: apps/web/Dockerfile
       args: { API_INTERNAL_URL: http://api:4100 }
     restart: unless-stopped
-    # Сайту ключи оплаты и доставки не нужны — только адрес API и реквизиты для юридических страниц
+    # Сайту ключи оплаты и доставки не нужны — только адрес API, реквизиты для юридических страниц и контакты поддержки
     environment:
       API_INTERNAL_URL: http://api:4100
       SITE_URL: https://${DOMAIN}
@@ -77,6 +77,10 @@ services:
       OPERATOR_OGRN: ${OPERATOR_OGRN:-}
       OPERATOR_ADDRESS: ${OPERATOR_ADDRESS:-}
       OPERATOR_EMAIL: ${OPERATOR_EMAIL:-}
+      # На случай, когда API не отвечает: экран ошибки всё равно покажет, куда писать
+      SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
+      SUPPORT_PHONE: ${SUPPORT_PHONE:-}
+      SUPPORT_HOURS: ${SUPPORT_HOURS:-}
     mem_limit: 1g
     depends_on:
       api: { condition: service_healthy }

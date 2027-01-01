@@ -1,6 +1,7 @@
 'use client';
 
 import { useId, useState, type InputHTMLAttributes, type ReactNode } from 'react';
+import { SupportText } from '@/components/support/Support';
 import s from './auth.module.css';
 
 type Props = InputHTMLAttributes<HTMLInputElement> & { label: string; error?: string };
@@ -38,7 +39,7 @@ export function AuthField({ label, error, type, ...rest }: Props) {
       </div>
       {error && (
         <span id={`${id}-err`} className={s.error}>
-          {error}
+          <SupportText>{error}</SupportText>
         </span>
       )}
     </div>
@@ -56,7 +57,7 @@ export function AuthCheckbox({ children, error, ...rest }: InputHTMLAttributes<H
       </label>
       {error && (
         <span id={`${id}-err`} className={s.error}>
-          {error}
+          <SupportText>{error}</SupportText>
         </span>
       )}
     </div>

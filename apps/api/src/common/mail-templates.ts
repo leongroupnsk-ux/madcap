@@ -20,6 +20,8 @@ type Def = {
   sample: Record<string, string>;
   subject: string;
   text: string;
+  /** Письмо своим сотрудникам: без контактов поддержки, а ответ на него не попадает в её ящик */
+  internal?: true;
 };
 
 export const GLOBAL_VARS = { brand: 'Название площадки', site: 'Адрес сайта (https://…)' } as const;
@@ -62,6 +64,7 @@ export const MAIL_TEMPLATES = {
   }),
   'auth.staff_invite': def({
     group: 'Вход и аккаунт',
+    internal: true,
     title: 'Приглашение сотрудника админки',
     description: '«Сотрудники и настройки» → «Пригласить».',
     vars: { role: 'Роль сотрудника', link: 'Ссылка, по которой задаётся пароль (7 дней)' },
@@ -360,6 +363,7 @@ export const MAIL_TEMPLATES = {
   // ─── премиум и стилист ─────────────────────────────────────────────────
   'premium.lead_manager': def({
     group: 'Премиум и стилист',
+    internal: true,
     title: 'Премиум-заявка менеджеру',
     description: 'На ALERT_EMAIL при новой заявке из премиум-капсулы.',
     vars: { 'lead.name': 'Имя', 'lead.phone': 'Телефон', 'lead.contact': 'Как связаться', capsule: 'Капсула, вариант, размер', items: 'Вещи с ценами (строки)', total: 'Итого', adminUrl: 'Заявка в админке' },
@@ -383,6 +387,7 @@ export const MAIL_TEMPLATES = {
   }),
   'premium.lead_message': def({
     group: 'Премиум и стилист',
+    internal: true,
     title: 'Премиум-заявка: сообщение клиента',
     description: 'На ALERT_EMAIL, когда клиент написал в Telegram по заявке (одно письмо, пока сообщения не прочитаны).',
     vars: { 'lead.name': 'Имя клиента', 'lead.no': 'Номер заявки', text: 'Текст сообщения', adminUrl: 'Заявка в админке' },
@@ -425,6 +430,7 @@ export const MAIL_TEMPLATES = {
   }),
   'system.alert': def({
     group: 'Система',
+    internal: true,
     title: 'Алерт дежурному',
     description: 'На ALERT_EMAIL: сбои вебхуков оплаты, расхождения сверки и т. п.',
     vars: { subject: 'Тема алерта', text: 'Подробности' },

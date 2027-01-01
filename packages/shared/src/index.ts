@@ -15,3 +15,4 @@ export * from './premium.js';
 export * from './reviews-labels.js';
 export * from './reviews.js';
 export * from './sizes.js';
+export * from './support.js';

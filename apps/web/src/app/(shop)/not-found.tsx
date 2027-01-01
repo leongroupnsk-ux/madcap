@@ -1,3 +1,4 @@
+import { SupportHint } from '@/components/support/Support';
 import { ButtonLink } from '@/components/ui';
 
 export default function NotFound() {
@@ -12,6 +13,7 @@ export default function NotFound() {
           На главную
         </ButtonLink>
       </div>
+      <SupportHint style={{ marginTop: 24 }}>Не нашли то, что искали? Напишите в поддержку.</SupportHint>
     </section>
   );
 }

@@ -5,8 +5,8 @@
 #
 # Значения не печатаются, только имена переменных. Ошибки — запускать нельзя (код выхода 1), предупреждения — можно,
 # но стоит доделать. --demo — для демо-стенда: заглушки оплаты и доставки разрешены, реквизиты не обязательны.
-# API при старте сам проверяет ключи оплаты, доставки и почты (assertProductionConfig) — здесь то же плюс то,
-# что API не видит: домен, пароль базы, реквизиты оператора, права файла, бэкап.
+# API при старте сам проверяет ключи оплаты, доставки и почты и адрес поддержки (assertProductionConfig) — здесь то же
+# плюс то, что API не видит: домен, пароль базы, реквизиты оператора, права файла, бэкап.
 set -uo pipefail
 
 FILE=".env.production"
@@ -58,6 +58,21 @@ if [[ -z "$us" ]]; then err "UNSUBSCRIBE_SECRET не заполнен (openssl r
 cap_s="$(get SMARTCAPTCHA_SERVER_KEY)"; cap_c="$(get SMARTCAPTCHA_CLIENT_KEY)"
 [[ -n "$cap_s" && -z "$cap_c" || -z "$cap_s" && -n "$cap_c" ]] && err "SMARTCAPTCHA_SERVER_KEY и SMARTCAPTCHA_CLIENT_KEY задаются парой"
 
+# Куда пишут покупатели и куда приходят их ответы на письма сайта. На демо-стенде без адреса просто нет ссылок на поддержку
+sup="$(get SUPPORT_EMAIL)"; sup_name=SUPPORT_EMAIL
+[[ -n "$sup" ]] || { sup="$(get OPERATOR_EMAIL)"; sup_name=OPERATOR_EMAIL; }
+sup_lc="$(tr '[:upper:]' '[:lower:]' <<< "$sup")"
+bad_sup() { if (( DEMO )); then warn "$*"; else err "$*"; fi; }
+if [[ -z "$sup" ]]; then
+  bad_sup "SUPPORT_EMAIL не заполнен, OPERATOR_EMAIL тоже — на сайте и в письмах некуда написать в поддержку"
+elif [[ ! "$sup" =~ ^[^[:space:]@\<\>]+@[^[:space:]@\<\>]+\.[^[:space:]@\<\>]+$ ]]; then
+  bad_sup "$sup_name — нужен просто адрес почты, без имени и угловых скобок"
+elif [[ "$sup_lc" == *@example.* ]]; then
+  bad_sup "$sup_name — адрес из образца"
+elif [[ "$sup_lc" =~ ^(no|do-?not)[-_.]?reply ]]; then
+  bad_sup "$sup_name — ящик, который никто не читает: на него придут ответы покупателей"
+fi
+
 if (( DEMO )); then
   [[ "$(get ALLOW_TEST_PROVIDERS)" == 1 ]] || warn "демо-стенд без ALLOW_TEST_PROVIDERS=1 — API не стартует без боевых ключей"
   [[ "$(get SITE_NOINDEX)" == 1 ]] || warn "демо-стенд без SITE_NOINDEX=1 — откроется поисковикам"
@@ -92,6 +107,8 @@ else
   [[ "$ogrn" =~ ^([0-9]{13}|[0-9]{15})$ ]] || err "OPERATOR_OGRN — 13 цифр (ОГРН) или 15 (ОГРНИП)"
 
   # Желательно
+  [[ "$sup_name" == OPERATOR_EMAIL && -n "$sup" ]] && warn "SUPPORT_EMAIL не заполнен — в поддержку будут писать на OPERATOR_EMAIL"
+  want SUPPORT_PHONE "на сайте и в письмах будет только почта"
   want TELEGRAM_BOT_TOKEN "уведомления поставщикам и служебные сообщения"
   want ALERT_TELEGRAM_CHAT_ID "ошибки API и сайта, диск, бэкапы, доступность — без него о сбоях никто не узнает"
   want METRIKA_ID "аналитика пилота"

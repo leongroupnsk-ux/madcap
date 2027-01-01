@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
-import type { MailTemplateSaveInput } from '@aesculap/shared';
+import { supportLine, type MailTemplateSaveInput } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import { config } from '../config';
 import { AuditService } from './audit.service';
@@ -8,6 +8,7 @@ import { reasonOf } from './external';
 import { JobsService } from './jobs.service';
 import { MailRejected, MailService, type Mail } from './mail.service';
 import { PrismaService } from './prisma.service';
+import { SettingsService } from './settings.service';
 
 /** Повторы письма: через 30 с, минуту, 2, 4 … — всего около часа */
 const MAIL_ATTEMPTS = 8;
@@ -30,6 +31,7 @@ export class MailTemplatesService implements OnModuleInit {
     private readonly mail: MailService,
     private readonly audit: AuditService,
     private readonly jobs: JobsService,
+    private readonly settings: SettingsService,
   ) {}
 
   onModuleInit() {
@@ -70,13 +72,23 @@ export class MailTemplatesService implements OnModuleInit {
   }
 
   /**
+   * Контакты поддержки под письмом и адрес для ответа. Добавляем здесь, а не в тексты шаблонов: переопределённые владельцем
+   * тексты их бы не получили. Контакты не заданы или письмо своим сотрудникам — письмо остаётся как есть.
+   */
+  private async signed(key: MailTemplateKey, letter: { subject: string; text: string }): Promise<Pick<Mail, 'subject' | 'text' | 'replyTo'>> {
+    const support = (MAIL_TEMPLATES[key] as MailTemplateDef).internal ? null : await this.settings.support();
+    if (!support) return letter;
+    const foot = ['—', config.brandName, supportLine(support), support.email && 'Можно просто ответить на это письмо.'];
+    return { subject: letter.subject, text: `${letter.text}\n\n${foot.filter(Boolean).join('\n')}`, ...(support.email ? { replyTo: support.email } : {}) };
+  }
+
+  /**
    * Письмо через очередь: запрос его не ждёт, а сбой почты до часа письмо переживает. Ошибок не бросает — письмо не
    * должно отменять уже сделанное. Записи в очереди не хранятся: в письмах бывают ссылки входа и личные данные.
    */
   async later<K extends MailTemplateKey>(key: K, to: string, vars: MailVars<K>, opts: { headers?: Record<string, string> } = {}): Promise<void> {
     try {
-      const { subject, text } = await this.render(key, vars);
-      const mail: Mail = { to, subject, text, headers: opts.headers };
+      const mail: Mail = { to, ...(await this.signed(key, await this.render(key, vars))), headers: opts.headers };
       await this.jobs.enqueue('mail.send', mail, { attempts: MAIL_ATTEMPTS, backoffMs: MAIL_BACKOFF_MS, drop: true }).catch(async (e: Error) => {
         if (this.jobs.inline) throw e;
         this.logger.warn(`письмо ${key} мимо очереди: ${e.message}`);
@@ -89,8 +101,7 @@ export class MailTemplatesService implements OnModuleInit {
 
   /** Отправить письмо сразу и узнать результат — для фоновых рассылок. headers — List-Unsubscribe у рассылок. */
   async send<K extends MailTemplateKey>(key: K, to: string, vars: MailVars<K>, opts: { headers?: Record<string, string> } = {}) {
-    const { subject, text } = await this.render(key, vars);
-    await this.mail.send({ to, subject, text, headers: opts.headers });
+    await this.mail.send({ to, ...(await this.signed(key, await this.render(key, vars))), headers: opts.headers });
   }
 
   // ─── админка ─────────────────────────────────────────────────────────
@@ -115,7 +126,7 @@ export class MailTemplatesService implements OnModuleInit {
       vars: [...Object.entries(d.vars).map(([name, label]) => ({ name, label, required: d.required.includes(name) })), ...Object.entries(GLOBAL_VARS).map(([name, label]) => ({ name, label, required: false }))],
       subject: o?.subject ?? d.subject, text: o?.text ?? d.text,
       defaultSubject: d.subject, defaultText: d.text,
-      customized: Boolean(o), updatedAt: o?.updatedAt ?? null,
+      customized: Boolean(o), updatedAt: o?.updatedAt ?? null, internal: Boolean(d.internal),
     };
   }
 
@@ -152,14 +163,14 @@ export class MailTemplatesService implements OnModuleInit {
     const { key: k, d } = this.def(key);
     if (draft) this.check(k, draft);
     const src = draft ?? (await this.view(k));
-    return renderTemplate(src.subject, src.text, { ...this.globals(), ...d.sample });
+    return this.signed(k, renderTemplate(src.subject, src.text, { ...this.globals(), ...d.sample }));
   }
 
   /** Тестовое письмо себе: тестовые данные, тема с пометкой [Тест] */
   async test(key: string, draft: MailTemplateSaveInput | undefined, actor: User) {
     const { key: k } = this.def(key);
     const p = await this.preview(k, draft);
-    await this.mail.send({ to: actor.email, subject: `[Тест] ${p.subject}`, text: p.text });
+    await this.mail.send({ ...p, to: actor.email, subject: `[Тест] ${p.subject}` });
     await this.audit.log(actor.id, 'mail_template.test', 'mail_template', k, { to: actor.email });
     this.logger.log(`Тестовое письмо ${k} → ${actor.email}`);
     return { ok: true, to: actor.email };

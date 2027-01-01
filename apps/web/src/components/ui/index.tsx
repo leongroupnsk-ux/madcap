@@ -1,7 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
+import { Children, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
+import { SupportText } from '@/components/support/Support';
 import s from './ui.module.css';
 
 type Variant = 'primary' | 'accent' | 'outline' | 'soft' | 'ghost';
@@ -52,7 +53,7 @@ export function Field({ label, error, hint, type, ...rest }: FieldProps) {
       </div>
       {error ? (
         <span id={`${id}-err`} className={s.error}>
-          {error}
+          <SupportText>{error}</SupportText>
         </span>
       ) : (
         hint && <span className={s.hint}>{hint}</span>
@@ -68,7 +69,11 @@ export function Checkbox({ children, error, ...rest }: InputHTMLAttributes<HTMLI
         <input type="checkbox" {...rest} />
         <span>{children}</span>
       </label>
-      {error && <span className={s.error}>{error}</span>}
+      {error && (
+        <span className={s.error}>
+          <SupportText>{error}</SupportText>
+        </span>
+      )}
     </div>
   );
 }
@@ -81,10 +86,11 @@ export function Card({ children, className }: { children: ReactNode; className?:
   return <div className={cx(s.card, className)}>{children}</div>;
 }
 
+/** Сообщение. Тексты приходят и от API: «напишите в поддержку» в любом из них сразу со ссылкой */
 export function Alert({ tone, children }: { tone: 'error' | 'success'; children: ReactNode }) {
   return (
     <div role={tone === 'error' ? 'alert' : 'status'} className={cx(s.alert, tone === 'error' ? s.alertError : s.alertSuccess)}>
-      {children}
+      {Children.map(children, (c) => (typeof c === 'string' ? <SupportText>{c}</SupportText> : c))}
     </div>
   );
 }

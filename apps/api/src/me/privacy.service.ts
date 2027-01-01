@@ -7,6 +7,7 @@ import { AuditService } from '../common/audit.service';
 import { JobsService } from '../common/jobs.service';
 import { MailTemplatesService } from '../common/mail-templates.service';
 import { PrismaService } from '../common/prisma.service';
+import { SettingsService } from '../common/settings.service';
 import { StorageService } from '../common/storage.service';
 import { config } from '../config';
 import { OPEN_RETURNS } from '../orders/return-view';
@@ -32,6 +33,7 @@ export class PrivacyService implements OnApplicationBootstrap {
     private readonly mail: MailTemplatesService,
     private readonly jobs: JobsService,
     private readonly reviews: ReviewsService,
+    private readonly settings: SettingsService,
   ) {}
 
   async onApplicationBootstrap() {
@@ -69,6 +71,8 @@ export class PrivacyService implements OnApplicationBootstrap {
     return {
       exportedAt: new Date(),
       operator: config.brandName,
+      // Сюда обращаются за файлами фото: в выгрузке их нет
+      support: await this.settings.support(),
       account: { email: u.email, phone: u.phone, role: u.role, createdAt: u.createdAt, emailVerifiedAt: u.emailVerifiedAt, lastActiveAt: u.lastActiveAt, twoFactor: Boolean(u.totpEnabledAt), reviewInvites: !u.reviewInvitesOffAt },
       consents: u.consents.map((c) => ({ type: c.type, version: c.version, grantedAt: c.grantedAt, revokedAt: c.revokedAt, ip: c.ip })),
       profile: p && {

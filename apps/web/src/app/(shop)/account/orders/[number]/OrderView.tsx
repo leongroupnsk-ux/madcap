@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { ReviewForm, type MyReview } from '@/components/shop/ReviewForm';
+import { SupportHint, SupportText } from '@/components/support/Support';
 import { Alert, Button, Field, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 import { addToCart } from '@/lib/cart';
@@ -165,9 +166,13 @@ export function OrderView({ initial }: { initial: OrderData }) {
                 <div className={o.shipmentNote}>
                   <span className={o.statusBad}>{SHIPMENT_STATUS_LABEL[s.status]}</span>
                   <p>
-                    {s.items.every((i) => i.returnedQty >= i.qty)
-                      ? 'Деньги за отправление возвращаются тем же способом, которым вы платили.'
-                      : 'Мы уже знаем об этом и вернём деньги. Если вещи всё ещё нужны или это ошибка, ответьте на наше письмо.'}
+                    {s.items.every((i) => i.returnedQty >= i.qty) ? (
+                      'Деньги за отправление возвращаются тем же способом, которым вы платили.'
+                    ) : (
+                      <SupportText subject={`Заказ № ${order.number}-${s.no}`}>
+                        Мы уже знаем об этом и вернём деньги. Если вещи всё ещё нужны или это ошибка, напишите в поддержку или ответьте на наше письмо.
+                      </SupportText>
+                    )}
                   </p>
                 </div>
               ) : order.status === 'pending_payment' ? (
@@ -237,6 +242,9 @@ export function OrderView({ initial }: { initial: OrderData }) {
           {order.paymentMethod && ' · чек отправлен на почту'}
         </p>
       </div>
+      <SupportHint subject={`Заказ № ${order.number}`} className={o.lead}>
+        Вопрос по заказу? Напишите в поддержку.
+      </SupportHint>
 
       <h2 className={o.h2} id="reviews">Товары в заказе</h2>
       <div className={o.items}>

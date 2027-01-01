@@ -3,6 +3,7 @@
 import { PREMIUM_TELEGRAM_LINK_DAYS, formatRub, plural, premiumLeadSchema, type PremiumAnswers, type PremiumContact } from '@aesculap/shared';
 import { useEffect, useState } from 'react';
 import s from '@/components/premium/premium.module.css';
+import { SupportHint } from '@/components/support/Support';
 import { useEscape } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 import { imgSet } from '@/lib/image';
@@ -110,6 +111,7 @@ export function LeadModal({ cap, answers, overrides, onClose }: { cap: PremiumCa
                 Спасибо, {name.trim()}! Менеджер свяжется с вами {contact === 'whatsapp' ? 'в WhatsApp' : contact === 'telegram' ? 'в Telegram' : 'по телефону'} в ближайшее время,
                 подтвердит состав капсулы, размеры и доставку и ответит на все вопросы.
               </p>
+              <SupportHint subject="Премиум-заявка">Не дождались ответа? Напишите в поддержку.</SupportHint>
               {telegramUrl && (
                 <>
                   <p>Откройте чат с нашим ботом и нажмите «Запустить» — так менеджер сможет написать вам в Telegram.</p>

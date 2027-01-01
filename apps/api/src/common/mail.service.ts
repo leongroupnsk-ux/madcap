@@ -7,6 +7,8 @@ export interface Mail {
   to: string;
   subject: string;
   text: string;
+  /** Куда уйдёт ответ на письмо; не задан — на MAIL_FROM */
+  replyTo?: string;
   /** Дополнительные заголовки: List-Unsubscribe у рассылок */
   headers?: Record<string, string>;
 }
@@ -47,8 +49,10 @@ export class MailService {
     if (config.mailDriver !== 'smtp' || !config.smtpUrl) throw new Error(`Почта не настроена: MAIL_DRIVER=${config.mailDriver}`);
     // Пределы ожидания: у nodemailer по умолчанию соединение ждут 2 минуты, а ответа — 10
     this.transport ??= createTransport({ url: config.smtpUrl, connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 30_000, dnsTimeout: 10_000 });
+    // Автоответчики («я в отпуске») на письма с такой пометкой не отвечают: иначе ответы завалили бы ящик поддержки
+    const headers = mail.replyTo ? { 'Auto-Submitted': 'auto-generated', ...mail.headers } : mail.headers;
     try {
-      await this.transport.sendMail({ from: config.mailFrom, to: mail.to, subject: mail.subject, text: mail.text, headers: mail.headers });
+      await this.transport.sendMail({ from: config.mailFrom, to: mail.to, replyTo: mail.replyTo, subject: mail.subject, text: mail.text, headers });
     } catch (e) {
       throw mailError(e as SmtpError);
     }

@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useEffect, useTransition } from 'react';
+import { SupportHint } from '@/components/support/Support';
 import { Button, ButtonLink } from '@/components/ui';
 
 /**
@@ -43,6 +44,7 @@ export default function ShopError({ error, reset }: { error: Error & { digest?: 
           На главную
         </ButtonLink>
       </div>
+      <SupportHint style={{ marginTop: 24 }}>Если не помогает, напишите в поддержку.</SupportHint>
     </section>
   );
 }

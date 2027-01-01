@@ -99,8 +99,15 @@ function SentCard({ email }: { email: string }) {
 /** Новый пароль по ссылке из письма — в макете не нарисован, оформлен в стиле кадров .Auth. */
 export function NewPasswordForm({ token }: { token: string }) {
   const router = useRouter();
+  // Новая ссылка заблокированному не поможет — только поддержка
+  const [blocked, setBlocked] = useState(false);
   const { errors, formError, pending, submit } = useForm(resetPasswordSchema, async (data) => {
-    await api('/auth/reset-password', data);
+    try {
+      await api('/auth/reset-password', data);
+    } catch (e) {
+      setBlocked(isApiError(e) && e.code === 'blocked');
+      throw e;
+    }
     router.replace('/account');
     router.refresh();
   });
@@ -118,7 +125,7 @@ export function NewPasswordForm({ token }: { token: string }) {
       >
         {formError && (
           <Alert tone="error">
-            {formError} <Link href="/reset-password">Запросить ссылку</Link>
+            {formError} {!blocked && <Link href="/reset-password">Запросить ссылку</Link>}
           </Alert>
         )}
         <AuthField

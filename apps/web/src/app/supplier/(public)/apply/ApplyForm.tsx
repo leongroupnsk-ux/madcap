@@ -7,6 +7,7 @@ import { AuthCheckbox, AuthField } from '@/components/auth/AuthField';
 import a from '@/components/auth/auth.module.css';
 import { useForm } from '@/components/auth/useForm';
 import s from '@/components/supplier/public.module.css';
+import { SupportHint } from '@/components/support/Support';
 import { Alert, Button } from '@/components/ui';
 import { api } from '@/lib/api';
 
@@ -21,6 +22,7 @@ export function ApplyForm() {
     return (
       <div className={a.form}>
         <Alert tone="success">Заявка отправлена. Менеджер свяжется с вами в течение 2 часов в рабочее время; копия — у вас на почте.</Alert>
+        <SupportHint subject="Заявка поставщика">Вопросы по заявке? Напишите в поддержку.</SupportHint>
         <Link href="/supplier/login" className={a.link}>
           ← Ко входу для поставщиков
         </Link>
@@ -57,6 +59,7 @@ export function ApplyForm() {
           {pending ? 'Отправляем…' : 'Отправить заявку'}
         </Button>
         <p className={s.note}>Менеджер свяжется с вами в течение 2 часов в рабочее время.</p>
+        <SupportHint className={s.note}>Не получается отправить заявку? Напишите в поддержку.</SupportHint>
       </div>
     </form>
   );

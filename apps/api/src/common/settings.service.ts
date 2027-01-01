@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { DEFAULT_CAPSULE_WEIGHTS, DEFAULT_SECURITY, DEFAULT_STOREFRONT, type CapsuleWeights, type PlatformSettings, type SecuritySettings, type StorefrontSettings } from '@aesculap/shared';
+import { DEFAULT_CAPSULE_WEIGHTS, DEFAULT_SECURITY, DEFAULT_STOREFRONT, supportContacts, type CapsuleWeights, type PlatformSettings, type SecuritySettings, type StorefrontSettings, type SupportContacts, type SupportSettings } from '@aesculap/shared';
 import { config } from '../config';
 import { PrismaService } from './prisma.service';
 
@@ -13,6 +13,7 @@ const KEY = 'platform';
 export class SettingsService {
   private cache: { value: PlatformSettings; until: number } | null = null;
   private securityCache: { value: SecuritySettings; until: number } | null = null;
+  private supportCache: { value: SupportContacts | null; until: number } | null = null;
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -32,6 +33,7 @@ export class SettingsService {
   invalidate() {
     this.cache = null;
     this.securityCache = null;
+    this.supportCache = null;
   }
 
   /**
@@ -51,6 +53,33 @@ export class SettingsService {
     await this.prisma.platformSetting.upsert({ where: { key: 'security' }, update: { value, updatedBy: actorId }, create: { key: 'security', value, updatedBy: actorId } });
     this.securityCache = null;
     return this.security();
+  }
+
+  /** Контакты поддержки, как их ввёл владелец: пустое поле — действует значение из окружения (config.support) */
+  async supportSettings(): Promise<SupportSettings> {
+    const row = await this.prisma.platformSetting.findUnique({ where: { key: 'support' } });
+    return { email: '', phone: '', hours: '', ...(row?.value as Partial<SupportSettings> | undefined) };
+  }
+
+  /**
+   * Действующие контакты поддержки для сайта и писем; null — не заданы нигде. Не бросает: без базы сайт и экраны
+   * ошибок показывают последние известные контакты или контакты из окружения.
+   */
+  async support(): Promise<SupportContacts | null> {
+    if (this.supportCache && this.supportCache.until > Date.now()) return this.supportCache.value;
+    try {
+      const value = supportContacts(await this.supportSettings(), config.support);
+      this.supportCache = { value, until: Date.now() + 30_000 };
+      return value;
+    } catch {
+      return this.supportCache ? this.supportCache.value : supportContacts(config.support);
+    }
+  }
+
+  async setSupport(value: SupportSettings, actorId: string) {
+    await this.prisma.platformSetting.upsert({ where: { key: 'support' }, update: { value, updatedBy: actorId }, create: { key: 'support', value, updatedBy: actorId } });
+    this.supportCache = null;
+    return this.supportSettings();
   }
 
   async set(value: PlatformSettings, actorId: string) {

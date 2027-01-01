@@ -3,6 +3,7 @@
 import { dateRu, plural } from '@aesculap/shared/format';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { SupportHint } from '@/components/support/Support';
 import { Alert } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 import c from '@/components/shop/checkout.module.css';
@@ -53,11 +54,13 @@ export function Result({ number }: { number: string }) {
     }
   };
 
+  const subject = `Заказ № ${number}`;
   if (error) {
     return (
       <section className={c.result}>
         <div className={c.resultBox}>
           <Alert tone="error">{error}</Alert>
+          <SupportHint subject={subject}>Если не помогает, напишите в поддержку.</SupportHint>
           <div className={c.resultActions}>
             <Link href="/account" className={c.ghost}>
               В профиль
@@ -76,6 +79,11 @@ export function Result({ number }: { number: string }) {
             Проверяем оплату…
           </h1>
           <p className={c.resultText}>{slow ? 'Банк отвечает дольше обычного. Страница обновится сама, а письмо придёт на почту.' : 'Обычно это занимает несколько секунд.'}</p>
+          {slow && (
+            <SupportHint subject={subject} className={c.resultText}>
+              Если деньги списались, а статус не меняется, напишите в поддержку.
+            </SupportHint>
+          )}
         </div>
       </section>
     );
@@ -124,6 +132,9 @@ export function Result({ number }: { number: string }) {
         <p className={c.resultText}>
           {order.status === 'cancelled' ? 'Время на оплату истекло или заказ отменён. Резерв снят.' : 'Банк отклонил платёж или он был прерван. Деньги не списаны. Заказ ждёт оплаты 30 минут.'}
         </p>
+        <SupportHint subject={subject} className={c.resultText}>
+          Если деньги всё-таки списались, напишите в поддержку.
+        </SupportHint>
         <div className={c.resultActions}>
           {order.status === 'pending_payment' && (
             <button type="button" className={c.primary} onClick={retry} disabled={busy}>

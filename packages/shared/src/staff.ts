@@ -1,3 +1,5 @@
+import { emailSchema } from './auth.js';
+import { supportPhone } from './support.js';
 import { z } from './zod.js';
 
 /** Роли сотрудников админки (ТЗ §8). Владелец (или роль не задана) — все права. */
@@ -67,6 +69,14 @@ export const platformSettingsSchema = z.object({
   payMinutes: z.coerce.number().int().min(10, 'Не меньше 10 минут').max(120),
 });
 export type PlatformSettings = z.infer<typeof platformSettingsSchema>;
+
+/** Контакты поддержки: сайт, письма, экраны ошибок. Пустое поле — берём из окружения сервера */
+export const supportSettingsSchema = z.object({
+  email: z.string().trim().toLowerCase().refine((v) => !v || emailSchema.safeParse(v).success, 'Введите корректный email'),
+  phone: z.string().trim().refine((v) => !v || (/^[\d\s()+-]+$/.test(v) && /^\+7\d{10}$/.test(supportPhone(v))), 'Телефон в формате +7 (999) 123-45-67').transform(supportPhone),
+  hours: z.string().trim().max(80, 'До 80 символов').refine((v) => !/[\r\n]/.test(v), 'Одной строкой'),
+});
+export type SupportSettings = z.infer<typeof supportSettingsSchema>;
 
 /**
  * Безопасность админки: роли сотрудников, которым двухфакторный вход обязателен.
