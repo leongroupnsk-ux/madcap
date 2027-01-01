@@ -12,8 +12,8 @@ import { DeliveryService, parcelOf } from '../delivery/delivery.service';
 import { cleanQuery, int, type CatalogQuery, type CleanQuery } from './catalog-query';
 import { PHOTOS, PLAYABLE, photosFor, thumbKey } from './media-pick';
 import { arrange, popularity, rankingDay, recommendedScore, type Place } from './ranking';
-import { MAX_FIXED_WORDS, isKnown, planSearch, searchSql, type Lexicon } from './search-plan';
-import { colorFixes, corrections, isMisprint, looksPersonal, normalizeQuery, swapLayout, typoBudget, vocabWords, words } from './search-text';
+import { MAX_FIXED_WORDS, isKnown, planSearch, searchSql, type Lexicon, type SearchPlan } from './search-plan';
+import { colorFixes, corrections, looksPersonal, misprints, normalizeQuery, swapLayout, typoBudget, vocabWords, words } from './search-text';
 
 /** Контекст покупателя для «Подходит вам» (ТЗ §4.3): пол, размеры по слотам, ростовка, специальности. */
 export type FitContext = {
@@ -168,6 +168,7 @@ export class CatalogService {
         this.prisma.color.findMany(named),
         this.prisma.specialty.findMany(named),
       ]);
+      const isMisprint = misprints(specialties);
       return { words: [...new Set(rows.flatMap((r) => vocabWords(r.w)))].filter((w) => !isMisprint(w)), colors, specialties };
     });
   }
@@ -176,25 +177,34 @@ export class CatalogService {
   private async search(q: string): Promise<Found> {
     const norm = normalizeQuery(q);
     return this.cached(`search:${norm}`, 60, async () => {
-      const plan = planSearch(norm, await this.lexicon());
-      if (!plan.variants.length) return { hits: [], exact: [], near: [], sizes: [] };
-      // Порог похожести слов (<%) — только для этой транзакции
-      const hits = await this.prisma.$transaction(async (tx) => {
-        await tx.$executeRawUnsafe('SET LOCAL pg_trgm.word_similarity_threshold = 0.35');
-        return tx.$queryRaw<Found['hits']>(searchSql(plan));
-      });
-      return { hits, exact: plan.exact, near: plan.near, sizes: plan.sizes };
+      const lex = await this.lexicon();
+      const plan = planSearch(norm, lex);
+      const found = await this.run(plan);
+      if (await this.onShow(found)) return found;
+      const wide = planSearch(norm, lex, true);
+      return JSON.stringify(wide) === JSON.stringify(plan) ? found : this.run(wide);
     });
   }
 
-  /** Сколько из найденных товаров сейчас на витрине (без фильтров и категории) */
-  private async visibleCount({ hits }: Found) {
-    return hits.length ? this.prisma.product.count({ where: { AND: [visibleWhere(), { id: { in: hits.map((h) => h.id) } }] } }) : 0;
+  private async run(plan: SearchPlan): Promise<Found> {
+    if (!plan.variants.length) return { hits: [], exact: [], near: [], sizes: [] };
+    // Порог похожести слов (<%) — только для этой транзакции
+    const hits = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe('SET LOCAL pg_trgm.word_similarity_threshold = 0.35');
+      return tx.$queryRaw<Found['hits']>(searchSql(plan));
+    });
+    return { hits, exact: plan.exact, near: plan.near, sizes: plan.sizes };
+  }
+
+  /** Есть ли хоть один из найденных товаров сейчас на витрине (без фильтров и категории) */
+  private async onShow({ hits }: Found) {
+    return hits.length > 0 && (await this.prisma.product.findFirst({ where: { AND: [visibleWhere(), { id: { in: hits.map((h) => h.id) } }] }, select: { id: true } })) !== null;
   }
 
   /**
    * «Возможно, вы искали…» для пустой выдачи: слова с опечатками заменяются на ближайшие слова словаря
-   * с запасом в одну опечатку сверх обычного; предлагаем, только если по исправленному запросу что-то есть.
+   * с запасом в одну опечатку сверх обычного (кроме коротких: «без» — не «жен»); предлагаем, только если по исправленному
+   * запросу есть то, что в нём названо, а не просто похожее.
    */
   async didYouMean(q: string): Promise<string | null> {
     const norm = normalizeQuery(q);
@@ -204,14 +214,14 @@ export class CatalogService {
       let changed = false;
       const fixed = ws.map((w, i) => {
         if (i >= MAX_FIXED_WORDS || isKnown(w, ws, lex)) return w;
-        const best = colorFixes(w, lex.colors)[0] ?? corrections(w, lex.words, Math.min(3, typoBudget(w.length) + 1), 1)[0];
+        const best = colorFixes(w, lex.colors)[0] ?? corrections(w, lex.words, Math.min(3, typoBudget(w.length) + Number(w.length > 3)), 1)[0];
         if (best && best !== w) changed = true;
         return best ?? w;
       });
       if (!changed) continue;
       const candidate = fixed.join(' ');
       if (candidate === norm) continue;
-      if ((await this.visibleCount(await this.search(candidate))) > 0) return candidate;
+      if (await this.onShow(await this.run(planSearch(candidate, lex)))) return candidate;
     }
     return null;
   }
@@ -400,7 +410,7 @@ export class CatalogService {
     const [items, facets] = await Promise.all([this.cards(pageIds, filter, fit), this.cached(`facets:${facetKey}`, 120, () => this.facets(base, ofAsked))]);
     // Поиск ничего не нашёл на всей витрине (а не только с фильтрами) — в журнал пустых запросов и подсказка
     let didYouMean: string | null = null;
-    if (found && total === 0 && (await this.visibleCount(found)) === 0) {
+    if (found && total === 0 && !(await this.onShow(found))) {
       await this.logEmpty(query.q!).catch(() => undefined);
       didYouMean = await this.didYouMean(query.q!);
     }
