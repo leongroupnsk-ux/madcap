@@ -3,7 +3,7 @@
 import { SUPPLIER_STATUS_LABEL, type SupplierStatusId } from '@aesculap/shared';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ReasonModal, TakedownModal } from '@/components/admin/ReasonModal';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button } from '@/components/ui';
@@ -44,6 +44,24 @@ export function Review({ d }: { d: Details }) {
   const waits = isRevision || d.status === 'pending';
   const proposed = d.revision ?? d.live;
   const base = isRevision ? `/admin/moderation/revisions/${d.revision!.id}` : `/admin/moderation/products/${d.id}`;
+
+  // Ролик преобразуется на сервере, и исходный файл после этого удаляется — спрашиваем новый адрес. Меняем только его: решение
+  // модератор принимает о той карточке, которую прочитал
+  const [fresh, setFresh] = useState<Media[]>([]);
+  const media = proposed.media.map((m) => {
+    const now = m.videoState === 'processing' && fresh.find((x) => x.id === m.id);
+    return now ? { ...m, url: now.url, thumbUrl: now.thumbUrl, videoState: now.videoState } : m;
+  });
+  const preparing = media.some((m) => m.videoState === 'processing');
+  useEffect(() => {
+    if (!preparing) return;
+    const timer = setInterval(() => {
+      api<Details>(`/admin/moderation/products/${d.id}`)
+        .then((now) => setFresh((now.revision ?? now.live).media))
+        .catch(() => undefined);
+    }, 10_000);
+    return () => clearInterval(timer);
+  }, [d.id, preparing]);
 
   const leave = () => {
     router.replace(back);
@@ -153,7 +171,7 @@ export function Review({ d }: { d: Details }) {
       <section className={s.panel} style={{ marginTop: 16 }}>
         <h2>Медиа</h2>
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-          {proposed.media.map((m, n) => (
+          {media.map((m, n) => (
             <a key={m.id} href={m.url} target="_blank" rel="noreferrer" style={{ position: 'relative' }}>
               {m.thumbUrl ? (
                 <img src={m.thumbUrl} alt={`${m.type === 'video' ? 'Видео' : 'Фото'} ${n + 1}`} style={{ ...TILE, outline: m.approved ? undefined : NEW }} />
@@ -168,8 +186,8 @@ export function Review({ d }: { d: Details }) {
         </div>
         {d.revision && d.revision.removedMedia.length > 0 && <p className={s.muted}>Будут удалены: {d.revision.removedMedia.length} шт.</p>}
         <p className={s.muted}>Оранжевая рамка — новые файлы, ещё не проверенные.</p>
-        {proposed.media.some((m) => m.videoState === 'processing') && <p className={s.muted}>Видео ещё готовится для телефонов. По нажатию откроется исходный файл — его уже можно проверить.</p>}
-        {proposed.media.some((m) => m.videoState === 'failed') && <p className={s.muted}>Видео не удалось обработать: покупатели его не увидят, даже если товар одобрен.</p>}
+        {preparing && <p className={s.muted}>Видео ещё готовится для телефонов. По нажатию откроется исходный файл — его уже можно проверить. Если файл не открылся, обновите страницу: видео уже готово.</p>}
+        {media.some((m) => m.videoState === 'failed') && <p className={s.muted}>Видео не удалось обработать: покупатели его не увидят, даже если товар одобрен.</p>}
       </section>
 
       <section className={s.panel} style={{ marginTop: 16 }}>

@@ -50,6 +50,8 @@ export function ProductForm({ dict, initial }: Props) {
   const [specOpen, setSpecOpen] = useState(false);
   const dragId = useRef<string | null>(null);
   const files = useRef(new Map<string, File>());
+  // Всё, что уже присылал сервер. Убранное в форме лежит на нём до сохранения, а у опубликованного товара — до решения модератора
+  const seen = useRef(new Set(initial?.media.map((m) => m.id)));
   // Номер новой карточки: повтор после обрыва связи не создаст второй товар
   const requestId = useRef<string | null>(null);
   // Ушли со страницы, пока товар сохранялся: он досохранится, но назад к нему не перебрасываем
@@ -116,7 +118,15 @@ export function ProductForm({ dict, initial }: Props) {
     media: { order: list.map((m) => m.id).filter((id) => !isLocal(id)), mainId: main && !isLocal(main) ? main : null },
   });
 
+  /** Чего сервер раньше не присылал; присланное запоминаем. Сравнивать с формой нельзя: убранное в ней вернулось бы с ответом на следующую загрузку */
+  const unseen = (p: Product) => {
+    const added = p.media.filter((m) => !seen.current.has(m.id));
+    for (const m of added) seen.current.add(m.id);
+    return added;
+  };
+
   const apply = (p: Product) => {
+    unseen(p);
     setProduct(p);
     setMedia(p.media);
     setMainId(p.media.find((m) => m.isMain)?.id ?? null);
@@ -186,8 +196,7 @@ export function ProductForm({ dict, initial }: Props) {
     for (const [n, m] of queue.entries()) {
       const file = files.current.get(m.id)!;
       setProgress(`Загружаем ${m.type === 'video' ? 'видео' : 'фото'}: ${n + 1} из ${queue.length}`);
-      const known = new Set(list.map((x) => x.id));
-      const added = (await sendFile(p.id, file, 'уберите или замените этот файл и сохраните ещё раз.')).media.find((x) => !known.has(x.id));
+      const [added] = unseen(await sendFile(p.id, file, 'уберите или замените этот файл и сохраните ещё раз.'));
       if (!added) continue;
       files.current.delete(m.id);
       URL.revokeObjectURL(m.id.slice('local-'.length));
@@ -227,10 +236,8 @@ export function ProductForm({ dict, initial }: Props) {
         if (list.filter((m) => m.type === (video ? 'video' : 'photo')).length >= (video ? MAX_VIDEOS : MAX_PHOTOS)) throw { status: 400, message: video ? `Не больше ${MAX_VIDEOS} видео` : `Не больше ${MAX_PHOTOS} фото` };
         let added: Media[];
         if (product) {
-          const p = await sendFile(product.id, file);
           // Новые медиа добавляем в конец текущего (несохранённого) порядка.
-          const known = new Set(list.map((m) => m.id));
-          added = p.media.filter((m) => !known.has(m.id));
+          added = unseen(await sendFile(product.id, file));
         } else {
           const url = URL.createObjectURL(file);
           files.current.set(`local-${url}`, file);
@@ -485,7 +492,7 @@ export function ProductForm({ dict, initial }: Props) {
               />
               <p className={f.boxHint} role="status">
                 {[
-                  preparing && 'Готовим видео, чтобы оно открывалось на любом телефоне. Это занимает несколько минут — товар можно сохранять и отправлять на модерацию.',
+                  preparing && 'Готовим видео, чтобы оно открывалось на любом телефоне. Обычно это занимает несколько минут — товар можно сохранять и отправлять на модерацию.',
                   videos.some((m) => m.videoState === 'failed') && 'Видео не удалось обработать, покупатели его не видят. Уберите его и загрузите другой файл.',
                 ].filter(Boolean).join(' ')}
               </p>

@@ -46,7 +46,10 @@ export class DropUpload implements NestInterceptor {
   }
 }
 
-/** Загрузки, прерванные перезапуском, никто не удалит — убираем при запуске всё старше часа */
+/**
+ * Загрузки, прерванные перезапуском, никто не удалит — убираем всё старше часа: при запуске и дальше каждые десять минут
+ * (MediaService.sweepVideos). Сразу после перезапуска обрывки ещё свежие, и от идущей загрузки их не отличить.
+ */
 export async function cleanUploads(now = Date.now()): Promise<void> {
   await mkdir(uploadDir, { recursive: true });
   for (const name of await readdir(uploadDir)) {

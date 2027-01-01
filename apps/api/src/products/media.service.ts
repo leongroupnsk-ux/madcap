@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { MAX_PHOTO_MB, MAX_PHOTOS, MAX_VIDEO_MB, MAX_VIDEO_SECONDS, MAX_VIDEOS } from '@aesculap/shared';
 import type { ProductMedia } from '@prisma/client';
 import { execFile } from 'node:child_process';
@@ -8,20 +8,33 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
-import { JobsService, type JobRun } from '../common/jobs.service';
+import { JobsService } from '../common/jobs.service';
 import { retryDeadlock } from '../common/deadlock';
 import { PrismaService } from '../common/prisma.service';
 import { photoVariantKeys, thumbOf } from '../common/image-keys';
 import { withImage } from '../common/images';
+import { RedisService } from '../common/redis.service';
 import { cleanUploads, uploadDir } from '../common/upload';
 import { StorageService } from '../common/storage.service';
 import { ThumbsService } from '../common/thumbs.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { fetchRemote } from './remote-fetch';
 import { MAX_VIDEO_PIXELS, UnplayableVideo, convertVideo, planOf, readVideo } from './video';
 
 const run = promisify(execFile);
 const VIDEO_JOB = 'media:video';
 const VIDEO_SWEEP = 'media:video-sweep';
+/**
+ * Сервер не справился с роликом. Задача пробует трижды за четверть часа, следующий раз — через сутки: сервер мог быть занят надолго.
+ * После трёх таких дней дело уже не в случайном сбое, и без конца занимать процессор одним роликом нельзя.
+ */
+const TRIES_PAUSE_MS = 24 * 3_600_000;
+const MAX_TRIES = 9;
+const TRIES_TTL_S = 365 * 86_400;
+const triesKey = (mediaId: string) => `video:tries:${mediaId}`;
+/** Сколько раз брались за ролик и когда в последний раз */
+type Tries = { count: number; at: number };
+type VideoFile = Pick<ProductMedia, 'id' | 'productId' | 'storageKey'>;
 
 const thumbKey = thumbOf;
 
@@ -34,13 +47,19 @@ export class MediaService implements OnModuleInit {
     private readonly storage: StorageService,
     private readonly jobs: JobsService,
     private readonly thumbs: ThumbsService,
+    private readonly redis: RedisService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async onModuleInit() {
-    await cleanUploads().catch((e: Error) => this.logger.warn(`временные загрузки: ${e.message}`));
-    this.jobs.register(VIDEO_JOB, (d: { mediaId: string }, job: JobRun) => this.prepareVideo(d.mediaId, job.last), { lane: 'video' });
+    await this.cleanUploads();
+    this.jobs.register(VIDEO_JOB, (d: { mediaId: string }) => this.prepareVideo(d.mediaId), { lane: 'video' });
     this.jobs.register(VIDEO_SWEEP, () => this.sweepVideos());
     await this.jobs.repeat(VIDEO_SWEEP, 10 * 60_000);
+  }
+
+  private cleanUploads() {
+    return cleanUploads().catch((e: Error) => this.logger.warn(`временные загрузки: ${e.message}`));
   }
 
   view(m: ProductMedia) {
@@ -150,9 +169,13 @@ export class MediaService implements OnModuleInit {
     const { size } = await stat(file);
     if (size > MAX_VIDEO_MB * 1048576) throw new BadRequestException({ message: `Видео больше ${MAX_VIDEO_MB} МБ` });
     const counts = await this.countMedia(productId);
-    if (counts.video >= MAX_VIDEOS) throw new BadRequestException({ message: `Не больше ${MAX_VIDEOS} видео` });
-    const info = await readVideo(file).catch(() => {
-      throw new BadRequestException({ message: 'Не удалось прочитать видео. Нужен файл mp4 или mov.' });
+    // Ролик, который не вышел, места не занимает: покупатели его не увидят, а убранный из формы он лежит здесь до решения модератора
+    const failed = await this.prisma.productMedia.count({ where: { productId, videoState: 'failed' } });
+    if (counts.video - failed >= MAX_VIDEOS) throw new BadRequestException({ message: `Не больше ${MAX_VIDEOS} видео` });
+    const info = await readVideo(file).catch((e: Error) => {
+      if (e instanceof UnplayableVideo) throw new BadRequestException({ message: 'Не удалось прочитать видео. Нужен файл mp4 или mov.' });
+      this.logger.error(`Видео для ${productId} не проверено: ${e.message}`);
+      throw new ServiceUnavailableException({ message: 'Сервер сейчас занят и не смог проверить видео. Загрузите его ещё раз через несколько минут.' });
     });
     if (!info) throw new BadRequestException({ message: 'В файле нет видео. Нужен mp4 или mov с видеодорожкой.' });
     if (info.durationS > MAX_VIDEO_SECONDS + 0.5) throw new BadRequestException({ message: `Видео длиннее ${MAX_VIDEO_SECONDS} секунд` });
@@ -178,23 +201,37 @@ export class MediaService implements OnModuleInit {
   }
 
   /**
-   * Ролики, которые ещё не готовы: загруженные до появления проверки, и те, чья задача потерялась. Понемногу и от новых к старым —
-   * свежая загрузка не ждёт, пока преобразуются все прежние.
+   * Ролики, работа над которыми не закончена: загруженные до появления проверки, те, чья задача потерялась или не удалась из-за сбоя
+   * сервера, и готовые без постера. Понемногу и от новых к старым — свежая загрузка не ждёт, пока преобразуются все прежние.
    */
   async sweepVideos() {
+    await this.cleanUploads();
     const rows = await this.prisma.productMedia.findMany({
-      where: { type: 'video', OR: [{ videoState: null }, { videoState: 'processing' }] },
+      where: { type: 'video', OR: [{ videoState: null }, { videoState: 'processing' }, { videoState: 'ready', posterKey: null }] },
       orderBy: { createdAt: 'desc' },
-      take: 10,
-      select: { id: true },
+      select: { id: true, productId: true, storageKey: true, videoState: true },
     });
-    for (const m of rows) await this.queueVideo(m.id);
+    let free = 10;
+    for (const m of rows) {
+      const tries = await this.redis.cacheGet<Tries>(triesKey(m.id));
+      if (tries && Date.now() - tries.at < TRIES_PAUSE_MS) continue;
+      if (!tries || tries.count < MAX_TRIES) {
+        await this.queueVideo(m.id);
+        if (!--free) break;
+      } else if (m.videoState === 'processing') {
+        // Прежний ролик (null) покупатели уже видят — его просто оставляем как есть
+        await this.giveUp(m, `сервер не справился, попыток: ${tries.count}`, 'Сервер несколько раз пробовал его подготовить и не справился.');
+      }
+    }
   }
 
-  private async prepareVideo(mediaId: string, last: boolean) {
+  private async prepareVideo(mediaId: string) {
     const found = await this.prisma.productMedia.findUnique({ where: { id: mediaId } });
-    if (found?.type !== 'video' || found.videoState === 'failed') return;
-    const media = found.videoState === 'ready' ? found : await this.makePlayable(found, last);
+    if (found?.type !== 'video' || found.videoState === 'failed' || (found.videoState === 'ready' && found.posterKey)) return;
+    // До начала работы, а не после неудачи: ролик, на котором останавливается весь API, до неудачи не доходит
+    const tries = await this.redis.cacheGet<Tries>(triesKey(mediaId));
+    await this.redis.cacheSet(triesKey(mediaId), { count: (tries?.count ?? 0) + 1, at: Date.now() } satisfies Tries, TRIES_TTL_S);
+    const media = found.videoState === 'ready' ? found : await this.makePlayable(found);
     if (!media || media.posterKey) return;
     try {
       const posterKey = await this.makePoster(this.storage.localPath(media.storageKey), media);
@@ -207,11 +244,12 @@ export class MediaService implements OnModuleInit {
 
   /**
    * Проверить ролик и, если нужно, преобразовать. Исходный файл остаётся на месте, пока не готов новый: у нового свой адрес, потому что
-   * прежний браузеры запомнили навсегда. null — ролика больше нет или преобразовать его не вышло.
+   * прежний браузеры запомнили навсегда. null — ролика больше нет или файл не годится. Сбой сервера — ошибка: ролик остаётся каким был,
+   * прежний покупатели по-прежнему видят.
    */
-  private async makePlayable(media: ProductMedia, last: boolean): Promise<ProductMedia | null> {
+  private async makePlayable(media: ProductMedia): Promise<ProductMedia | null> {
     const source = this.storage.localPath(media.storageKey);
-    // В папке загрузок: недоделанное перезапуском уберёт cleanUploads
+    // В папке загрузок: недоделанное из-за перезапуска уберёт cleanUploads в sweepVideos, когда файлу исполнится час
     const out = join(uploadDir, `${randomUUID()}.mp4`);
     const written: string[] = [];
     try {
@@ -237,9 +275,8 @@ export class MediaService implements OnModuleInit {
       await this.storage.remove(media.storageKey).catch((e: Error) => this.logger.warn(`прежний файл ${media.storageKey} не удалён: ${e.message}`));
       return next;
     } catch (e) {
-      if (!(e instanceof UnplayableVideo) || (e.retry && !last)) throw e;
-      this.logger.warn(`Видео ${media.id} не преобразовано: ${e.message}`);
-      await this.switchVideo(media, { videoState: 'failed' });
+      if (!(e instanceof UnplayableVideo)) throw e;
+      await this.giveUp(media, e.message, 'Файл повреждён или записан в формате, который мы не умеем обрабатывать.');
       return null;
     } finally {
       await rm(out, { force: true });
@@ -248,11 +285,24 @@ export class MediaService implements OnModuleInit {
     }
   }
 
+  /** Покупатели этот ролик не увидят. Поставщик со страницы товара обычно уже ушёл — сообщаем ему; why — причина, понятная ему */
+  private async giveUp(media: VideoFile, reason: string, why: string) {
+    this.logger.warn(`Видео ${media.id} не преобразовано: ${reason}`);
+    if (!(await this.switchVideo(media, { videoState: 'failed' }))) return;
+    const product = await this.prisma.product.findUnique({ where: { id: media.productId }, select: { supplierId: true, title: true } });
+    if (!product) return;
+    await this.notifications.notify(product.supplierId, 'moderation', {
+      title: `Видео товара «${product.title}» не удалось обработать`,
+      body: `${why} Покупатели его не видят. Уберите его в карточке товара и загрузите другой файл.`,
+      link: `/supplier/products/${media.productId}`,
+    });
+  }
+
   /**
    * Замок — общий с сохранением карточки и решениями модератора: файлы на удаление они читают под ним, и новый файл не останется
    * без записи. null — ролик за это время убрали
    */
-  private async switchVideo(media: ProductMedia, data: Partial<ProductMedia>): Promise<ProductMedia | null> {
+  private async switchVideo(media: VideoFile, data: Partial<ProductMedia>): Promise<ProductMedia | null> {
     const [next] = await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM products WHERE id = ${media.productId}::uuid FOR NO KEY UPDATE`;
       return tx.productMedia.updateManyAndReturn({ where: { id: media.id, storageKey: media.storageKey }, data });

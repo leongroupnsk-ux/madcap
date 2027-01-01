@@ -1,9 +1,11 @@
 import type { INestApplication } from '@nestjs/common';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { JobsService } from '../src/common/jobs.service';
 import { PrismaService } from '../src/common/prisma.service';
 import { StorageService } from '../src/common/storage.service';
 import { uploadDir } from '../src/common/upload';
@@ -45,7 +47,7 @@ describe('видео товара', () => {
     const storageKey = `public/products/${product.id}/old-${m.id}.mp4`;
     await storage.putFile(storageKey, file);
     await storage.remove(m.storageKey);
-    return prisma.productMedia.update({ where: { id: m.id }, data: { storageKey, videoState: null, approved: true } });
+    return prisma.productMedia.update({ where: { id: m.id }, data: { id: randomUUID(), storageKey, videoState: null, approved: true } });
   };
   const info = async (key: string) => (await readVideo(storage.localPath(key)))!;
   const files = () => readdirSync(storage.localPath(`public/products/${product.id}`)).sort();
@@ -58,11 +60,11 @@ describe('видео товара', () => {
   };
   /** Дорожка видео без контейнера: одинаковая — значит, картинку не пережимали */
   const picture = (file: string) => execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:v:0', '-c', 'copy', '-f', 'md5', '-']).toString();
-  /** ffmpeg, который ведёт себя как сказано; ffprobe остаётся настоящим */
-  const withFfmpeg = async (script: string, work: () => Promise<void>) => {
+  /** ffmpeg или ffprobe, который ведёт себя как сказано; другая программа остаётся настоящей */
+  const withTool = async (tool: 'ffmpeg' | 'ffprobe', script: string, work: () => Promise<void>) => {
     const fake = mkdtempSync(join(dir, 'bin-'));
-    writeFileSync(join(fake, 'ffmpeg'), `#!/bin/sh\n${script}\n`);
-    chmodSync(join(fake, 'ffmpeg'), 0o755);
+    writeFileSync(join(fake, tool), `#!/bin/sh\n${script}\n`);
+    chmodSync(join(fake, tool), 0o755);
     const path = process.env.PATH;
     process.env.PATH = `${fake}${delimiter}${path}`;
     try {
@@ -71,6 +73,16 @@ describe('видео товара', () => {
       process.env.PATH = path;
     }
   };
+  /** Проверка, которую очередь запускает каждые десять минут, — через days суток от настоящего времени */
+  const sweep = async (days = 0) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + days * 86_400_000 });
+    try {
+      await app.get(MediaService).sweepVideos();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+  const bell = async () => (await sup.get('/api/supplier/notifications').expect(200)).body.items as { event: string; title: string; body: string; link: string }[];
 
   beforeAll(async () => {
     app = await bootApp();
@@ -81,6 +93,7 @@ describe('видео товара', () => {
     rmSync(dir, { recursive: true, force: true });
     await app.close();
   });
+  afterEach(() => vi.restoreAllMocks());
   beforeEach(async () => {
     await resetDb(app);
     admin = await makeUser(app, 'admin@example.ru', 'admin');
@@ -196,35 +209,126 @@ describe('видео товара', () => {
     await prisma.productMedia.update({ where: { id: m.id }, data: { approved: true } });
     expect(await shown()).toEqual([]);
     expect(files()).toEqual(names(m.storageKey));
-    // Повторно такой не берём
-    await app.get(MediaService).sweepVideos();
+    // Открывать карточку, чтобы об этом узнать, не нужно
+    const told = [{ event: 'moderation', title: 'Видео товара «Костюм» не удалось обработать', body: 'Файл повреждён или записан в формате, который мы не умеем обрабатывать. Покупатели его не видят. Уберите его в карточке товара и загрузите другой файл.', link: `/supplier/products/${product.id}` }];
+    expect(await bell()).toMatchObject(told);
+    // Повторно такой не берём — и не пишем
+    await sweep(30);
     expect(await row(m.id)).toMatchObject({ videoState: 'failed' });
+    expect(await bell()).toMatchObject(told);
 
     await app.get(MediaService).deleteMedia([m.id]);
     expect(files()).toEqual([]);
   });
 
-  it('обработку остановила система — пробуем ещё, нет места — ждём; ролик при этом не теряется', async () => {
-    const file = clip('again.mp4', [...H264, '-c:a', 'pcm_s16le', '-f', 'mov']);
-    const prepare = (id: string, last: boolean) => (app.get(MediaService) as unknown as { prepareVideo(id: string, last: boolean): Promise<void> }).prepareVideo(id, last);
-    let id = '';
-    await withFfmpeg('echo "av_interleaved_write_frame(): No space left on device" >&2; exit 228', async () => {
-      // Единственная попытка и та не удалась, но файл ни при чём: остаётся в работе
-      id = (await added(file)).id;
-      expect(await row(id)).toMatchObject({ videoState: 'processing' });
+  const TROUBLE = [
+    // По истечении срока ffprobe останавливают этим же сигналом
+    ['ffprobe не ответил в срок', 'ffprobe', 'kill -TERM $$'],
+    ['система остановила ffmpeg: не хватило памяти', 'ffmpeg', 'kill -9 $$'],
+    ['ffmpeg не получил память', 'ffmpeg', 'echo "Error while opening encoder: Cannot allocate memory" >&2; exit 1'],
+    ['кончилось место на диске', 'ffmpeg', 'echo "av_interleaved_write_frame(): No space left on device" >&2; exit 228'],
+    ['папка с файлами не подключена', 'ffprobe', 'echo "old.mp4: No such file or directory" >&2; exit 1'],
+  ] as const;
+  it.each(TROUBLE)('сбой сервера — не вина файла (%s): прежний ролик остаётся на витрине, новый — в работе', async (_, tool, script) => {
+    const seen = await old(clip('seen.mp4', ['-c:v', 'libvpx-vp9', '-cpu-used', '8', ...AAC]));
+    const file = clip('fresh.mp4', [...H264, '-c:a', 'pcm_s16le', '-f', 'mov']);
+    let fresh = '';
+    await withTool('ffmpeg', 'kill -9 $$', async () => void (fresh = (await added(file)).id));
+    await withTool(tool, script, async () => {
+      for (const day of [0, 1, 2]) await sweep(day);
     });
-    await withFfmpeg('kill -9 $$', async () => {
-      await expect(prepare(id, false)).rejects.toThrow('SIGKILL');
-      expect(await row(id)).toMatchObject({ videoState: 'processing' });
-    });
-    await prepare(id, false);
-    expect(await row(id)).toMatchObject({ videoState: 'ready' });
-
-    await prisma.productMedia.update({ where: { id }, data: { videoState: null } });
-    await storage.putFile((await row(id)).storageKey, file);
-    await withFfmpeg('kill -9 $$', async () => void (await prepare(id, true)));
-    expect(await row(id)).toMatchObject({ videoState: 'failed' });
+    expect(await row(seen.id)).toEqual(seen);
+    expect((await shown()).map((m) => m.id)).toEqual([seen.id]);
+    expect(await row(fresh)).toMatchObject({ videoState: 'processing' });
+    expect(await bell()).toEqual([]);
     expect(readdirSync(uploadDir).filter((n) => n.endsWith('.mp4'))).toEqual([]);
+
+    // Сервер освободился: в те же сутки не пробуем, потом — доводим до конца
+    await sweep(2);
+    expect(await row(seen.id)).toEqual(seen);
+    await sweep(3);
+    for (const id of [seen.id, fresh]) expect(await row(id)).toMatchObject({ videoState: 'ready', posterKey: expect.any(String) });
+  });
+
+  it('один и тот же ролик не преобразуем без конца: раз в сутки и не больше девяти попыток, остальных он не задерживает', async () => {
+    const log = join(dir, `runs-${Date.now()}`);
+    const runs = () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').length - 1 : 0);
+    const heavy = clip('heavy.mp4', ['-c:v', 'libvpx-vp9', '-cpu-used', '8', ...AAC]);
+    const seen = await old(heavy);
+    await withTool('ffmpeg', `echo run >> '${log}'; kill -9 $$`, async () => {
+      const fresh = (await added(heavy)).id;
+      expect(runs()).toBe(1);
+      for (let day = 0; day < 30; day++) for (let n = 0; n < 3; n++) await sweep(day);
+      expect(runs()).toBe(9 + 9);
+      // Новый покупатели так и не увидели — поставщик узнаёт об этом один раз. Прежний виден, как раньше, и говорить не о чем
+      expect(await row(fresh)).toMatchObject({ videoState: 'failed' });
+      expect(await bell()).toMatchObject([{ title: 'Видео товара «Костюм» не удалось обработать', body: expect.stringContaining('Сервер несколько раз пробовал его подготовить и не справился.'), link: `/supplier/products/${product.id}` }]);
+      expect(await row(seen.id)).toEqual(seen);
+      expect((await shown()).map((m) => m.id)).toEqual([seen.id]);
+
+      // За раз — десять роликов; те, что ждут своих суток, мест среди них не занимают
+      await prisma.productMedia.createMany({ data: Array.from({ length: 12 }, () => ({ productId: product.id, type: 'video' as const, storageKey: seen.storageKey })) });
+      await sweep();
+      expect(runs()).toBe(18 + 10);
+      await sweep();
+      expect(runs()).toBe(18 + 12);
+    });
+  }, 60_000);
+
+  it('попытка засчитана до начала работы: ролик, из-за которого останавливается сам API, не берём снова каждые десять минут', async () => {
+    const log = join(dir, `starts-${Date.now()}`);
+    await old(clip('stop.mp4', ['-c:v', 'libvpx-vp9', '-cpu-used', '8', ...AAC]));
+    await withTool('ffmpeg', `echo run >> '${log}'; exec sleep 1`, async () => {
+      const first = app.get(MediaService).sweepVideos();
+      await vi.waitFor(() => expect(existsSync(log)).toBe(true));
+      await app.get(MediaService).sweepVideos();
+      await first;
+    });
+    expect(readFileSync(log, 'utf8')).toBe('run\n');
+  });
+
+  it('загрузить не вышло, потому что сервер занят, — так и говорим: файл ни при чём', async () => {
+    const file = clip('good.mp4', [...H264, ...AAC, ...FAST]);
+    await withTool('ffprobe', 'kill -TERM $$', async () => {
+      const res = await upload(file);
+      expect(res.status).toBe(503);
+      expect(res.body.message).toBe('Сервер сейчас занят и не смог проверить видео. Загрузите его ещё раз через несколько минут.');
+    });
+    expect(await prisma.productMedia.count()).toBe(0);
+  });
+
+  it('задача не встала в очередь: постер готового ролика делает проверка', async () => {
+    vi.spyOn(app.get(JobsService), 'enqueue').mockRejectedValueOnce(new Error('Redis недоступен'));
+    const m = await added(clip('good.mp4', [...H264, ...AAC, ...FAST]));
+    expect(m).toMatchObject({ videoState: 'ready', posterKey: null });
+    await sweep();
+    expect(await row(m.id)).toEqual({ ...m, posterKey: m.storageKey.replace('.mp4', '_poster.webp') });
+  });
+
+  it('недоделанное перезапуском убирает проверка, а не следующий перезапуск; свежее не трогает', async () => {
+    const [left, now] = ['left', 'now'].map((n) => join(uploadDir, `${n}-${Date.now()}.mp4`));
+    for (const file of [left!, now!]) appendFileSync(file, 'часть ролика');
+    utimesSync(left!, new Date(), new Date(Date.now() - 2 * 3_600_000));
+    await sweep();
+    expect([existsSync(left!), existsSync(now!)]).toEqual([false, true]);
+    rmSync(now!);
+  });
+
+  it('ролик, который не вышел, места не занимает: вместо него можно загрузить другой, не дожидаясь модератора', async () => {
+    const good = clip('good.mp4', [...H264, ...AAC, ...FAST]);
+    const [first, second] = [await added(good), await added(good)];
+    expect((await upload(good)).body.message).toBe('Не больше 2 видео');
+    await prisma.productMedia.updateMany({ data: { approved: true } });
+    await prisma.productMedia.update({ where: { id: second.id }, data: { videoState: 'failed' } });
+    // Форма убрала его и ждёт модератора: запись и файл ещё на месте
+    const { media, variants, ...card } = (await sup.get(`/api/supplier/products/${product.id}`).expect(200)).body;
+    const body = { ...card, variants: variants.map((v: object) => ({ ...v, weightG: 500, lengthMm: 300, widthMm: 250, heightMm: 50 })), media: { order: [first.id], mainId: null } };
+    expect(media).toHaveLength(2);
+    expect((await sup.put(`/api/supplier/products/${product.id}`).set('Origin', ORIGIN).send(body)).body).toMatchObject({ revision: { status: 'pending' }, media: [{ id: first.id }] });
+    const res = await upload(good);
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    expect(res.body.media.map((m: { id: string }) => m.id)).toEqual([first.id, expect.not.stringContaining(second.id)]);
+    expect((await upload(good)).body.message).toBe('Не больше 2 видео');
   });
 
   it('загруженные раньше: видны как прежде, проверка приводит их в порядок один раз', async () => {
