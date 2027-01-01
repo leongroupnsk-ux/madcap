@@ -1,2 +1,2 @@
-/** Название вынесено в одно место: смена бренда — одна правка здесь и BRAND_NAME у API (ТЗ §14, вопрос 1). */
-export const BRAND = { name: 'МедКапсула' } as const;
+/** Название — общее с API: packages/shared/src/brand.ts */
+export { BRAND } from '@aesculap/shared/brand';

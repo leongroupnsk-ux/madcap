@@ -11,5 +11,5 @@ export function CartCount() {
     update();
     return onCartChange(update);
   }, []);
-  return n > 0 ? <span className={s.badge}>{n}</span> : null;
+  return n > 0 ? <span className={s.badge}>{n > 99 ? '99+' : n}</span> : null;
 }

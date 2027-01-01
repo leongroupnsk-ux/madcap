@@ -39,6 +39,23 @@ test('капсула собрана — «Моя капсула» видна н�
   await expect(page.getByRole('navigation', { name: 'Аккаунт' }).getByRole('link', { name: 'Моя капсула' })).toBeVisible();
 });
 
+test('шапка на 320 px не растёт в высоту, когда появились счётчики корзины и избранного', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.goto('/how');
+  const header = page.locator('header').first();
+  const empty = (await header.boundingBox())!.height;
+  // Корзину и избранное читаем из браузера: сколько в них товаров, шапке всё равно, есть ли они в каталоге
+  await page.evaluate(() => {
+    const id = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+    localStorage.setItem('cart-v1', JSON.stringify([1, 2].map((i) => ({ variantId: id(i), qty: 99 }))));
+    localStorage.setItem('favorites-v1', JSON.stringify(Array.from({ length: 120 }, (_, i) => id(i))));
+  });
+  await page.reload();
+  await expect(header.getByText('99+')).toHaveCount(2);
+  expect((await header.boundingBox())!.height).toBe(empty);
+  await expectNoHorizontalScroll(page);
+});
+
 test('без капсулы строка разделов прежняя', async ({ page }) => {
   await signIn(page);
   await page.goto('/');

@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { supportEnv } from '@aesculap/shared';
+import { BRAND, supportEnv } from '@aesculap/shared';
 
 function required(name: string): string {
   const v = process.env[name];
@@ -7,15 +7,19 @@ function required(name: string): string {
   return v;
 }
 
+/** «Имя <адрес>» или просто адрес */
+export const mailAddress = (from: string) => (/<([^<>]+)>\s*$/.exec(from)?.[1] ?? from).trim();
+
 export const config = {
   port: Number(process.env.API_PORT ?? 4100),
   webOrigin: required('WEB_ORIGIN'),
   redisUrl: required('REDIS_URL'),
-  brandName: process.env.BRAND_NAME ?? 'МедКапсула',
+  brandName: BRAND.name,
   mailDriver: process.env.MAIL_DRIVER ?? 'console',
   /** smtp://user:pass@smtp.example.ru:465 — для MAIL_DRIVER=smtp */
   smtpUrl: process.env.SMTP_URL ?? '',
-  mailFrom: process.env.MAIL_FROM ?? 'МедКапсула <noreply@example.ru>',
+  /** Из MAIL_FROM берётся только адрес: имя отправителя — название площадки, даже если в файле на сервере осталось прежнее */
+  mailFrom: { name: BRAND.name, address: mailAddress(process.env.MAIL_FROM || 'noreply@example.ru') },
   /** Контакты поддержки по умолчанию: владелец меняет их в «Настройках платформы» (common/settings.service.ts) */
   support: supportEnv(process.env),
   /** Куда слать алерты о сбоях (вебхуки оплаты) */

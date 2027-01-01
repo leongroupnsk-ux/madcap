@@ -195,6 +195,7 @@
   line-height: 20px;
 }
 .footerRow > a:first-child {
+  color: var(--c-primary);
   margin-right: 8px;
   text-decoration: none;
 }
@@ -327,6 +328,15 @@
     display: inline-block;
     margin-left: 2px;
     vertical-align: 1px;
+  }
+}
+/* Самые узкие экраны: со счётчиками у корзины и избранного значки должны остаться рядом с логотипом, иначе шапка — три ряда */
+@media (max-width: 359px) {
+  .top {
+    column-gap: 8px;
+  }
+  .actions {
+    gap: 8px;
   }
 }
 /* Всё в одну строку — значки справа, как на большом экране; на телефоне они в первом ряду рядом с логотипом */

@@ -40,9 +40,11 @@
 .logo {
   color: var(--p-white);
   text-decoration: none;
+  font-size: 30px;
   line-height: 42px;
 }
 .logoSm {
+  font-size: 20px;
   line-height: 28px;
 }
 
@@ -826,7 +828,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
   padding-top: 24px;
   padding-bottom: 24px;
 }
@@ -1774,21 +1777,13 @@
 .monoLink {
   white-space: nowrap;
 }
+@media (max-width: 480px) {
+  /* Рядом с логотипом — «Назад на сайт»: на 360 px оба помещаются в строку */
+  .capHeader .logo {
+    font-size: 19px;
+  }
+}
 @media (max-width: 420px) {
-  .logo {
-    font-size: 26px;
-    line-height: 30px;
-  }
-  .logo small {
-    font-size: 15px;
-  }
-  .logoSm {
-    font-size: 20px;
-    line-height: 28px;
-  }
-  .logoSm small {
-    font-size: 14px;
-  }
   .capHeader .monoLink {
     letter-spacing: 0.12em;
   }

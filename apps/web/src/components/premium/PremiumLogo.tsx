@@ -7,7 +7,7 @@ import s from './premium.module.css';
 export function PremiumLogo({ small, href = '/premium', onNavigate }: { small?: boolean; href?: string; onNavigate?: () => void }) {
   return (
     <Link href={href} onNavigate={onNavigate} className={`${s.logo} ${small ? s.logoSm : ''}`} aria-label={`${BRAND.name} premium — на главную премиум-раздела`}>
-      <Logo size={small ? 20 : 30} suffix="premium" />
+      <Logo size="inherit" suffix="premium" />
     </Link>
   );
 }

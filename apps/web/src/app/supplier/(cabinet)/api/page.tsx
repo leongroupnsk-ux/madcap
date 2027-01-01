@@ -83,7 +83,7 @@ export default async function ApiHelpPage() {
         <h3 className={a.h3}>Пример: обновить остатки</h3>
         <pre className={a.code} tabIndex={0} aria-label="Пример запроса">
           {`curl -X PUT ${'https://<сайт>'}/api/partner/v1/stock \\
-  -H "Authorization: Bearer $AESCULAP_KEY" \\
+  -H "Authorization: Bearer $API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"items":[{"sku":"MT-1101-M","stock":12},{"sku":"MT-1101-L","stock":0}]}'
 

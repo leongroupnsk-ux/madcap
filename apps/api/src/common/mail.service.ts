@@ -8,6 +8,8 @@ export interface Mail {
   to: string;
   subject: string;
   text: string;
+  /** Адреса других сайтов, которые подставили мы сами: в письме они станут ссылками (mail-html.ts) */
+  links?: string[];
   /** Куда уйдёт ответ на письмо; не задан — на MAIL_FROM */
   replyTo?: string;
   /** Дополнительные заголовки: List-Unsubscribe у рассылок */
@@ -53,7 +55,7 @@ export class MailService {
     // Автоответчики («я в отпуске») на письма с такой пометкой не отвечают: иначе ответы завалили бы ящик поддержки
     const headers = mail.replyTo ? { 'Auto-Submitted': 'auto-generated', ...mail.headers } : mail.headers;
     try {
-      await this.transport.sendMail({ from: config.mailFrom, to: mail.to, replyTo: mail.replyTo, subject: mail.subject, text: mail.text, html: mailHtml(mail.text, { brand: config.brandName, site: config.webOrigin }), headers });
+      await this.transport.sendMail({ from: config.mailFrom, to: mail.to, replyTo: mail.replyTo, subject: mail.subject, text: mail.text, html: mailHtml(mail.text, { brand: config.brandName, site: config.webOrigin, links: mail.links }), headers });
     } catch (e) {
       throw mailError(e as SmtpError);
     }

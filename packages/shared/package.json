@@ -27,6 +27,11 @@
       "import": "./dist/esm/index.js",
       "require": "./dist/index.js"
     },
+    "./brand": {
+      "types": "./dist/brand.d.ts",
+      "import": "./dist/esm/brand.js",
+      "require": "./dist/brand.js"
+    },
     "./format": {
       "types": "./dist/format.d.ts",
       "import": "./dist/esm/format.js",

@@ -14,6 +14,8 @@ import { SettingsService } from './settings.service';
 const MAIL_ATTEMPTS = 8;
 const MAIL_BACKOFF_MS = 30_000;
 
+type Vars = Record<string, string | number | null | undefined>;
+
 const isKey = (k: string): k is MailTemplateKey => Object.prototype.hasOwnProperty.call(MAIL_TEMPLATES, k);
 
 /**
@@ -68,19 +70,25 @@ export class MailTemplatesService implements OnModuleInit {
   async render<K extends MailTemplateKey>(key: K, vars: MailVars<K>) {
     const d = MAIL_TEMPLATES[key] as MailTemplateDef;
     const o = (await this.overrides()).get(key);
-    return renderTemplate(o?.subject ?? d.subject, o?.text ?? d.text, { ...this.globals(), ...(vars as Record<string, string | number | null | undefined>) });
+    return this.fill({ subject: o?.subject ?? d.subject, text: o?.text ?? d.text }, vars as Vars);
+  }
+
+  /** links — адреса, которым можно верить: из переменных-ссылок и из самого текста шаблона, его пишет владелец. Имена, причины и сообщения людей сюда не входят */
+  private fill(t: { subject: string; text: string }, vars: Vars): Pick<Mail, 'subject' | 'text' | 'links'> {
+    const links = [...Object.entries(vars).filter(([name]) => /^link$|Url$/.test(name)).map(([, v]) => String(v ?? '')), ...(t.text.match(/https?:\/\/[^\s<>"«»{}]+/g) ?? [])].filter((u) => /^https?:\/\//.test(u));
+    return { ...renderTemplate(t.subject, t.text, { ...this.globals(), ...vars }), ...(links.length ? { links } : {}) };
   }
 
   /**
    * Контакты поддержки под письмом и адрес для ответа. Добавляем здесь, а не в тексты шаблонов: переопределённые владельцем
    * тексты их бы не получили. Контакты не заданы или письмо своим сотрудникам — письмо остаётся как есть.
    */
-  private async signed(key: MailTemplateKey, letter: { subject: string; text: string }): Promise<Pick<Mail, 'subject' | 'text' | 'replyTo'>> {
+  private async signed(key: MailTemplateKey, letter: Pick<Mail, 'subject' | 'text' | 'links'>): Promise<Pick<Mail, 'subject' | 'text' | 'links' | 'replyTo'>> {
     const { internal, secretLink } = MAIL_TEMPLATES[key] as MailTemplateDef;
     const support = internal ? null : await this.settings.support();
     if (!support) return letter;
     const foot = ['—', config.brandName, supportLine(support), support.email && !secretLink && 'Можно просто ответить на это письмо.'];
-    return { subject: letter.subject, text: `${letter.text}\n\n${foot.filter(Boolean).join('\n')}`, ...(support.email ? { replyTo: support.email } : {}) };
+    return { ...letter, text: `${letter.text}\n\n${foot.filter(Boolean).join('\n')}`, ...(support.email ? { replyTo: support.email } : {}) };
   }
 
   /**
@@ -167,7 +175,7 @@ export class MailTemplatesService implements OnModuleInit {
     const { key: k, d } = this.def(key);
     if (draft) this.check(k, draft);
     const src = draft ?? (await this.view(k));
-    return this.signed(k, renderTemplate(src.subject, src.text, { ...this.globals(), ...d.sample }));
+    return this.signed(k, this.fill(src, d.sample));
   }
 
   /** Тестовое письмо себе: тестовые данные, тема с пометкой [Тест] */

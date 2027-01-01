@@ -82,3 +82,14 @@ test('премиум: лендинг → анкета 7 шагов → капс�
   await dialog.getByRole('button', { name: 'Готово' }).click();
   await expect(dialog).toBeHidden();
 });
+
+test('премиум-капсула на телефоне: «Назад на сайт» целиком на экране', async ({ page }) => {
+  for (const width of [320, 360, 430]) {
+    await page.setViewportSize({ width, height: 780 });
+    await page.goto('/premium/capsule');
+    // Прокрутка вбок в премиуме выключена стилями, поэтому общая проверка обрезанную ссылку не увидит
+    const box = (await page.getByRole('link', { name: /Назад на сайт/i }).first().boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+  }
+});
