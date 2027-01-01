@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { SUPPLIER_STATUS_LABEL, type SupplierApplicationInput, type SupplierSettingsInput } from '@aesculap/shared';
 import type { Supplier, SupplierMemberRole, User } from '@prisma/client';
+import { accessOpen } from '../auth/access';
 import { AuthService } from '../auth/auth.service';
 import { LegalService } from '../common/legal.service';
 import { SettingsService } from '../common/settings.service';
@@ -73,7 +74,7 @@ export class SuppliersService {
       return { supplier, user };
     });
 
-    if (!user.emailVerifiedAt) await this.auth.sendSupplierInvite(user, supplier.legalName);
+    if (!accessOpen(user)) await this.auth.sendSupplierInvite(user, supplier.legalName);
     else
       await this.mail.later('supplier.approved_existing', user.email, { 'supplier.name': supplier.legalName, loginUrl: `${config.webOrigin}/supplier/login` });
     await this.audit.log(admin.id, 'supplier.approve', 'supplier_application', id, { supplierId: supplier.id });
@@ -122,7 +123,7 @@ export class SuppliersService {
 
   async members(supplierId: string) {
     const rows = await this.prisma.supplierMember.findMany({ where: { supplierId }, include: { user: true }, orderBy: { role: 'asc' } });
-    return rows.map((m) => ({ userId: m.userId, email: m.user.email, role: m.role, activated: Boolean(m.user.emailVerifiedAt) }));
+    return rows.map((m) => ({ userId: m.userId, email: m.user.email, role: m.role, activated: accessOpen(m.user) }));
   }
 
   async invite(supplier: Supplier, email: string, role: SupplierMemberRole, actor: User) {
@@ -134,7 +135,7 @@ export class SuppliersService {
       await tx.supplierMember.create({ data: { supplierId: supplier.id, userId: u.id, role } });
       return u;
     });
-    if (!user.emailVerifiedAt) await this.auth.sendSupplierInvite(user, supplier.legalName);
+    if (!accessOpen(user)) await this.auth.sendSupplierInvite(user, supplier.legalName);
     else
       await this.mail.later('supplier.member_access', email, { 'supplier.name': supplier.legalName, loginUrl: `${config.webOrigin}/supplier/login` });
     await this.audit.log(actor.id, 'supplier.member.invite', 'supplier', supplier.id, { email, role });

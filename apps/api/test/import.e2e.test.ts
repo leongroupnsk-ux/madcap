@@ -1,7 +1,8 @@
 import type { INestApplication } from '@nestjs/common';
 import ExcelJS from 'exceljs';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrismaService } from '../src/common/prisma.service';
+import { ImportService } from '../src/import/import.service';
 import { remoteFetchOptions } from '../src/products/remote-fetch';
 import { ORIGIN, bootApp, fileServer, jpeg, makeSupplier, makeUser, resetDb, type Agent } from './helpers';
 
@@ -19,6 +20,7 @@ describe('импорт каталога', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let sup: Agent;
+  let admin: Agent;
   let supplierId: string;
   let server: Awaited<ReturnType<typeof fileServer>>;
   let feed = '';
@@ -36,7 +38,7 @@ describe('импорт каталога', () => {
   });
   beforeEach(async () => {
     await resetDb(app);
-    const admin = await makeUser(app, 'admin@example.ru', 'admin');
+    admin = await makeUser(app, 'admin@example.ru', 'admin');
     ({ agent: sup, supplierId } = await makeSupplier(app, admin, 'owner@sup.ru', '7707083893'));
   });
   afterAll(async () => {
@@ -103,6 +105,28 @@ describe('импорт каталога', () => {
     const p = await prisma.product.findFirstOrThrow({ include: { variants: true } });
     expect(p.variants[0]).toMatchObject({ stock: 2, price: 399000 });
     expect(p.title).toBe('Название от поставщика вручную');
+  });
+
+  it('карточку опубликовали, пока шла загрузка: новое описание и специальности становятся правкой на модерации', async () => {
+    const first = await upload(await xlsx([row('MT-1101-M', 'M', 12)]));
+    await sup.post(`/api/supplier/import/${first.id}/apply`).set('Origin', ORIGIN);
+    const { id } = await prisma.product.findFirstOrThrow();
+    const second = await upload(await xlsx([row('MT-1101-M', 'M', 12, { 5: 'Новый состав', 6: '' })]));
+    const service = app.get(ImportService) as unknown as { ensureBrand: (name: string) => Promise<string> };
+    const ensureBrand = service.ensureBrand.bind(service);
+    const spy = vi.spyOn(service, 'ensureBrand').mockImplementationOnce(async (name) => {
+      await admin.post(`/api/admin/moderation/products/${id}/approve`).set('Origin', ORIGIN).expect((r) => expect(r.status, JSON.stringify(r.body)).toBeLessThan(300));
+      return ensureBrand(name);
+    });
+    await sup.post(`/api/supplier/import/${second.id}/apply`).set('Origin', ORIGIN).expect(200);
+    expect(spy).toHaveBeenCalled();
+    const p = await prisma.product.findUniqueOrThrow({ where: { id }, include: { specialties: true, revisions: true, media: true } });
+    expect(p).toMatchObject({ moderationStatus: 'published', description: 'Скраб-костюм' });
+    expect(p.specialties).toHaveLength(1);
+    expect(p.revisions).toHaveLength(1);
+    const data = p.revisions[0]!.data as { description: string; specialtyIds: string[]; media: { order: string[] } };
+    expect(data).toMatchObject({ description: 'Новый состав', specialtyIds: [] });
+    expect([...data.media.order].sort()).toEqual(p.media.map((m) => m.id).sort());
   });
 
   it('CSV с разделителем «;» и битые фото попадают в отчёт', async () => {

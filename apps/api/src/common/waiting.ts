@@ -15,7 +15,8 @@ export const WAITING = {
   review: { status: 'pending' },
   stylist: { status: 'open' },
   promotion: { status: 'pending' },
-  requisites: { payoutStatus: 'in_review' },
+  /** Заблокированному выплаты не подключают: вернут доступ — он снова в очереди */
+  requisites: { payoutStatus: 'in_review', status: { not: 'blocked' } },
   /** Новая заявка с двумя непрочитанными сообщениями ждёт один раз, а не три */
   lead: { OR: [{ status: 'new' }, { messages: { some: UNREAD } }] },
   leadMessage: UNREAD,

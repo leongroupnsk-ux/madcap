@@ -1,8 +1,9 @@
-import { formatRub, plural } from '@aesculap/shared';
+import { canAccess, formatRub, plural, type StaffArea } from '@aesculap/shared';
 import Link from 'next/link';
 import s from '@/components/admin/admin.module.css';
 import { Alert } from '@/components/ui';
 import { serverApi } from '@/lib/server-api';
+import { getSessionUserOrFail } from '@/lib/session';
 import d from './dashboard.module.css';
 import { RefreshButton } from './RefreshButton';
 
@@ -135,6 +136,7 @@ export default async function AdminDashboardPage() {
       </>
     );
   }
+  const user = await getSessionUserOrFail();
   const f = data.funnel;
   const q = data.queues;
   const steps: [string, number | null][] = [
@@ -145,19 +147,21 @@ export default async function AdminDashboardPage() {
     ['Оплаченных заказов', f.orders],
   ];
   const top = Math.max(1, ...steps.map(([, v]) => v ?? 0));
-  const queues: [string, number, string, boolean][] = [
-    ['Заказы с проблемами', q.problemOrders, '/admin/orders?status=problem', q.problemOrders > 0],
-    ['Не подтверждены > 24 ч', q.unconfirmed, '/admin/orders?status=problem', q.unconfirmed > 0],
-    ['Возвраты решает поддержка', q.returns, '/admin/orders?status=problem', q.returns > 0],
-    ['Заявки поставщиков', q.applications, '/admin/applications', false],
-    ['Модерация товаров', q.moderationProducts, '/admin/moderation', false],
-    ['Модерация контента', q.moderationContent, '/admin/content', false],
-    ['Модерация отзывов', q.moderationReviews, '/admin/reviews', false],
-    ['Премиум-заявки «новые»', q.premium, '/admin/premium', q.premium > 0],
-    ['Реквизиты на проверке', q.payouts, '/admin/payouts', q.payouts > 0],
-    ['Вопросы стилисту', q.stylist, '/admin/stylist', false],
-    ['Заявки на акции', q.promotions, '/admin/promotions', false],
+  // Плитка ведёт в раздел: закрытые роли не показываем, как и в меню
+  const all: [StaffArea, string, number, string, boolean][] = [
+    ['orders', 'Заказы с проблемами', q.problemOrders, '/admin/orders?status=problem', q.problemOrders > 0],
+    ['orders', 'Не подтверждены > 24 ч', q.unconfirmed, '/admin/orders?status=problem', q.unconfirmed > 0],
+    ['orders', 'Возвраты решает поддержка', q.returns, '/admin/orders?status=problem', q.returns > 0],
+    ['suppliers', 'Заявки поставщиков', q.applications, '/admin/applications', false],
+    ['moderation', 'Модерация товаров', q.moderationProducts, '/admin/moderation', false],
+    ['moderation', 'Модерация контента', q.moderationContent, '/admin/content', false],
+    ['moderation', 'Модерация отзывов', q.moderationReviews, '/admin/reviews', false],
+    ['premium', 'Премиум-заявки ждут ответа', q.premium, '/admin/premium', q.premium > 0],
+    ['payouts', 'Реквизиты на проверке', q.payouts, '/admin/payouts', q.payouts > 0],
+    ['stylist', 'Вопросы стилисту', q.stylist, '/admin/stylist', false],
+    ['promotions', 'Заявки на акции', q.promotions, '/admin/promotions', false],
   ];
+  const queues = all.filter(([area]) => canAccess(user?.staffRole, area));
   const computed = new Date(data.computedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
 
   return (
@@ -190,7 +194,7 @@ export default async function AdminDashboardPage() {
       <section className={s.panel} style={{ marginTop: 16 }}>
         <h2>Требуют внимания</h2>
         <div className={d.queues}>
-          {queues.map(([label, n, href, hot]) => (
+          {queues.map(([, label, n, href, hot]) => (
             <Link key={label} href={href} className={`${d.queue} ${hot ? d.queueHot : ''}`}>
               <span className={d.tileLabel}>{label}</span>
               <b>{n}</b>

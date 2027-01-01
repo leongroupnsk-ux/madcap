@@ -63,6 +63,8 @@ export const FEED_MAX_FAILURES = 3;
 
 const WITH_VARIANTS = { specialties: true, media: true, variants: true } satisfies Prisma.ProductInclude;
 type KnownProduct = Prisma.ProductGetPayload<{ include: typeof WITH_VARIANTS }>;
+/** Карточка проверена и на витрине (или скрыта самим поставщиком): изменения — только через модератора */
+const live = (p: Pick<KnownProduct, 'moderationStatus'>) => ['published', 'hidden'].includes(p.moderationStatus);
 
 @Injectable()
 export class ImportService implements OnModuleInit {
@@ -568,29 +570,32 @@ export class ImportService implements OnModuleInit {
       const next = { ...pickText(text as typeof product), premium: current.premium };
       const textChanged = (Object.keys(current) as (keyof typeof current)[]).some((k) => (current[k] ?? '') !== (next[k] ?? ''));
       const specChanged = product.specialties.map((s) => s.specialtyId).sort().join() !== [...g.specialtyIds].sort().join();
-      if (!['published', 'hidden'].includes(product.moderationStatus)) {
+      const changed = textChanged || specChanged;
+      if (changed && !live(product)) {
+        const { id } = product;
         // Статус — под замком строки: модератор мог опубликовать карточку, пока шла запись, и непроверенное попало бы на витрину
-        if (textChanged || specChanged) {
-          await this.prisma.$transaction(async (tx) => {
-            const { id } = product!;
-            await tx.$queryRaw`SELECT id FROM products WHERE id = ${id}::uuid FOR UPDATE`;
-            if (!(await tx.product.updateMany({ where: { id, moderationStatus: { notIn: ['published', 'hidden'] } }, data: text })).count || !specChanged) return;
+        const written = await this.prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT id FROM products WHERE id = ${id}::uuid FOR UPDATE`;
+          if (!(await tx.product.updateMany({ where: { id, moderationStatus: { notIn: ['published', 'hidden'] } }, data: text })).count) return false;
+          if (specChanged) {
             await tx.productSpecialty.deleteMany({ where: { productId: id } });
             await tx.productSpecialty.createMany({ data: g.specialtyIds.map((specialtyId) => ({ productId: id, specialtyId })) });
-          });
-        }
-      } else {
-        if (textChanged || specChanged) {
-          const approved = product.media.filter((m) => m.approved).sort((a, b) => a.position - b.position);
-          const data: RevisionData = { ...next, specialtyIds: g.specialtyIds, media: { order: approved.map((m) => m.id), mainId: approved.find((m) => m.isMain)?.id ?? null, removed: [] } };
-          // Та же правка уже ждёт модератора или отклонена: каждый синк ставил бы её в очередь заново
-          const last = await this.prisma.productRevision.findFirst({ where: { productId: product.id, status: { in: ['pending', 'rejected'] } }, orderBy: { createdAt: 'desc' } });
-          const said = last?.data as unknown as RevisionData | undefined;
-          const same = said && (Object.keys(next) as (keyof typeof next)[]).every((k) => (said[k] ?? '') === (next[k] ?? '')) && [...said.specialtyIds].sort().join() === [...g.specialtyIds].sort().join();
-          if (!same) {
-            await this.prisma.productRevision.deleteMany({ where: { productId: product.id, status: { in: ['pending', 'rejected'] } } });
-            await this.prisma.productRevision.create({ data: { productId: product.id, data: data as unknown as Prisma.InputJsonValue } });
           }
+          return true;
+        });
+        // Опубликовали — тогда это правка опубликованной карточки. Одобренные фото и отметка о ручной правке нужны свежие
+        if (!written) product = (await this.prisma.product.findUnique({ where: { id }, include: WITH_VARIANTS })) ?? product;
+      }
+      if (changed && live(product) && !product.manualOverride) {
+        const approved = product.media.filter((m) => m.approved).sort((a, b) => a.position - b.position);
+        const data: RevisionData = { ...next, specialtyIds: g.specialtyIds, media: { order: approved.map((m) => m.id), mainId: approved.find((m) => m.isMain)?.id ?? null, removed: [] } };
+        // Та же правка уже ждёт модератора или отклонена: каждый синк ставил бы её в очередь заново
+        const last = await this.prisma.productRevision.findFirst({ where: { productId: product.id, status: { in: ['pending', 'rejected'] } }, orderBy: { createdAt: 'desc' } });
+        const said = last?.data as unknown as RevisionData | undefined;
+        const same = said && (Object.keys(next) as (keyof typeof next)[]).every((k) => (said[k] ?? '') === (next[k] ?? '')) && [...said.specialtyIds].sort().join() === [...g.specialtyIds].sort().join();
+        if (!same) {
+          await this.prisma.productRevision.deleteMany({ where: { productId: product.id, status: { in: ['pending', 'rejected'] } } });
+          await this.prisma.productRevision.create({ data: { productId: product.id, data: data as unknown as Prisma.InputJsonValue } });
         }
       }
     }
@@ -648,7 +653,7 @@ export class ImportService implements OnModuleInit {
     }
 
     // Фото: для товаров не на витрине и без ручных правок; качаются в фоне.
-    const canTouchMedia = !product.manualOverride && !['published', 'hidden'].includes(product.moderationStatus);
+    const canTouchMedia = !product.manualOverride && !live(product);
     if (canTouchMedia) {
       const have = new Set(product.media.map((m) => m.sourceUrl));
       for (const [index, url] of g.photos.slice(0, MAX_PHOTOS).entries()) {

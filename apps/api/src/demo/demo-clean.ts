@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
+import { ACCESS_OPEN } from '../auth/access';
 import { retryDeadlock } from '../common/deadlock';
 import { IMAGE_WIDTHS, variantKey } from '../common/image-keys';
 import type { StockService } from '../common/stock.service';
@@ -72,7 +73,7 @@ export async function demoBlockers(db: Db, s: DemoScan, opts: { withTestOrders: 
   const out: string[] = [];
   if (opts.stand) out.push('Это демо-стенд (ALLOW_TEST_PROVIDERS=1): демо-данные здесь нужны. Если стенд становится боевым, сначала уберите эту строку из .env.production и перезапустите API.');
   const owner = await db.user.count({
-    where: { role: 'admin', deletedAt: null, blockedAt: null, emailVerifiedAt: { not: null }, totpEnabledAt: { not: null }, email: { notIn: DEMO_EMAILS }, OR: [{ staffRole: null }, { staffRole: 'owner' }] },
+    where: { role: 'admin', deletedAt: null, blockedAt: null, ...ACCESS_OPEN, totpEnabledAt: { not: null }, email: { notIn: DEMO_EMAILS }, OR: [{ staffRole: null }, { staffRole: 'owner' }] },
   });
   if (!owner) out.push('Нет настоящего владельца с кодом входа: без демо-администратора в админку никто не попадёт. Создайте его (npx tsx scripts/create-admin.ts почта@домен), войдите и включите вход по коду.');
   const paid = s.orders.filter(realMoney);

@@ -368,6 +368,11 @@ describe('приостановка и блокировка поставщика'
       expect(t.buyer).toHaveLength(1);
       expect(t.buyer[0]!.text).toContain('поддержка договорится об отправке');
       expect(t.buyer[0]!.text).not.toMatch(/поставщик[^.]*(свяжется|отправит)/);
+      // В заказе — то же, что в письме
+      const card = (await shop.buyer.get(`/api/orders/${o.number}`).expect(200)).body;
+      expect(card.shipments[0].returns[0]).toMatchObject({ sendBack: true, sendBackBySupport: true });
+      await setStatus('active');
+      expect((await shop.buyer.get(`/api/orders/${o.number}`)).body.shipments[0].returns[0]).toMatchObject({ sendBack: true, sendBackBySupport: false });
     });
 
     it('накладную удалили в СДЭК: приостановленному — уведомление, вместо заблокированного узнаёт поддержка', async () => {

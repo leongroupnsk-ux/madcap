@@ -23,7 +23,8 @@ export function LoginForm({ next }: { next: string }) {
       throw e;
     }
     // Сотруднику, которому 2FA обязательна, сначала — её настройка
-    router.replace(res.user.twofaSetupRequired ? '/admin/security' : next);
+    // Якорь (#строка заявки из письма) сервер не видит, он остаётся в адресе страницы входа
+    router.replace(res.user.twofaSetupRequired ? '/admin/security' : next.includes('#') ? next : next + window.location.hash);
     router.refresh();
   });
   const registerHref = next === '/account' ? '/register' : `/register?next=${encodeURIComponent(next)}`;

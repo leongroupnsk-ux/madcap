@@ -10,16 +10,20 @@ import t from './thread.module.css';
 
 type Row = { id: string; no: number; unread: number; telegramLinked: boolean; name: string; phone: string; contact: keyof typeof PREMIUM_CONTACTS; status: PremiumLeadStatus; title: string; total: number; count: number; createdAt: string };
 const date = (d: string) => dateTimeRu(d);
-const FILTERS: (PremiumLeadStatus | 'all')[] = ['new', 'in_progress', 'done', 'cancelled', 'all'];
+/** «Ждут ответа» — новые и те, где клиент написал: столько же показывает счётчик в меню */
+type Filter = PremiumLeadStatus | 'waiting' | 'all';
+const FILTERS: Filter[] = ['waiting', 'new', 'in_progress', 'done', 'cancelled', 'all'];
+const LABEL: Record<Filter, string> = { ...PREMIUM_LEAD_STATUSES, waiting: 'Ждут ответа', all: 'Все' };
+type Counts = Partial<Record<PremiumLeadStatus | 'waiting', number>>;
 
 /** Заявки из премиум-капсулы: менеджер перезванивает и ведёт заявку по статусам */
 export default function AdminPremiumPage() {
-  const [status, setStatus] = useState<PremiumLeadStatus | 'all'>('new');
-  const [data, setData] = useState<{ items: Row[]; counts: Partial<Record<PremiumLeadStatus, number>>; unreadTotal: number } | null>(null);
+  const [status, setStatus] = useState<Filter>('waiting');
+  const [data, setData] = useState<{ items: Row[]; counts: Counts; unreadTotal: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     setData(null);
-    api<{ items: Row[]; counts: Partial<Record<PremiumLeadStatus, number>>; unreadTotal: number }>(`/admin/premium${status === 'all' ? '' : `?status=${status}`}`)
+    api<{ items: Row[]; counts: Counts; unreadTotal: number }>(`/admin/premium${status === 'all' ? '' : `?status=${status}`}`)
       .then(setData)
       .catch((e) => setError(isApiError(e) ? e.message : 'Ошибка'));
   }, [status]);
@@ -34,7 +38,7 @@ export default function AdminPremiumPage() {
       <div className={s.chips}>
         {FILTERS.map((f) => (
           <Chip key={f} active={status === f} onClick={() => setStatus(f)}>
-            {f === 'all' ? 'Все' : PREMIUM_LEAD_STATUSES[f]}
+            {LABEL[f]}
             {f !== 'all' && data?.counts[f] ? ` · ${data.counts[f]}` : ''}
           </Chip>
         ))}

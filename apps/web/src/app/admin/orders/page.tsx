@@ -16,9 +16,14 @@ const FILTERS = [['', 'Все'], ['problem', 'Требуют внимания'],
 export default function AdminOrdersPage() {
   return (
     <Suspense>
-      <Orders />
+      <ByStatus />
     </Suspense>
   );
+}
+
+/** Ссылка с другим фильтром — из меню или с главной — открывает список заново, даже если раздел уже открыт */
+function ByStatus() {
+  return <Orders key={useSearchParams().get('status')} />;
 }
 
 function Orders() {

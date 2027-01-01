@@ -1,6 +1,7 @@
 import { BadRequestException, Body, ConflictException, Controller, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import { STAFF_ROLES, platformSettingsSchema, securitySettingsSchema, staffInviteSchema, supportSettingsSchema, type PlatformSettings, type SecuritySettings, type StaffRoleId, type SupportSettings } from '@aesculap/shared';
 import type { Prisma, User } from '@prisma/client';
+import { accessOpen } from '../auth/access';
 import { CurrentUser } from '../auth/auth.guard';
 import { AuthService } from '../auth/auth.service';
 import { Area, Roles } from '../auth/roles.guard';
@@ -29,7 +30,7 @@ export class SystemController {
   @Get('staff')
   async staff() {
     const rows = await this.prisma.user.findMany({ where: { role: 'admin', deletedAt: null }, orderBy: { createdAt: 'asc' } });
-    return rows.map((u) => ({ id: u.id, email: u.email, staffRole: u.staffRole ?? 'owner', activated: Boolean(u.emailVerifiedAt), lastActiveAt: u.lastActiveAt, blocked: Boolean(u.blockedAt), twoFactor: Boolean(u.totpEnabledAt) }));
+    return rows.map((u) => ({ id: u.id, email: u.email, staffRole: u.staffRole ?? 'owner', activated: accessOpen(u), lastActiveAt: u.lastActiveAt, blocked: Boolean(u.blockedAt), twoFactor: Boolean(u.totpEnabledAt) }));
   }
 
   @Post('staff')

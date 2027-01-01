@@ -178,18 +178,17 @@ export class DashboardService {
     return { product: num(r.product), content: num(r.content), review: num(r.review) };
   }
 
-  /** Очереди «требуют внимания»: числа — как в меню, и ещё три, которых в меню нет отдельно */
+  /** Очереди «требуют внимания»: числа — как в меню, и ещё два, которых в меню нет отдельно */
   private async queues(now: Date) {
     const day = new Date(now.getTime() - 24 * 3600000);
     const [r] = await this.prisma.$queryRaw<Record<string, unknown>[]>(Prisma.sql`
       SELECT
         (SELECT COUNT(*) FROM shipments WHERE status = 'new' AND "paidAt" < ${day})::int AS unconfirmed,
-        (SELECT COUNT(*) FROM premium_leads WHERE status = 'new')::int AS premium,
         (SELECT COUNT(*) FROM return_requests WHERE status = 'disputed')::int AS returns`);
     const q = await this.waiting.counts(now);
     return {
       problemOrders: q.orders, unconfirmed: num(r.unconfirmed), returns: num(r.returns), applications: q.applications, payouts: q.payouts,
-      moderationProducts: q.moderation, moderationContent: q.content, moderationReviews: q.reviews, promotions: q.promotions, stylist: q.stylist, premium: num(r.premium),
+      moderationProducts: q.moderation, moderationContent: q.content, moderationReviews: q.reviews, promotions: q.promotions, stylist: q.stylist, premium: q.premium,
     };
   }
 

@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
-import { STAFF_EVENTS, type StaffRole } from '@aesculap/shared';
+import { STAFF_EVENTS, type StaffRoleId as StaffRole } from '@aesculap/shared';
 import type { Prisma } from '@prisma/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AlertService } from '../src/common/alert.service';
 import { ExternalRefused } from '../src/common/external';
 import { JobsService } from '../src/common/jobs.service';
 import { MailTemplatesService } from '../src/common/mail-templates.service';
+import { StaffMailService } from '../src/common/staff-mail.service';
 import { PrismaService } from '../src/common/prisma.service';
 import { config } from '../src/config';
 import { StaffSignalsService } from '../src/notifications/staff-signals.service';
@@ -172,6 +173,43 @@ describe('сигналы сотрудникам', () => {
       await application(2, new Date(Date.now() + 20 * SEC));
       expect(await letters(() => sweepIn(40 * SEC))).toEqual([]);
       expect(await prisma.staffSignal.count({ where: { sentAt: null } })).toBe(0);
+    });
+
+    it('общий ящик — почта того, кто сигнал выключил: не приходит и туда', async () => {
+      const owner = await hire('owner', 'owner');
+      config.alertEmail = 'Owner@staff.ru';
+      await prisma.staffNotificationSetting.create({ data: { userId: owner.id, mutedEvents: ['application'] } });
+      await apply();
+      expect((await letters(() => sweepIn(15 * SEC))).filter((m) => m.to.toLowerCase() === 'owner@staff.ru')).toEqual([]);
+      expect(await prisma.staffSignal.count({ where: { event: 'application', sentAt: null } })).toBe(0);
+    });
+
+    it('доступ выдан, а пароль по приглашению ещё не задан — писем нет', async () => {
+      await hire('owner', 'owner');
+      await hire('pending', 'support', { accessPendingAt: new Date() });
+      await apply();
+      expect(names(await letters(() => sweepIn(15 * SEC)))).toEqual(['owner']);
+    });
+
+    it('сигнал о заказе и премиум-заявка не ушли ни в очередь, ни почтой: досылаем, когда почта ожила, без контактов клиента', async () => {
+      await hire('first', 'support');
+      await hire('second', 'support');
+      const mail = app.get(MailTemplatesService);
+      const later = mail.later.bind(mail);
+      let down = true;
+      vi.spyOn(mail, 'later').mockImplementation(async (key, to, vars, opts) => (down && to === 'second@staff.ru' ? false : later(key, to, vars, opts)));
+      const alert = () => app.get(AlertService).send('Не вручён: заказ 100001-1', 'Посылка едет обратно.', { event: 'order_problem', link: '/admin/orders/100001' });
+      expect(names(await letters(alert))).toEqual(['first']);
+      const staff = app.get(StaffMailService);
+      const again = { title: 'Новая премиум-заявка № 7', body: 'Контакты и состав капсулы — в заявке.', link: '/admin/premium/7' };
+      // Две подряд в одну миллисекунду — тоже две
+      expect(names(await letters(() => Promise.all([1, 2].map(() => staff.send('premium', 'premium.lead_message', { 'lead.name': 'Анна', 'lead.no': '№ 7', text: 'Здравствуйте', adminUrl: 'x' }, again)))))).toEqual(['first', 'first']);
+      down = false;
+      const sent = await letters(() => sweepIn(80 * SEC));
+      expect(names(sent)).toEqual(['second', 'second', 'second']);
+      expect(subjects(sent).sort()).toEqual(['Не вручён: заказ 100001-1', again.title, again.title]);
+      expect(sent.map((m) => m.text).join()).not.toMatch(/Анна|Здравствуйте/);
+      expect(await letters(() => sweepIn(3 * MIN))).toEqual([]);
     });
 
     it('письмо второму не приняли — досылаем только ему', async () => {
@@ -391,6 +429,13 @@ describe('сигналы сотрудникам', () => {
       });
       expect(all).toEqual({ orders: 1, applications: 1, moderation: 4, content: 1, reviews: 1, stylist: 1, premium: 0, promotions: 1, payouts: 1 });
       expect((await get('dashboard?refresh=1')).queues).toMatchObject({ problemOrders: 1, applications: 1, moderationProducts: 4, moderationContent: 1, moderationReviews: 1, stylist: 1, payouts: 1, promotions: 1 });
+
+      // Заблокированному выплаты не подключают: он не висит в очереди, а вернут доступ — появится снова
+      const payouts = async (status: 'blocked' | 'active') => {
+        await prisma.supplier.update({ where: { id: shop.supB.supplierId }, data: { status } });
+        return [(await badges('?fresh=1')).payouts, (await get('suppliers?filter=in_review')).items.length];
+      };
+      expect([await payouts('blocked'), await payouts('active')]).toEqual([[0, 0], [1, 1]]);
 
       await prisma.supplierApplication.updateMany({ data: { status: 'rejected' } });
       expect((await badges()).applications).toBe(1);

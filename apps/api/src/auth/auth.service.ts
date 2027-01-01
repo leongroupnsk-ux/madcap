@@ -12,6 +12,7 @@ import { RateLimitService } from '../common/rate-limit.service';
 import { newToken, sha256 } from '../common/crypto';
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp';
 import { config } from '../config';
+import { accessOpen } from './access';
 
 // Хэш-заглушка: проверка пароля идёт и для несуществующего email, чтобы время ответа не выдавало аккаунт.
 let dummyHash: Promise<string> | undefined;
@@ -25,6 +26,7 @@ export const publicUser = (u: User) => ({
   email: u.email,
   role: u.role,
   emailVerified: Boolean(u.emailVerifiedAt),
+  accessOpen: accessOpen(u),
   phone: u.phone,
   staffRole: u.role === 'admin' ? (u.staffRole ?? 'owner') : null,
   totpEnabled: Boolean(u.totpEnabledAt),
@@ -106,6 +108,12 @@ export class AuthService {
     await this.mail.later('auth.verify_email', user.email, { link: `${config.webOrigin}/verify-email?token=${token}`, hours: config.tokens.emailVerifyHours });
   }
 
+  /** Свой счётчик, а не общий с «Забыли пароль?»: иначе чужая сессия заняла бы и попытки владельца почты */
+  async resendVerification(user: User): Promise<void> {
+    await this.limits.hit('resend', user.id, 3, 3600);
+    await this.sendVerification(user);
+  }
+
   async verifyEmail(token: string): Promise<void> {
     const record = await this.consumeToken(token, 'email_verify');
     // Доступ к кабинету или админке выдан по адресу почты, а пароль аккаунта мог задать не её владелец: такой аккаунт
@@ -126,7 +134,8 @@ export class AuthService {
     // Пароль-заглушку никто не знает: вход только после установки пароля по приглашению
     if (!user) return tx.user.create({ data: { email, role, passwordHash: await argon2.hash(newToken(), { type: argon2.argon2id }) } });
     if (user.role !== 'buyer' || (user._count.supplierMembers && role !== 'admin')) return user;
-    return tx.user.update({ where: { id: user.id }, data: { emailVerifiedAt: null } });
+    // Подтверждение почты не трогаем: приглашение могло быть ошибкой, и покупатель не должен из-за него выпасть из рассылки
+    return tx.user.update({ where: { id: user.id }, data: { accessPendingAt: new Date() } });
   }
 
   private async sendPasswordLink(user: User): Promise<void> {
@@ -152,12 +161,12 @@ export class AuthService {
   private setPassword(token: string, type: AuthTokenType, password: string): Promise<User> {
     return this.prisma.$transaction(async (tx) => {
       const { userId } = await this.consumeToken(token, type, tx);
-      const before = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { emailVerifiedAt: true } });
+      const before = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { emailVerifiedAt: true, accessPendingAt: true } });
       const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
-      const { count } = await tx.user.updateMany({ where: { id: userId, blockedAt: null }, data: { passwordHash, emailVerifiedAt: new Date() } });
+      const { count } = await tx.user.updateMany({ where: { id: userId, blockedAt: null }, data: { passwordHash, emailVerifiedAt: new Date(), accessPendingAt: null } });
       if (!count) throw accountBlocked();
-      // Почту раньше не подтверждали: код входа мог включить не её владелец, и тогда он не вошёл бы в свой аккаунт
-      if (!before.emailVerifiedAt) await tx.user.update({ where: { id: userId }, data: { totpSecret: null, totpEnabledAt: null } });
+      // До этого пароля аккаунтом мог пользоваться не владелец почты: с чужим кодом входа настоящий в него не вошёл бы
+      if (!accessOpen(before)) await tx.user.update({ where: { id: userId }, data: { totpSecret: null, totpEnabledAt: null } });
       await tx.session.deleteMany({ where: { userId } });
       return tx.user.findUniqueOrThrow({ where: { id: userId } });
     });

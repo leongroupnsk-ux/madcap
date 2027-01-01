@@ -51,6 +51,20 @@ test('новая заявка поставщика видна в меню сот
   await expect(item).toHaveAccessibleName(before ? new RegExp(`ждут: ${before}$`) : 'Заявки поставщиков', { timeout: 5_000 });
 });
 
+test('ссылка из письма без входа: после входа открывается та же страница, а не начало админки', async ({ browser, baseURL }) => {
+  const ctx = await visitor(browser, baseURL!);
+  const page = await ctx.newPage();
+  for (const path of ['/admin/orders?status=problem', '/admin/applications#zayavka']) {
+    await page.goto(path);
+    await expect(page).toHaveURL(/\/login\?next=/);
+    await page.getByLabel('Email').fill(ADMIN);
+    await page.getByLabel('Пароль', { exact: true }).fill(process.env.E2E_DEMO_PASSWORD!);
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`${path.replace(/[?]/g, '\\?')}$`));
+    await ctx.clearCookies();
+  }
+});
+
 test('настройки сигналов на телефоне: событие выключается с клавиатуры и остаётся выключенным', async ({ browser, baseURL }) => {
   const staff = await visitor(browser, baseURL!);
   await post(staff.request, baseURL!, '/auth/login', { email: ADMIN, password: process.env.E2E_DEMO_PASSWORD });

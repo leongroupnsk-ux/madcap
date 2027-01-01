@@ -17,10 +17,11 @@ const prisma = new PrismaClient();
   const password = randomBytes(12).toString('base64url');
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) {
-    // Почту не подтверждали — аккаунт мог завести кто угодно: прежние пароль, код входа и сессии больше не действуют
-    const fresh = existing.emailVerifiedAt ? {} : { emailVerifiedAt: new Date(), passwordHash: await argon2.hash(password, { type: argon2.argon2id }), totpSecret: null, totpEnabledAt: null, sessions: { deleteMany: {} } };
+    // Пароль остаётся только у того, кто уже работал в админке. Остальным аккаунт мог завести кто угодно, зная адрес: прежние пароль, код входа и сессии больше не действуют
+    const keep = existing.role === 'admin' && existing.emailVerifiedAt && !existing.accessPendingAt;
+    const fresh = keep ? {} : { emailVerifiedAt: existing.emailVerifiedAt ?? new Date(), accessPendingAt: null, passwordHash: await argon2.hash(password, { type: argon2.argon2id }), totpSecret: null, totpEnabledAt: null, sessions: { deleteMany: {} } };
     await prisma.user.update({ where: { email }, data: { role: 'admin', ...fresh } });
-    console.log(existing.emailVerifiedAt ? `${email}: роль изменена на admin, пароль прежний.` : `${email}: роль изменена на admin. Почта была не подтверждена, поэтому пароль новый, временный: ${password}`);
+    console.log(keep ? `${email}: уже администратор, пароль прежний.` : `${email}: теперь администратор. Прежние пароль и код входа больше не действуют, новый временный пароль: ${password}`);
   } else {
     await prisma.user.create({ data: { email, role: 'admin', emailVerifiedAt: new Date(), passwordHash: await argon2.hash(password, { type: argon2.argon2id }) } });
     console.log(`Создан админ ${email}. Временный пароль: ${password}`);

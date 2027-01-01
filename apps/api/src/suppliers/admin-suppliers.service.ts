@@ -3,10 +3,12 @@ import {
   SUPPLIER_STATUS_LABEL, canAccess, dateTimeRu, maskAccount, type SupplierRequisitesInput, type SupplierStatusInput, type SupplierTermsInput,
 } from '@aesculap/shared';
 import { Prisma, type ShipmentStatus, type Supplier, type User } from '@prisma/client';
+import { accessOpen } from '../auth/access';
 import { AuthService } from '../auth/auth.service';
 import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
 import { RateLimitService } from '../common/rate-limit.service';
+import { WAITING } from '../common/waiting';
 import { config } from '../config';
 import { NotificationsService } from '../notifications/notifications.service';
 import { OPEN_RETURNS, SUPPLIER_TURN, overdueWhere } from '../orders/return-view';
@@ -68,8 +70,8 @@ export class AdminSuppliersService {
     const now = new Date();
     const and: Prisma.SupplierWhereInput[] = [];
     if (filter === 'active' || filter === 'paused' || filter === 'blocked') and.push({ status: filter });
-    else if (filter === 'in_review') and.push({ payoutStatus: 'in_review' });
-    else if (filter === 'attention') and.push({ OR: [{ payoutStatus: 'in_review' }, { shipments: { some: overdueWhere(now) } }, { shipments: { some: { returns: { some: SUPPLIER_TURN } } } }] });
+    else if (filter === 'in_review') and.push(WAITING.requisites);
+    else if (filter === 'attention') and.push({ OR: [WAITING.requisites, { shipments: { some: overdueWhere(now) } }, { shipments: { some: { returns: { some: SUPPLIER_TURN } } } }] });
     const term = q?.trim();
     if (term) {
       const like = { contains: term, mode: 'insensitive' as const };
@@ -90,7 +92,7 @@ export class AdminSuppliersService {
     const items = shown.map((s) => ({
       id: s.id, legalName: s.legalName, inn: s.inn, status: s.status, payoutStatus: s.payoutStatus, commissionBp: s.commissionBp, vatCode: s.vatCode, ...count(s.id),
     }));
-    const urgent = (s: (typeof items)[number]) => s.overdue > 0 || s.returns > 0 || s.payoutStatus === 'in_review';
+    const urgent = (s: (typeof items)[number]) => s.overdue > 0 || s.returns > 0 || (s.payoutStatus === 'in_review' && s.status !== 'blocked');
     return { items: [...items.filter(urgent), ...items.filter((s) => !urgent(s))], more: rows.length > LIST };
   }
 
@@ -161,9 +163,9 @@ export class AdminSuppliersService {
         month: { goods: sales._sum.amountGoods ?? 0, commission: sales._sum.commission ?? 0, transferred: sales._sum.transferred ?? 0 },
       },
       members: s.members.map(({ role, user: u }) => ({
-        userId: u.id, email: u.email, role, lastActiveAt: u.emailVerifiedAt ? u.lastActiveAt : null, twoFactor: Boolean(u.totpEnabledAt), blocked: Boolean(u.blockedAt), blockReason: u.blockReason,
-        /** Почта не подтверждена: приглашение ещё действует, истекло или его не было — аккаунт завели раньше */
-        invite: u.emailVerifiedAt ? null : !u.tokens[0] ? ('none' as const) : !u.tokens[0].usedAt && u.tokens[0].expiresAt > now ? ('sent' as const) : ('expired' as const),
+        userId: u.id, email: u.email, role, lastActiveAt: accessOpen(u) ? u.lastActiveAt : null, twoFactor: Boolean(u.totpEnabledAt), blocked: Boolean(u.blockedAt), blockReason: u.blockReason,
+        /** Новый пароль ещё не задан: приглашение ещё действует, истекло или его не было — аккаунт завели раньше */
+        invite: accessOpen(u) ? null : !u.tokens[0] ? ('none' as const) : !u.tokens[0].usedAt && u.tokens[0].expiresAt > now ? ('sent' as const) : ('expired' as const),
       })),
       // В ссылке на фид бывает пароль или ключ: сотруднику хватает адреса сайта
       catalog: { feed: s.ymlFeedUrl ? (URL.parse(s.ymlFeedUrl)?.host ?? 'указан') : null, feedPaused: Boolean(s.feedSchedule?.pausedAt), feedFailures: s.feedSchedule?.failures ?? 0, feedAt: s.feedSchedule?.lastRunAt ?? null, apiKeys: s._count.apiKeys },
@@ -285,7 +287,7 @@ export class AdminSuppliersService {
     if (!m) throw new NotFoundException({ message: 'Сотрудник не найден' });
     if (m.supplier.status === 'blocked') throw new BadRequestException({ message: 'Кабинет заблокирован: войти в него по приглашению нельзя' });
     if (m.user.blockedAt) throw new BadRequestException({ message: 'Этот пользователь заблокирован: войти по приглашению он не сможет' });
-    if (m.user.emailVerifiedAt) throw new BadRequestException({ message: 'Сотрудник уже задал пароль. Если забыл его, поможет «Забыли пароль» на странице входа.' });
+    if (accessOpen(m.user)) throw new BadRequestException({ message: 'Сотрудник уже задал пароль. Если забыл его, поможет «Забыли пароль» на странице входа.' });
     await this.limits.hit('supplier-invite', userId, 1, 60);
     await this.auth.sendSupplierInvite(m.user, m.supplier.legalName);
     await this.audit.log(admin.id, 'supplier.member.invite_resend', 'supplier', id, { email: m.user.email });

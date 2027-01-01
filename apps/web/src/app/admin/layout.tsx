@@ -13,14 +13,15 @@ export const metadata: Metadata = { title: { default: 'Админка', template
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const user = await getSessionUserOrFail();
-  if (!user) redirect('/login?next=/admin');
+  const h = await headers();
+  if (!user) redirect(`/login?next=${encodeURIComponent(`${h.get('x-pathname') ?? '/admin'}${h.get('x-search') ?? ''}`)}`);
   if (user.role !== 'admin') redirect('/');
-  if (!user.emailVerified) return <ConfirmMailbox email={user.email} />;
+  if (!user.accessOpen) return <ConfirmMailbox email={user.email} />;
   // Обязательная 2FA не включена — вся админка, кроме страницы её настройки, закрыта (сервер отвечает twofa_setup_required)
   const setupOnly = Boolean(user.twofaSetupRequired);
-  if (setupOnly && (await headers()).get('x-pathname') !== '/admin/security') redirect('/admin/security');
+  if (setupOnly && h.get('x-pathname') !== '/admin/security') redirect('/admin/security');
   // Сами числа у пунктов AdminNav запрашивает из браузера (GET /admin/badges)
-  const items = NAV.filter((n) => !setupOnly && canAccess(user.staffRole, n.area)).map(({ href, label, badge }) => ({ href, label, badge }));
+  const items = NAV.filter((n) => !setupOnly && canAccess(user.staffRole, n.area)).map(({ href, label, badge, waiting }) => ({ href, label, badge, waiting }));
   return (
     <div className={sh.shell}>
       <AdminNav items={items} />

@@ -24,6 +24,8 @@ model User {
   role               UserRole   @default(buyer)
   phone              String?
   emailVerifiedAt    DateTime?
+  /// Доступ к кабинету или админке выдали аккаунту, который уже был: откроет его новый пароль по ссылке из письма
+  accessPendingAt    DateTime?
   createdAt          DateTime   @default(now())
   updatedAt          DateTime   @updatedAt
   deletedAt          DateTime?

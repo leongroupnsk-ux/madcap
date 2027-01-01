@@ -77,7 +77,7 @@ export class AuthController {
   @HttpCode(204)
   @UseGuards(AuthGuard)
   async resend(@CurrentUser() user: User) {
-    if (!user.emailVerifiedAt) await this.auth.sendVerification(user);
+    if (!user.emailVerifiedAt) await this.auth.resendVerification(user);
   }
 
   @Post('forgot-password')

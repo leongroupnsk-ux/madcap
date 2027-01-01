@@ -101,7 +101,7 @@ export class PremiumMessagesService implements OnModuleInit {
     if (unreadBefore === 0) {
       await this.staff.send('premium', 'premium.lead_message', {
         'lead.name': lead.name, 'lead.no': premiumLeadNo(lead.no), text: text.slice(0, 1000), adminUrl: `${config.webOrigin}/admin/premium/${lead.id}`,
-      });
+      }, { title: `Клиент написал по премиум-заявке ${premiumLeadNo(lead.no)}`, body: 'Сообщение — в заявке.', link: `/admin/premium/${lead.id}` });
     }
     return true;
   }

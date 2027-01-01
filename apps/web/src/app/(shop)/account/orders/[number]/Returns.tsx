@@ -13,7 +13,7 @@ export type ReturnRow = {
   id: string; status: string; kind: ReturnKind; amount: number; withDelivery: boolean; reason: string; rejectReason: string | null; method: ReturnMethod | null; address: string | null; note: string | null;
   trackNo: string | null; moneyUntil: string; items: { itemId: string; qty: number; title: string }[]; sentAt: string | null; receivedAt: string | null; canCancel: boolean; canAppeal: boolean; final: boolean;
   /** Отказали, а вещь не у покупателя: её вернут. paidApart — деньги за эти вещи вернули отдельно от заявки */
-  sendBack: boolean; paidApart: boolean;
+  sendBack: boolean; sendBackBySupport: boolean; paidApart: boolean;
 };
 /** Отправляет действие на сервер; true — получилось, ошибка — в error */
 type Call = (path: string, body: object) => Promise<boolean>;
@@ -69,7 +69,7 @@ function Next({ r, subject }: { r: ReturnRow; subject: string }) {
         {r.paidApart && <p>Возврат денег за эти вещи оформлен отдельно от этой заявки.</p>}
         {r.sendBack && (
           <p>
-            {r.receivedAt ? 'Вещь у поставщика, он' : 'Когда вещь дойдёт до поставщика, он'} отправит её вам обратно.{' '}
+            {r.sendBackBySupport ? 'Вещь вернётся к вам: поддержка договорится об отправке и напишет вам.' : `${r.receivedAt ? 'Вещь у поставщика, он' : 'Когда вещь дойдёт до поставщика, он'} отправит её вам обратно.`}{' '}
             <SupportText subject={subject}>Если посылки нет, напишите в поддержку или ответьте на письмо об отказе.</SupportText>
           </p>
         )}

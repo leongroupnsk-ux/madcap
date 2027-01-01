@@ -3,6 +3,7 @@ import { Reflector } from '@nestjs/core';
 import { canAccess, twofaSetupRequired, type StaffArea } from '@aesculap/shared';
 import type { User, UserRole } from '@prisma/client';
 import { SettingsService } from '../common/settings.service';
+import { accessOpen } from './access';
 import { AuthGuard } from './auth.guard';
 
 const ROLES = 'roles';
@@ -13,7 +14,7 @@ const AREA = 'staffArea';
  * мог завести кто угодно. Подтверждает её новый пароль по ссылке из письма — приглашения или «Забыли пароль?».
  */
 export const needsVerifiedEmail = () =>
-  new ForbiddenException({ message: 'Почта не подтверждена. Запросите ссылку на странице «Забыли пароль?» и задайте новый пароль — доступ откроется.', code: 'email_unverified' });
+  new ForbiddenException({ message: 'Доступ откроется, когда вы зададите новый пароль по ссылке из письма. Ссылку можно запросить на странице «Забыли пароль?».', code: 'email_unverified' });
 
 @Injectable()
 export class RolesGuard implements CanActivate {
@@ -27,7 +28,7 @@ export class RolesGuard implements CanActivate {
     const user = ctx.switchToHttp().getRequest<{ user?: User }>().user;
     if (!user) throw new UnauthorizedException({ message: 'Нужно войти' });
     if (roles?.length && !roles.includes(user.role)) throw new ForbiddenException({ message: 'Недостаточно прав' });
-    if (user.role === 'admin' && !user.emailVerifiedAt) throw needsVerifiedEmail();
+    if (user.role === 'admin' && !accessOpen(user)) throw needsVerifiedEmail();
     // Обязательная 2FA: пока сотрудник её не включил, вся админка закрыта. Включение (/api/auth/totp/*),
     // /api/auth/me и выход живут вне @Roles и остаются доступны.
     if (user.role === 'admin' && twofaSetupRequired({ role: user.role, staffRole: user.staffRole, totpEnabled: Boolean(user.totpEnabledAt) }, await this.settings.security())) {

@@ -16,7 +16,7 @@ export default async function InvitePage({ searchParams }: { searchParams: Promi
           <span className={s.logoDot}>.</span>
         </Link>
         <h1 className={`${s.title} ${s.titleSm}`}>Задайте пароль</h1>
-        <p className={s.lead}>Пароль нужен для входа в кабинет поставщика.</p>
+        <p className={s.lead}>Пароль нужен для входа в кабинет поставщика. Если у вас уже есть аккаунт на сайте, новый пароль заменит прежний.</p>
         <InviteForm token={token ?? ''} />
       </div>
     </div>

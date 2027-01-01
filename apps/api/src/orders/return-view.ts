@@ -42,7 +42,7 @@ export const paidApart = (r: Pick<ReturnRequest, 'id' | 'status' | 'items'>, s: 
 export const sendBack = (r: Pick<ReturnRequest, 'id' | 'status' | 'sentAt' | 'receivedAt' | 'items'>, s: Around) => r.status === 'rejected' && Boolean(r.sentAt || r.receivedAt) && !paidApart(r, s);
 
 /** Заявка на возврат на экранах покупателя, поставщика и поддержки */
-export function returnView(r: ReturnRequest, s: Shipment & { items: ShipmentItem[]; events: Around['events']; returns: { status: ReturnStatus }[] }) {
+export function returnView(r: ReturnRequest, s: Shipment & { items: ShipmentItem[]; events: Around['events']; returns: { status: ReturnStatus }[]; supplier: { status: SupplierStatus } }) {
   return {
     id: r.id, status: r.status, kind: r.kind, amount: returnMoney(r, s), withDelivery: r.withDelivery, reason: r.reason, rejectReason: r.rejectReason, disputeReason: r.disputeReason,
     method: r.method, address: r.address, note: r.note, trackNo: r.trackNo, createdAt: r.createdAt, approvedAt: r.approvedAt, sentAt: r.sentAt, receivedAt: r.receivedAt, decidedAt: r.decidedAt,
@@ -54,6 +54,8 @@ export function returnView(r: ReturnRequest, s: Shipment & { items: ShipmentItem
     /** Отказала поддержка: спорить больше не с кем. После отказа поставщика отметки о споре нет */
     final: r.status === 'rejected' && Boolean(r.disputedAt),
     sendBack: sendBack(r, s),
+    /** Поставщик заблокирован и об отказе не узнает: об отправке договаривается поддержка */
+    sendBackBySupport: sendBack(r, s) && s.supplier.status === 'blocked',
     paidApart: paidApart(r, s),
     /** Не согласен с отказом поставщика — пока нет другой открытой заявки */
     canAppeal: r.status === 'rejected' && !r.disputedAt && stillOwed(r, s.items) && !paidApart(r, s) && !s.returns.some((x) => OPEN_RETURN.includes(x.status)),

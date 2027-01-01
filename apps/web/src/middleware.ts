@@ -1,12 +1,13 @@
 import { NextResponse, type NextRequest } from 'next/server';
 
 /**
- * Только для админки: передаёт путь страницы в серверный layout (заголовок x-pathname) —
- * layout по нему решает, вести ли сотрудника без обязательной 2FA на /admin/security.
+ * Только для админки: передаёт адрес страницы в серверный layout (заголовки x-pathname и x-search). По нему layout
+ * возвращает сотрудника после входа туда, куда вела ссылка из письма, и решает, вести ли его без обязательной 2FA на /admin/security.
  */
 export function middleware(req: NextRequest) {
   const headers = new Headers(req.headers);
   headers.set('x-pathname', req.nextUrl.pathname);
+  headers.set('x-search', req.nextUrl.search);
   return NextResponse.next({ request: { headers } });
 }
 

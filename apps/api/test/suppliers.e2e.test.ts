@@ -79,8 +79,12 @@ describe('поставщики, товары, модерация', () => {
       const letter = mails(app).filter((m) => m.to === email).at(-1)!;
       // Ссылка «подтвердите почту» из прежней регистрации доступ не открывает, а новая приходит сразу как «задайте пароль»
       expect((await agent(app).post('/api/auth/verify-email').set('Origin', ORIGIN).send({ token: confirm })).status).toBe(400);
-      await stranger.post('/api/auth/resend-verification').set('Origin', ORIGIN).expect(204);
-      expect(mails(app).filter((m) => m.to === email).at(-1)!.text).toContain('/reset-password?token=');
+      if (!before) {
+        for (let i = 0; i < 3; i++) await stranger.post('/api/auth/resend-verification').set('Origin', ORIGIN).expect(204);
+        expect(mails(app).filter((m) => m.to === email).at(-1)!.text).toContain('/reset-password?token=');
+        // Дальше — отказ: каждая такая ссылка гасит приглашение сотрудника
+        expect((await stranger.post('/api/auth/resend-verification').set('Origin', ORIGIN)).status).toBe(429);
+      }
       expect((await stranger.get(path)).status).toBe(403);
       // Новая ссылка на пароль отменяет прежнюю (у сотрудника это и есть приглашение), а приглашение поставщика живёт отдельно
       const open = path.includes('supplier') ? letter : mails(app).filter((m) => m.to === email).at(-1)!;
@@ -93,6 +97,19 @@ describe('поставщики, товары, модерация', () => {
       expect((await stranger.get('/api/auth/me')).status).toBe(401);
       expect((await agent(app).post('/api/auth/login').set('Origin', ORIGIN).send({ email, password: PASSWORD })).status).toBe(401);
     }
+  });
+
+  it('покупателя пригласили в кабинет по ошибке: почта остаётся подтверждённой, вход прежний, а кабинет закрыт до нового пароля', async () => {
+    const owner = await makeSupplier(app, admin, 'owner@sup.ru', '7707083893');
+    const buyer = await makeUser(app, 'buyer@example.ru');
+    const members = (await owner.agent.post('/api/supplier/members').set('Origin', ORIGIN).send({ email: 'buyer@example.ru', role: 'warehouse' }).expect(201)).body;
+    const me = members.find((m: { email: string }) => m.email === 'buyer@example.ru');
+    expect(me.activated).toBe(false);
+    expect(mails(app).filter((m) => m.to === 'buyer@example.ru').at(-1)!.text).toMatch(/\/supplier\/invite\?token=[\s\S]*новый пароль заменит прежний/);
+    expect((await buyer.get('/api/supplier/me')).body.code).toBe('email_unverified');
+    expect((await buyer.get('/api/auth/me')).body.user).toMatchObject({ emailVerified: true, accessOpen: false });
+    await owner.agent.delete(`/api/supplier/members/${me.userId}`).set('Origin', ORIGIN).expect(200);
+    expect((await buyer.get('/api/auth/me')).body.user.emailVerified).toBe(true);
   });
 
   it('доступы: покупатель не видит кабинет и админку, поставщики изолированы', async () => {

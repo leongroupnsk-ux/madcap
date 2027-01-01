@@ -1,7 +1,7 @@
 import { ButtonLink } from '@/components/ui';
 import { SupportHint } from './Support';
 
-/** Доступ выдан, а почта не подтверждена: её подтверждает новый пароль по ссылке из письма. Ссылку можно запросить всегда, приглашение могло и не прийти */
+/** Доступ выдан, но открывает его новый пароль по ссылке из письма: так видно, что аккаунтом пользуется владелец почты. Ссылку можно запросить всегда, приглашение могло и не прийти */
 export function ConfirmMailbox({ email }: { email?: string }) {
   return (
     <div className="container" style={{ maxWidth: 720, padding: '64px var(--gutter)' }}>

@@ -4,8 +4,8 @@ export type Item = { id: string; title: string; sku: string; size: string; color
 export type ReturnRow = {
   id: string; status: string; kind: ReturnKind; amount: number; withDelivery: boolean; reason: string; rejectReason: string | null; disputeReason: string | null; method: ReturnMethod | null; address: string | null; note: string | null;
   trackNo: string | null; createdAt: string; sentAt: string | null; receivedAt: string | null; moneyUntil: string; canReceive: boolean; items: { itemId: string; qty: number; title: string }[];
-  /** Отказала поддержка. sendBack — вещь должна вернуться покупателю, paidApart — деньги за неё вернули без этой заявки */
-  final: boolean; sendBack: boolean; paidApart: boolean;
+  /** Отказала поддержка. sendBack — вещь должна вернуться покупателю, sendBackBySupport — поставщик заблокирован, договаривается поддержка, paidApart — деньги за неё вернули без этой заявки */
+  final: boolean; sendBack: boolean; sendBackBySupport: boolean; paidApart: boolean;
 };
 /** Адрес курьерской доставки по полям */
 export type Place = { street: string; flat: string; entrance: string; floor: string; intercom: string; comment: string };

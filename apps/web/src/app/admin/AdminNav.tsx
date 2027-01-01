@@ -8,8 +8,8 @@ import s from '@/components/admin/shell.module.css';
 import { ADMIN_DONE, api } from '@/lib/api';
 import { BRAND } from '@/lib/brand';
 
-/** Пункт меню; badge — какой счётчик рядом с названием */
-export type AdminNavItem = { href: string; label: string; badge?: StaffBadge };
+/** Пункт меню; badge — какой счётчик рядом с названием, waiting — куда ведёт пункт, пока счётчик не пуст */
+export type AdminNavItem = { href: string; label: string; badge?: StaffBadge; waiting?: string };
 
 const SECURITY = { href: '/admin/security', label: 'Профиль и безопасность' };
 
@@ -108,7 +108,7 @@ export function AdminNav({ items }: { items: AdminNavItem[] }) {
       <div id="admin-menu" className={`${s.menu} ${open ? s.menuOpen : ''}`}>
         <nav className={s.nav} aria-label="Админка">
           {items.map((n) => (
-            <Link key={n.href} href={n.href} className={n.href === active ? s.active : undefined} aria-current={n.href === active ? 'page' : undefined}>
+            <Link key={n.href} href={(n.badge && counts[n.badge] && n.waiting) || n.href} className={n.href === active ? s.active : undefined} aria-current={n.href === active ? 'page' : undefined}>
               <span>{n.label}</span>
               <NavBadge count={n.badge && counts[n.badge]} />
             </Link>

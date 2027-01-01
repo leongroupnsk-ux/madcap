@@ -239,7 +239,7 @@ export class OrdersService {
   }
 
   /** Платёж со сплитом по отправлениям; доставка остаётся платформе, которая платит СДЭК (ТЗ §10). */
-  private async startPayment(order: FullOrder, idempotenceKey: string) {
+  private async startPayment(order: FullOrder, idempotenceKey: string, attempt = 1): Promise<string | null> {
     const p = await this.payments.createPayment({
       idempotenceKey,
       amount: order.total,
@@ -249,13 +249,18 @@ export class OrdersService {
       receipt: this.receipt(order, order.shipments),
       transfers: order.settlement === 'split' ? order.shipments.map((s) => this.transfer({ ...s, payoutAccountId: null }, s.goodsTotal, s.commission, order.number)) : [],
     });
-    await this.prisma.$transaction(async (tx) => {
+    const saved = await this.prisma.$transaction(async (tx) => {
       // Пока платёжка отвечала, заказ могли оплатить в другой вкладке: его платёж не подменяем
-      const u = await tx.order.updateMany({ where: { id: order.id, status: 'pending_payment' }, data: { paymentId: p.id, paymentStatus: 'pending', confirmationUrl: p.confirmationUrl } });
-      if (!u.count) throw new BadRequestException({ message: 'Заказ уже оплачен или отменён' });
+      const u = await tx.order.updateMany({ where: { id: order.id, status: 'pending_payment', recipientEmail: order.recipientEmail }, data: { paymentId: p.id, paymentStatus: 'pending', confirmationUrl: p.confirmationUrl } });
+      if (!u.count) return false;
       for (const s of order.shipments) await tx.shipment.update({ where: { id: s.id }, data: { payoutAccountId: order.settlement === 'split' ? s.supplier.yookassaAccountId : null } });
+      return true;
     });
-    return p.confirmationUrl;
+    if (saved) return p.confirmationUrl;
+    const now = await this.prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { status: true, recipientEmail: true, recipientPhone: true } });
+    if (now.status !== 'pending_payment' || attempt > 2) throw new BadRequestException({ message: now.status === 'pending_payment' ? 'Не получилось начать оплату. Попробуйте ещё раз.' : 'Заказ уже оплачен или отменён' });
+    // За это время поддержка исправила email: чек этого платежа ушёл бы на прежний адрес. Ссылку на него никто не видел — создаём новый
+    return this.startPayment({ ...order, recipientEmail: now.recipientEmail, recipientPhone: now.recipientPhone }, randomUUID(), attempt + 1);
   }
 
   /** Повторная попытка оплаты — новый платёж с новым ключом идемпотентности. */

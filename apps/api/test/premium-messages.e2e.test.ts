@@ -180,6 +180,11 @@ describe('премиум: переписка Telegram / WhatsApp', () => {
     expect(list.body.items[0]).toMatchObject({ id: l.id, unread: 2, telegramLinked: true });
     // В меню — заявки, а не сообщения: ждёт одна
     expect((await admin.get('/api/admin/badges?fresh=1')).body.premium).toBe(1);
+    // Раздел открывается на «Ждут ответа»: там и заявка «в работе», в которой клиент написал
+    await prisma.premiumLead.update({ where: { id: l.id }, data: { status: 'in_progress' } });
+    const waiting = (await admin.get('/api/admin/premium?status=waiting').expect(200)).body;
+    expect([waiting.items.map((x: { id: string }) => x.id), waiting.counts.waiting]).toEqual([[l.id], (await admin.get('/api/admin/badges?fresh=1')).body.premium]);
+    await prisma.premiumLead.update({ where: { id: l.id }, data: { status: 'new' } });
     await prisma.premiumLead.update({ where: { id: l.id }, data: { status: 'in_progress' } });
     expect((await admin.get('/api/admin/badges?fresh=1')).body.premium).toBe(1);
     await admin.post(`/api/admin/premium/${l.id}/read`).set('Origin', ORIGIN).expect(200);

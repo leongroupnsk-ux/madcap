@@ -1,10 +1,10 @@
 import type { StaffArea, StaffBadge } from '@aesculap/shared';
 
-/** Меню админки по роли сотрудника (ТЗ §8); сервер всё равно проверяет доступ к каждому разделу. badge — счётчик «ждёт решения» */
-export const NAV: { href: string; label: string; area: StaffArea; badge?: StaffBadge }[] = [
+/** Меню админки по роли сотрудника (ТЗ §8); сервер всё равно проверяет доступ к каждому разделу. badge — счётчик «ждёт решения», waiting — где этот список, если раздел открывается на другом */
+export const NAV: { href: string; label: string; area: StaffArea; badge?: StaffBadge; waiting?: string }[] = [
   // Первый доступный пункт — стартовая страница админки (/admin): владельцу и поддержке — дашборд
   { href: '/admin/dashboard', label: 'Дашборд', area: 'dashboard' },
-  { href: '/admin/orders', label: 'Заказы и платежи', area: 'orders', badge: 'orders' },
+  { href: '/admin/orders', label: 'Заказы и платежи', area: 'orders', badge: 'orders', waiting: '/admin/orders?status=problem' },
   { href: '/admin/applications', label: 'Заявки поставщиков', area: 'suppliers', badge: 'applications' },
   { href: '/admin/suppliers', label: 'Поставщики', area: 'suppliers' },
   { href: '/admin/moderation', label: 'Модерация товаров', area: 'moderation', badge: 'moderation' },

@@ -26,7 +26,8 @@ export class AlertService {
     const now = Date.now();
     if ((this.last.get(subject) ?? 0) > now - 600_000) return;
     this.last.set(subject, now);
-    if (staff) await this.staff.send(staff.event, 'staff.signal', this.staff.signal({ title: subject, body: text, link: staff.link }));
+    const signal = staff && { title: subject, body: text, link: staff.link };
+    if (signal) await this.staff.send(staff.event, 'staff.signal', this.staff.signal(signal), signal);
     else await this.mail.later('system.alert', config.alertEmail, { subject, text });
   }
 }

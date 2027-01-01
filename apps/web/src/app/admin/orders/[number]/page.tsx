@@ -196,7 +196,13 @@ export default function AdminOrderPage() {
                   )}
                   {r.disputeReason && <div className={r.status === 'disputed' ? s.neg : s.muted}>{r.disputeReason}</div>}
                   {r.paidApart && <div>Деньги за эти вещи возвращены отдельно от заявки.</div>}
-                  {r.sendBack && <div>{r.receivedAt ? 'Вещь у поставщика: он должен' : 'Вещь в пути к поставщику: когда придёт, он должен'} отправить её обратно покупателю.</div>}
+                  {r.sendBack && (
+                    <div className={r.sendBackBySupport ? s.neg : undefined}>
+                      {r.sendBackBySupport
+                        ? `Вещь ${r.receivedAt ? 'у поставщика' : 'в пути к поставщику'}, а он заблокирован: договоритесь с ним об отправке вещи покупателю сами.`
+                        : `${r.receivedAt ? 'Вещь у поставщика: он должен' : 'Вещь в пути к поставщику: когда придёт, он должен'} отправить её обратно покупателю.`}
+                    </div>
+                  )}
                   {OPEN_RETURN.includes(r.status) && (
                     <>
                       <div>

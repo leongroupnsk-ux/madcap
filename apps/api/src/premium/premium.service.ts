@@ -11,6 +11,7 @@ import { PrismaService } from '../common/prisma.service';
 import { RateLimitService } from '../common/rate-limit.service';
 import { SettingsService } from '../common/settings.service';
 import { StorageService } from '../common/storage.service';
+import { WAITING } from '../common/waiting';
 import { config } from '../config';
 import { CapsuleService, slotLabel, type Gap, type Profile } from '../me/capsule.service';
 import type { Cand } from '../me/capsule-engine';
@@ -178,22 +179,24 @@ export class PremiumService {
       items: lines.join('\n'),
       total: formatRub(snapshot.total),
       adminUrl: `${config.webOrigin}/admin/premium/${lead.id}`,
-    });
+    }, { title: `Новая премиум-заявка ${premiumLeadNo(lead.no)}`, body: 'Контакты и состав капсулы — в заявке.', link: `/admin/premium/${lead.id}` });
     return { id: lead.id, no: lead.no, ok: true, telegramUrl: tg?.url ?? null };
   }
 
   // ─── админка ─────────────────────────────────────────────────────────
 
   async list(status?: string) {
-    const where = status && status in PREMIUM_LEAD_STATUSES ? { status: status as PremiumLeadStatus } : {};
-    const [rows, counts, unreadTotal] = await Promise.all([
+    // «Ждут ответа» — то же условие, что у счётчика в меню: новые и те, где клиент написал
+    const where = status === 'waiting' ? WAITING.lead : status && status in PREMIUM_LEAD_STATUSES ? { status: status as PremiumLeadStatus } : {};
+    const [rows, counts, unreadTotal, waiting] = await Promise.all([
       this.prisma.premiumLead.findMany({ where, orderBy: { createdAt: 'desc' }, take: 200 }),
       this.prisma.premiumLead.groupBy({ by: ['status'], _count: true }),
       this.messages.unreadTotal(),
+      this.prisma.premiumLead.count({ where: WAITING.lead }),
     ]);
     const unread = await this.messages.unreadByLead(rows.map((l) => l.id));
     return {
-      counts: Object.fromEntries(counts.map((c) => [c.status, c._count])),
+      counts: { ...Object.fromEntries(counts.map((c) => [c.status, c._count])), waiting },
       unreadTotal,
       items: rows.map((l) => {
         const cap = l.capsule as { total?: number; items?: unknown[]; title?: string };

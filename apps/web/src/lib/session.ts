@@ -11,6 +11,8 @@ export type SessionUser = {
   staffRole?: 'owner' | 'moderator' | 'editor' | 'support' | 'stylist' | null;
   role: 'buyer' | 'supplier_staff' | 'admin';
   emailVerified: boolean;
+  /** Кабинет и админка открыты: почта подтверждена и, если доступ выдали уже существующему аккаунту, задан новый пароль */
+  accessOpen: boolean;
   hasCapsule?: boolean;
   totpEnabled?: boolean;
   /** Сотруднику обязательна 2FA, а она не включена — админка закрыта до настройки (/admin/security) */

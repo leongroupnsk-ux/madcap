@@ -49,6 +49,7 @@ export function Profile(props: { email: string; emailVerified: boolean; welcome:
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [resent, setResent] = useState(false);
+  const [resendError, setResendError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [password, setPassword] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -216,8 +217,13 @@ export function Profile(props: { email: string; emailVerified: boolean; welcome:
                     className={p.textBtn}
                     disabled={resent}
                     onClick={async () => {
-                      await api('/auth/resend-verification', {});
-                      setResent(true);
+                      setResendError(null);
+                      try {
+                        await api('/auth/resend-verification', {});
+                        setResent(true);
+                      } catch (e) {
+                        setResendError(isApiError(e) ? e.message : 'Письмо не отправлено: нет связи с сервером');
+                      }
                     }}
                   >
                     {resent ? 'письмо отправлено' : 'подтвердить email'}
@@ -228,6 +234,11 @@ export function Profile(props: { email: string; emailVerified: boolean; welcome:
                 сменить пароль
               </Link>
             </div>
+            {resendError && (
+              <p role="alert" className={p.note}>
+                {resendError}
+              </p>
+            )}
             {(
               [
                 ['pdn', 'Я согласен с политикой персональных данных'],
