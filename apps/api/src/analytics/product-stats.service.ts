@@ -23,7 +23,8 @@ export class ProductStatsService {
   ) {}
 
   /**
-   * Просмотр карточки при отдаче страницы товара: без роботов (по User-Agent) и без повторов одной сессии за час.
+   * Просмотр карточки при отдаче страницы товара: без роботов (по User-Agent), без повторов одной сессии за час
+   * и без сотрудников самого поставщика: по счётчикам считается и популярность в каталоге (storefront/ranking.ts).
    * Сессия — cookie sid, у гостя без cookie — IP + User-Agent; в Redis лежит только хэш на час, в базе — число.
    */
   async viewOnce(productId: string, who: { sid?: string; ip?: string; ua?: string }) {
@@ -32,6 +33,9 @@ export class ProductStatsService {
       const subject = sha256(who.sid ? `sid:${who.sid}` : `ip:${who.ip ?? ''}|${who.ua ?? ''}`).slice(0, 32);
       const fresh = await this.redis.client.set(`pv:${productId}:${subject}`, '1', 'EX', VIEW_DEDUP_S, 'NX');
       if (fresh !== 'OK') return false;
+      // Вместо строки в cookie может прийти объект (cookie-parser) — это не наш токен
+      const tokenHash = typeof who.sid === 'string' ? sha256(who.sid) : null;
+      if (tokenHash && (await this.prisma.supplierMember.findFirst({ where: { user: { sessions: { some: { tokenHash } } }, supplier: { products: { some: { id: productId } } } } }))) return false;
       await this.view(productId);
       return true;
     } catch (e) {
@@ -45,9 +49,15 @@ export class ProductStatsService {
     await this.bump([productId], 'views');
   }
 
-  /** Добавления в корзину вошедшего покупателя (корзина гостя живёт в браузере и попадает сюда при входе) */
-  async cartAdds(productIds: string[]) {
-    await this.bump(productIds, 'cartAdds');
+  /** Добавления в корзину вошедшего покупателя (корзина гостя живёт в браузере и попадает сюда при входе); свои товары поставщика не считаются */
+  async cartAdds(productIds: string[], userId: string) {
+    if (!productIds.length) return;
+    try {
+      const own = await this.prisma.product.findMany({ where: { id: { in: productIds }, supplier: { members: { some: { userId } } } }, select: { id: true } });
+      await this.bump(productIds.filter((id) => !own.some((p) => p.id === id)), 'cartAdds');
+    } catch (e) {
+      this.logger.warn(`cartAdds: ${(e as Error).message}`);
+    }
   }
 
   private async bump(productIds: string[], field: 'views' | 'cartAdds') {

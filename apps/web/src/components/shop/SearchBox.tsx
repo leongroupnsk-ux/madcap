@@ -9,7 +9,7 @@ import s from './search.module.css';
 import { imgSet, type ImageSet } from '@/lib/image';
 
 type Suggest = {
-  products: { slug: string; title: string; brand: string; price: number; image: string | null; imageSet?: ImageSet | null }[];
+  products: { slug: string; title: string; brand: string; color: string; price: number; image: string | null; imageSet?: ImageSet | null }[];
   categories: { name: string; slug: string }[];
   brands: { name: string; slug: string }[];
 };
@@ -105,7 +105,7 @@ export function SearchBox() {
               {p.image ? <img {...imgSet(p.imageSet, '64px', p.image)} alt="" /> : <span className={s.noimg} />}
               <span>
                 <b>{p.title}</b>
-                <small>{p.brand}</small>
+                <small>{p.brand} · {p.color}</small>
               </span>
               <span className={s.price}>{formatRub(p.price)}</span>
             </Link>

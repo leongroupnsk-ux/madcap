@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { DEFAULT_SIZE_CHART, fitsSize, heightGap, heightLabels, heightsOf, menuSection, sizeLabels, sizeRank, sizeSpan, sizesOf } from '@aesculap/shared';
+import { CAPSULE_SLOTS, DEFAULT_SIZE_CHART, fitsSize, heightGap, heightLabels, heightsOf, menuSection, sizeLabels, sizeRank, sizeSpan, sizesOf } from '@aesculap/shared';
 import { Prisma, type SupplierStatus } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
@@ -11,10 +11,9 @@ import { config } from '../config';
 import { DeliveryService, parcelOf } from '../delivery/delivery.service';
 import { cleanQuery, int, type CatalogQuery, type CleanQuery } from './catalog-query';
 import { PHOTOS, PLAYABLE, photosFor, thumbKey } from './media-pick';
-import { corrections, expandSynonyms, looksPersonal, normalizeQuery, significant, swapLayout, typoBudget, vocabWords, words } from './search-text';
-
-/** Сколько слов запроса участвует в поиске и исправляется по словарю */
-const MAX_FIXED_WORDS = 6;
+import { arrange, popularity, recommendedScore, type Place } from './ranking';
+import { MAX_FIXED_WORDS, isKnown, planSearch, searchSql, type Lexicon } from './search-plan';
+import { colorFixes, corrections, looksPersonal, normalizeQuery, swapLayout, typoBudget, vocabWords, words } from './search-text';
 
 /** Контекст покупателя для «Подходит вам» (ТЗ §4.3): пол, размеры по слотам, ростовка, специальности. */
 export type FitContext = {
@@ -146,92 +145,48 @@ export class CatalogService {
   }
 
   /**
-   * Словарь витрины для исправления опечаток: слова из названий опубликованных товаров, их брендов и категорий.
-   * Кэш — 10 минут в версии каталога (публикация и снятие товара его сбрасывают).
+   * Слова витрины для разбора запроса: словарь опечаток (названия опубликованных товаров, их брендов, категорий
+   * и специальностей), цвета и специальности справочника. Кэш — 10 минут в версии каталога: публикация и снятие товара,
+   * правка справочника его сбрасывают.
    */
-  private vocabulary(): Promise<string[]> {
-    return this.cached('search:vocab', 600, async () => {
-      const rows = await this.prisma.$queryRaw<{ w: string }[]>`
-        SELECT DISTINCT w FROM (
-          SELECT unnest(regexp_split_to_array(lower(title), '[^a-zа-яё0-9]+')) AS w FROM products WHERE "moderationStatus" = 'published'
-          UNION ALL SELECT unnest(regexp_split_to_array(lower(name), '[^a-zа-яё0-9]+')) FROM brands b
-            WHERE EXISTS (SELECT 1 FROM products p WHERE p."brandId" = b.id AND p."moderationStatus" = 'published')
-          UNION ALL SELECT unnest(regexp_split_to_array(lower(name), '[^a-zа-яё0-9]+')) FROM categories
-        ) t WHERE length(w) >= 3
-        LIMIT 10000`;
-      return [...new Set(rows.flatMap((r) => vocabWords(r.w)))];
+  private lexicon(): Promise<Lexicon> {
+    return this.cached('search:lexicon', 600, async () => {
+      const named = { select: { id: true, name: true } };
+      const [rows, colors, specialties] = await Promise.all([
+        this.prisma.$queryRaw<{ w: string }[]>`
+          SELECT DISTINCT w FROM (
+            SELECT unnest(regexp_split_to_array(lower(title), '[^a-zа-яё0-9]+')) AS w FROM products WHERE "moderationStatus" = 'published'
+            UNION ALL SELECT unnest(regexp_split_to_array(lower(name), '[^a-zа-яё0-9]+')) FROM brands b
+              WHERE EXISTS (SELECT 1 FROM products p WHERE p."brandId" = b.id AND p."moderationStatus" = 'published')
+            UNION ALL SELECT unnest(regexp_split_to_array(lower(name), '[^a-zа-яё0-9]+')) FROM categories
+            UNION ALL SELECT unnest(regexp_split_to_array(lower(name), '[^a-zа-яё0-9]+')) FROM specialties
+          ) t WHERE length(w) >= 3
+          LIMIT 10000`,
+        this.prisma.color.findMany(named),
+        this.prisma.specialty.findMany(named),
+      ]);
+      return { words: [...new Set(rows.flatMap((r) => vocabWords(r.w)))], colors, specialties };
     });
   }
 
-  /**
-   * План поиска: варианты строки (как есть, в другой раскладке, с заменой по синонимам), в каждом —
-   * значимые слова, у каждого слова — само слово и исправления опечаток по словарю.
-   * Товар подходит, если по какому-то варианту совпали все его слова. Слова, набранные покупателем (от 4 букв), ищутся
-   * нестрого (подстрока, похожее слово); слова из словаря синонимов и исправления — только с начала слова,
-   * иначе «топ» находил бы «орТОПедические», а «хирургичка» — «шапочку хирургическую».
-   */
-  private async searchPlan(q: string): Promise<SearchTerm[][][]> {
-    const base = normalizeQuery(q);
-    const vocab = await this.vocabulary();
-    const plans: SearchTerm[][][] = [];
-    // Одно и то же слово повторяется почти в каждом варианте строки, а сравнение со словарём — самая дорогая часть поиска
-    const fixes = new Map<string, SearchTerm[]>();
-    const fixesOf = (w: string) => {
-      let f = fixes.get(w);
-      if (!f) fixes.set(w, (f = corrections(w, vocab).map((c) => ({ w: c, exact: true }))));
-      return f;
-    };
-    for (const typed of new Set([base, normalizeQuery(swapLayout(base))])) {
-      const own = new Set(words(typed));
-      for (const str of expandSynonyms(typed)) {
-        const ws = significant(words(str)).slice(0, MAX_FIXED_WORDS);
-        if (!ws.length) continue;
-        // Короткие (до 3 букв) набранные слова — тоже с начала слова: подстрока «топ» есть в каждом «ортопедическом»
-        plans.push(ws.map((w) => (own.has(w) ? [{ w, exact: w.length <= 3 }, ...fixesOf(w)] : [{ w, exact: true }])));
-      }
-    }
-    return plans.slice(0, 16);
-  }
-
-  /**
-   * id товаров по поисковой строке: подстрока или похожее слово (pg_trgm word similarity) в названии,
-   * бренде или категории; опечатки — по словарю, синонимы, другая раскладка (searchPlan). Один SQL-запрос.
-   */
-  private async searchIds(q: string): Promise<string[]> {
+  /** Что нашлось по строке, от точных совпадений к остальным (search-plan.ts), и цвета, которые в ней названы */
+  private async search(q: string): Promise<Found> {
     const norm = normalizeQuery(q);
     return this.cached(`search:${norm}`, 60, async () => {
-      const plans = await this.searchPlan(norm);
-      if (!plans.length) return [];
-      const term = ({ w, exact }: SearchTerm) => {
-        if (exact) {
-          // С начала слова: (^|не буква)слово; ё в названиях приравнивается к е, как в словаре
-          const re = `(^|[^a-zа-я0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`;
-          return Prisma.sql`(translate(lower(p.title), 'ё', 'е') ~ ${re} OR translate(lower(b.name), 'ё', 'е') ~ ${re} OR translate(lower(c.name), 'ё', 'е') ~ ${re})`;
-        }
-        const like = `%${w.replace(/[%_\\]/g, '\\$&')}%`;
-        return Prisma.sql`(p.title ILIKE ${like} OR ${w} <% p.title OR b.name ILIKE ${like} OR c.name ILIKE ${like})`;
-      };
-      const cond = Prisma.join(
-        plans.map((plan) => Prisma.sql`(${Prisma.join(plan.map((alts) => Prisma.sql`(${Prisma.join(alts.map(term), ' OR ')})`), ' AND ')})`),
-        ' OR ',
-      );
-      // Оператор <% (word similarity) и ILIKE идут по GIN-индексу триграмм; порог — только для этой транзакции.
-      const rows = await this.prisma.$transaction(async (tx) => {
+      const plan = planSearch(norm, await this.lexicon());
+      if (!plan.variants.length) return { hits: [], exact: [], near: [] };
+      // Порог похожести слов (<%) — только для этой транзакции
+      const hits = await this.prisma.$transaction(async (tx) => {
         await tx.$executeRawUnsafe('SET LOCAL pg_trgm.word_similarity_threshold = 0.35');
-        return tx.$queryRaw<{ id: string }[]>`
-          SELECT p.id FROM products p
-          JOIN brands b ON b.id = p."brandId"
-          JOIN categories c ON c.id = p."categoryId"
-          WHERE p."moderationStatus" = 'published' AND (${cond})
-          LIMIT 2000`;
+        return tx.$queryRaw<Found['hits']>(searchSql(plan));
       });
-      return rows.map((r) => r.id);
+      return { hits, exact: plan.exact, near: plan.near };
     });
   }
 
   /** Сколько из найденных товаров сейчас на витрине (без фильтров и категории) */
-  private async visibleCount(ids: string[]) {
-    return ids.length ? this.prisma.product.count({ where: { AND: [visibleWhere(), { id: { in: ids } }] } }) : 0;
+  private async visibleCount({ hits }: Found) {
+    return hits.length ? this.prisma.product.count({ where: { AND: [visibleWhere(), { id: { in: hits.map((h) => h.id) } }] } }) : 0;
   }
 
   /**
@@ -240,20 +195,20 @@ export class CatalogService {
    */
   async didYouMean(q: string): Promise<string | null> {
     const norm = normalizeQuery(q);
-    const vocab = await this.vocabulary();
+    const lex = await this.lexicon();
     for (const str of [norm, normalizeQuery(swapLayout(norm))]) {
       const ws = words(str);
       let changed = false;
       const fixed = ws.map((w, i) => {
-        if (i >= MAX_FIXED_WORDS) return w;
-        const best = corrections(w, vocab, Math.min(3, typoBudget(w.length) + 1), 1)[0];
+        if (i >= MAX_FIXED_WORDS || isKnown(w, ws, lex)) return w;
+        const best = colorFixes(w, lex.colors)[0] ?? corrections(w, lex.words, Math.min(3, typoBudget(w.length) + 1), 1)[0];
         if (best && best !== w) changed = true;
         return best ?? w;
       });
       if (!changed) continue;
       const candidate = fixed.join(' ');
       if (candidate === norm) continue;
-      if ((await this.visibleCount(await this.searchIds(candidate))) > 0) return candidate;
+      if ((await this.visibleCount(await this.search(candidate))) > 0) return candidate;
     }
     return null;
   }
@@ -282,15 +237,15 @@ export class CatalogService {
     const scope = await this.categoryScope(query.category);
     const and: Prisma.ProductWhereInput[] = [visibleWhere()];
     if (scope.ids) and.push({ categoryId: { in: scope.ids } });
-    const searchIds = query.q ? await this.searchIds(query.q) : null;
-    if (searchIds) and.push({ id: { in: searchIds } });
-    return { where: { AND: and } as Prisma.ProductWhereInput, scope, searchIds };
+    const found = query.q ? await this.search(query.q) : null;
+    if (found) and.push({ id: { in: found.hits.map((h) => h.id) } });
+    return { where: { AND: and } as Prisma.ProductWhereInput, scope, found };
   }
 
-  async list(raw: CatalogQuery, fit: FitContext | null = null) {
-    const query = cleanQuery(raw);
-    const { where: base, scope, searchIds } = await this.baseWhere(query);
-    const { color: colors, sale, perPage } = query;
+  /** Какие товары и в каком порядке показать по запросу — общее для выдачи и подсказок */
+  private async select(query: CleanQuery, fit: FitContext | null) {
+    const { where: base, scope, found } = await this.baseWhere(query);
+    const { color: colors, sale } = query;
     // Вещь двойного размера подходит под фильтр любого из двух
     const sizes = query.size.flatMap((s) => sizeLabels(s));
     const heights = query.height.flatMap(heightLabels);
@@ -302,13 +257,17 @@ export class CatalogService {
         query.specialty.length ? { specialties: { some: { specialtyId: { in: query.specialty } } } } : {},
       ],
     };
+    // «Белый халат»: размер и цена — у белого варианта. Кроме товаров, где «белый» — только слово в названии
+    const asked = found ? [found.exact, found.near] : [];
+    const ofAsked: Prisma.ProductVariantWhereInput = asked.flat().length ? { OR: [{ colorId: { in: asked.flat() } }, { productId: { in: found!.hits.filter((h) => !h.byColor).map((h) => h.id) } }] } : {};
     // Фильтры по варианту: подходящий вариант должен быть в наличии.
     const from = query.priceFrom && Math.round(query.priceFrom * 100);
     const to = query.priceTo && Math.round(query.priceTo * 100);
     const variantWhere: Prisma.ProductVariantWhereInput = {
       available: { gt: 0 },
       ...(sizes.length ? { size: { in: sizes } } : {}),
-      ...(colors.length ? { colorId: { in: colors } } : {}),
+      // Цвет, выбранный в фильтре, важнее названного в запросе
+      ...(colors.length ? { colorId: { in: colors } } : ofAsked),
       ...(heights.length ? { heightRange: { in: heights } } : {}),
       AND: [
         // Цена — с учётом акции: у акционного варианта сравниваем salePrice.
@@ -316,51 +275,113 @@ export class CatalogService {
         sale ? { OR: [{ oldPrice: { not: null } }, { salePrice: { not: null } }] } : {},
       ],
     };
-    const priceRange: VariantFilter = { sizes, colors, heights, from, to, sale };
+    const filter: VariantFilter = { sizes, colors, heights, from, to, sale, asked: colors.length ? [] : asked };
 
     // Порядок выдачи кэшируется на 30 с: страницы одного запроса листаются без повторного расчёта.
-    const listKey = JSON.stringify({ ...query, page: undefined, perPage: undefined, fit: undefined });
-    const sorted = await this.cached(`list:${listKey}`, 30, async () => {
-      const where: Prisma.ProductWhereInput = { AND: [productWhere, { variants: { some: variantWhere } }] };
-      if (!query.sort) {
-        // «Рекомендуемые» и «Новинки» — по дате публикации, без выборки вариантов
-        const rows = await this.prisma.product.findMany({ where, select: { id: true }, orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }] });
-        return rows.map((r) => r.id);
-      }
-      // Минимальная цена с учётом акции считается в базе: отдельно по вариантам без акции и с акцией.
-      const vw: Prisma.ProductVariantWhereInput = { AND: [variantWhere, { product: productWhere }] };
+    const where: Prisma.ProductWhereInput = { AND: [productWhere, { variants: { some: variantWhere } }] };
+    const listKey = `list:${JSON.stringify({ ...query, q: query.q && normalizeQuery(query.q), page: undefined, perPage: undefined, fit: undefined })}`;
+    const fits = fit && (query.fit || !query.sort) ? await this.fitting(fit) : null;
+    const suits = (id: string) => !query.fit || !fits || fits.has(id);
+    let ids: string[];
+    if (!query.sort) {
+      // Порядок покупателя с анкетой считается поверх общего: в общий кэш его данные не попадают
+      const places = await this.cached(listKey, 30, () => this.places(where, found));
+      ids = arrange(places.filter((p) => suits(p.id)), fits);
+    } else {
+      const sort = query.sort;
+      ids = (await this.cached(listKey, 30, () => (sort === 'new' || sort === 'popular' ? this.byDate(where, sort) : this.byPrice({ AND: [variantWhere, { product: productWhere }] }, filter.asked?.[0] ?? [], sort)))).filter(suits);
+    }
+    return { base, scope, found, ofAsked, filter, ids };
+  }
+
+  private popularity() {
+    return this.cached('popularity', 600, () => popularity(this.prisma));
+  }
+
+  /** «Рекомендуемые» — общий порядок для всех покупателей; чередование поставщиков и анкета — в arrange */
+  private async places(where: Prisma.ProductWhereInput, found: Found | null): Promise<Place[]> {
+    const [rows, popular] = await Promise.all([this.newest(where), this.popularity()]);
+    const rank = new Map(found?.hits.map((h) => [h.id, h.rank]));
+    return rows
+      .map((r) => ({ id: r.id, supplier: r.supplierId, rank: rank.get(r.id) ?? 0, score: recommendedScore(popular[r.id] ?? 0, r.publishedAt) }))
+      .sort((a, b) => a.rank - b.rank || b.score - a.score)
+      .map(({ score: _, ...p }) => p);
+  }
+
+  /** «Новинки» и «Популярные»: при равной популярности — сначала новые */
+  private async byDate(where: Prisma.ProductWhereInput, sort: 'new' | 'popular') {
+    const ids = (await this.newest(where)).map((r) => r.id);
+    if (sort === 'new') return ids;
+    const popular = await this.popularity();
+    return ids.sort((a, b) => (popular[b] ?? 0) - (popular[a] ?? 0));
+  }
+
+  private newest(where: Prisma.ProductWhereInput) {
+    return this.prisma.product.findMany({ where, select: { id: true, supplierId: true, publishedAt: true }, orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }] });
+  }
+
+  /** По минимальной цене с учётом акции; exact — цвет из запроса: цена та же, что на карточке, — у варианта этого цвета, если он есть */
+  private async byPrice(where: Prisma.ProductVariantWhereInput, exact: string[], sort: 'price_asc' | 'price_desc') {
+    const minPrice = new Map<string, number>();
+    for (const vw of exact.length ? [where, { AND: [where, { colorId: { in: exact } }] }] : [where]) {
+      // Минимум считается в базе: отдельно по вариантам без акции и с акцией
       const [plain, sale] = await Promise.all([
         this.prisma.productVariant.groupBy({ by: ['productId'], where: { AND: [vw, { salePrice: null }] }, _min: { price: true } }),
         this.prisma.productVariant.groupBy({ by: ['productId'], where: { AND: [vw, { salePrice: { not: null } }] }, _min: { salePrice: true } }),
       ]);
-      const minPrice = new Map<string, number>();
-      for (const r of plain) minPrice.set(r.productId, r._min.price!);
-      for (const r of sale) minPrice.set(r.productId, Math.min(minPrice.get(r.productId) ?? Infinity, r._min.salePrice!));
-      const dir = query.sort === 'price_asc' ? 1 : -1;
-      return [...minPrice.entries()].sort((a, b) => dir * (a[1] - b[1]) || a[0].localeCompare(b[0])).map(([id]) => id);
-    });
-
-    // «Только подходящее вам» — поверх общего (кэшируемого) порядка, по профилю конкретного покупателя
-    let ordered = sorted;
-    if (query.fit && fit) {
-      const rows = await this.prisma.product.findMany({
-        where: { id: { in: sorted } },
-        select: { id: true, gender: true, category: { select: { slot: true } }, specialties: { select: { specialtyId: true } }, variants: { where: { available: { gt: 0 } }, select: { size: true, heightRange: true, available: true } } },
-      });
-      const ok = new Set(rows.filter((r) => fitsProduct(r, fit)).map((r) => r.id));
-      ordered = sorted.filter((id) => ok.has(id));
+      const own = new Map(plain.map((r) => [r.productId, r._min.price!]));
+      for (const r of sale) own.set(r.productId, Math.min(own.get(r.productId) ?? Infinity, r._min.salePrice!));
+      for (const [id, price] of own) minPrice.set(id, price);
     }
+    const dir = sort === 'price_asc' ? 1 : -1;
+    return [...minPrice.entries()].sort((a, b) => dir * (a[1] - b[1]) || a[0].localeCompare(b[0])).map(([id]) => id);
+  }
+
+  /**
+   * Товары, которые подходят покупателю, по всему каталогу — правило fitsProduct, посчитанное в базе: выгружать ради порядка
+   * десятки тысяч вещей нельзя. Размеры и ростовки сравнивают те же функции, но по одному разу на каждое написание.
+   */
+  private async fitting(fit: FitContext): Promise<Set<string>> {
+    const labels = await this.cached('labels', 60, () =>
+      this.prisma.$queryRaw<{ size: string; heightRange: string | null }[]>`SELECT DISTINCT size, "heightRange" FROM product_variants WHERE available > 0`,
+    );
+    const heights = labels.filter((l) => heightGap(l.heightRange, fit.heightCm) === 0).map((l) => l.heightRange ?? '');
+    const sizes = [...new Set(labels.map((l) => l.size))];
+    const worn = [...Object.keys(CAPSULE_SLOTS), null].flatMap((slot) => {
+      const { size, unknown } = fit.sizeFor(slot);
+      return unknown ? [] : sizes.filter((s) => fitsSize(s, size)).map((s) => ({ slot: slot ?? '', size: s }));
+    });
+    const genders = fit.gender ? ['unisex', fit.gender] : ['unisex', 'female', 'male'];
+    const rows = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT p.id FROM products p
+      WHERE p."moderationStatus" = 'published' AND p.gender::text = ANY(${genders})
+        AND (NOT EXISTS (SELECT 1 FROM product_specialties s WHERE s."productId" = p.id)
+          OR EXISTS (SELECT 1 FROM product_specialties s WHERE s."productId" = p.id AND s."specialtyId" = ANY(${fit.specialtyIds}::uuid[])))
+        AND p.id IN (
+          SELECT v."productId" FROM product_variants v
+          JOIN products g ON g.id = v."productId"
+          JOIN categories c ON c.id = g."categoryId"
+          JOIN unnest(${worn.map((w) => w.slot)}::text[], ${worn.map((w) => w.size)}::text[]) AS w(slot, size) ON w.slot = COALESCE(c.slot, '') AND w.size = v.size
+          WHERE v.available > 0 AND COALESCE(v."heightRange", '') = ANY(${heights})
+        )`;
+    return new Set(rows.map((r) => r.id));
+  }
+
+  async list(raw: CatalogQuery, fit: FitContext | null = null) {
+    const query = cleanQuery(raw);
+    const { base, scope, found, ofAsked, filter, ids: ordered } = await this.select(query, fit);
+    const { perPage } = query;
 
     const total = ordered.length;
     const pages = Math.max(1, Math.ceil(total / perPage));
     const page = Math.min(pages, query.page);
     const pageIds = ordered.slice((page - 1) * perPage, page * perPage);
 
-    const facetKey = JSON.stringify({ category: query.category, q: query.q?.toLowerCase() });
-    const [items, facets] = await Promise.all([this.cards(pageIds, priceRange, fit), this.cached(`facets:${facetKey}`, 120, () => this.facets(base))]);
+    const facetKey = JSON.stringify({ category: query.category, q: query.q && normalizeQuery(query.q) });
+    const [items, facets] = await Promise.all([this.cards(pageIds, filter, fit), this.cached(`facets:${facetKey}`, 120, () => this.facets(base, ofAsked))]);
     // Поиск ничего не нашёл на всей витрине (а не только с фильтрами) — в журнал пустых запросов и подсказка
     let didYouMean: string | null = null;
-    if (searchIds && total === 0 && (await this.visibleCount(searchIds)) === 0) {
+    if (found && total === 0 && (await this.visibleCount(found)) === 0) {
       await this.logEmpty(query.q!).catch(() => undefined);
       didYouMean = await this.didYouMean(query.q!);
     }
@@ -408,7 +429,9 @@ export class CatalogService {
       .filter((p): p is NonNullable<typeof p> => p !== undefined && p.variants.length > 0)
       .map((p) => {
         const matching = p.variants.filter((v) => matchesVariant(v, filter));
-        const pool = matching.length ? matching : p.variants;
+        // Искали «белый халат» — показываем белый; нет точного цвета — близкий оттенок
+        const asked = filter.asked?.map((ids) => matching.filter((v) => ids.includes(v.colorId))).find((list) => list.length);
+        const pool = asked ?? (matching.length ? matching : p.variants);
         const best = pool.reduce((a, b) => (effective(b) < effective(a) ? b : a));
         const price = shown(best);
         return {
@@ -504,17 +527,19 @@ export class CatalogService {
   }
 
   /** Значения фильтров со счётчиками в пределах категории и поиска (ТЗ §4.4). */
-  private async facets(base: Prisma.ProductWhereInput) {
-    const inStock = { available: { gt: 0 }, product: base };
+  private async facets(base: Prisma.ProductWhereInput, ofAsked: Prisma.ProductVariantWhereInput) {
+    // Размеры, ростовки и цены — того цвета, который назвали в запросе; сами цвета — все, что есть у найденных товаров
+    const all: Prisma.ProductVariantWhereInput = { available: { gt: 0 }, product: base };
+    const inStock: Prisma.ProductVariantWhereInput = { AND: [all, ofAsked] };
     const [sizes, colors, heights, brands, specialties, price, genders] = await Promise.all([
       this.prisma.productVariant.groupBy({ by: ['size'], where: inStock, _count: { productId: true } }),
-      this.prisma.productVariant.groupBy({ by: ['colorId'], where: inStock, _count: { productId: true } }),
-      this.prisma.productVariant.groupBy({ by: ['heightRange'], where: { ...inStock, heightRange: { not: null } }, _count: { productId: true } }),
+      this.prisma.productVariant.groupBy({ by: ['colorId'], where: all, _count: { productId: true } }),
+      this.prisma.productVariant.groupBy({ by: ['heightRange'], where: { AND: [inStock, { heightRange: { not: null } }] }, _count: { productId: true } }),
       this.prisma.product.groupBy({ by: ['brandId'], where: base, _count: { _all: true } }),
       this.prisma.productSpecialty.groupBy({ by: ['specialtyId'], where: { product: base }, _count: { _all: true } }),
       Promise.all([
-        this.prisma.productVariant.aggregate({ where: { ...inStock, salePrice: null }, _min: { price: true }, _max: { price: true } }),
-        this.prisma.productVariant.aggregate({ where: { ...inStock, salePrice: { not: null } }, _min: { salePrice: true }, _max: { salePrice: true } }),
+        this.prisma.productVariant.aggregate({ where: { AND: [inStock, { salePrice: null }] }, _min: { price: true }, _max: { price: true } }),
+        this.prisma.productVariant.aggregate({ where: { AND: [inStock, { salePrice: { not: null } }] }, _min: { salePrice: true }, _max: { salePrice: true } }),
       ]).then(([a, b]) => {
         const mins = [a._min.price, b._min.salePrice].filter((x): x is number => x != null);
         const maxs = [a._max.price, b._max.salePrice].filter((x): x is number => x != null);
@@ -632,16 +657,15 @@ export class CatalogService {
     const term = q.trim();
     if (term.length < 2) return { products: [], categories: [], brands: [] };
     const alt = swapLayout(term);
-    const ids = await this.searchIds(term);
-    const visible = ids.length ? await this.prisma.product.findMany({ where: { AND: [visibleWhere(), { id: { in: ids } }] }, select: { id: true }, take: 6 }) : [];
+    const { ids, filter } = await this.select(cleanQuery({ q: term }), null);
     const filled = (await this.filledSections()).map((c) => c.slug);
     const [products, categories, brands] = await Promise.all([
-      this.cards(visible.map((v) => v.id)),
+      this.cards(ids.slice(0, 6), filter),
       this.prisma.category.findMany({ where: { slug: { in: filled }, OR: [{ name: { contains: term, mode: 'insensitive' } }, { name: { contains: alt, mode: 'insensitive' } }] }, take: 4 }),
       this.prisma.brand.findMany({ where: { products: { some: visibleWhere() }, OR: [{ name: { contains: term, mode: 'insensitive' } }, { name: { contains: alt, mode: 'insensitive' } }] }, take: 4 }),
     ]);
     return {
-      products: products.map((p) => ({ slug: p.slug, title: p.title, brand: p.brand, price: p.price, image: p.images[0] ?? null, imageSet: p.photos[0] ?? null })),
+      products: products.map((p) => ({ slug: p.slug, title: p.title, brand: p.brand, color: p.color, price: p.price, image: p.images[0] ?? null, imageSet: p.photos[0] ?? null })),
       categories: categories.map((c) => ({ name: c.name, slug: c.slug })),
       brands: brands.map((b) => ({ name: b.name, slug: b.slug })),
     };
@@ -739,10 +763,11 @@ export class CatalogService {
   }
 }
 
-/** Слово поиска: набранное покупателем (нестрого) или из словаря синонимов / исправление опечатки (с начала слова) */
-type SearchTerm = { w: string; exact: boolean };
+/** Найденное по строке: byColor — у товара есть в наличии названный цвет; exact и near — сам этот цвет и близкие оттенки */
+type Found = { hits: { id: string; rank: number; byColor: boolean }[]; exact: string[]; near: string[] };
 
-type VariantFilter = { sizes?: string[]; colors?: string[]; heights?: string[]; from?: number; to?: number; sale?: boolean };
+/** asked — цвет из поискового запроса, от точного к близким: товар без него не отсеивается, но если он есть, карточка показывает его */
+type VariantFilter = { sizes?: string[]; colors?: string[]; heights?: string[]; from?: number; to?: number; sale?: boolean; asked?: string[][] };
 const range = (from?: number, to?: number) => ({ ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) });
 
 function matchesVariant(v: { size: string; colorId: string; heightRange: string | null; price: number; oldPrice: number | null; salePrice: number | null; available: number }, f: VariantFilter) {

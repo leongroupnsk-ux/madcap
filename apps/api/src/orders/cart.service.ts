@@ -62,7 +62,7 @@ export class CartService {
     });
     // Аналитика поставщика: позиции, которых не было в корзине (или стало больше), — «добавление в корзину»
     const added = [...merged.values()].filter((l) => l.qty > (before.get(l.variantId) ?? 0)).map((l) => productOf.get(l.variantId)!);
-    await this.stats.cartAdds(added);
+    await this.stats.cartAdds(added, userId);
     return this.get(userId);
   }
 

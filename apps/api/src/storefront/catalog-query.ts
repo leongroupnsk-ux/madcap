@@ -18,6 +18,9 @@ export type CatalogQuery = {
   perPage?: string;
 };
 
+const SORTS = ['popular', 'new', 'price_asc', 'price_desc'] as const;
+export type Sort = (typeof SORTS)[number];
+
 export type CleanQuery = {
   category?: string;
   q?: string;
@@ -32,7 +35,8 @@ export type CleanQuery = {
   priceTo?: number;
   sale: boolean;
   fit: boolean;
-  sort?: 'price_asc' | 'price_desc';
+  /** Нет — «Рекомендуемые» */
+  sort?: Sort;
   page: number;
   perPage: number;
 };
@@ -69,7 +73,6 @@ const price = (v: unknown): number | undefined => {
  * давал миллионы страниц или весь каталог одним ответом, а посторонний параметр (метка рекламы) — отдельную запись кэша.
  */
 export function cleanQuery(raw: CatalogQuery): CleanQuery {
-  const sort = one(raw.sort);
   return {
     category: one(raw.category),
     q: one(raw.q),
@@ -83,7 +86,7 @@ export function cleanQuery(raw: CatalogQuery): CleanQuery {
     priceTo: price(raw.priceTo),
     sale: one(raw.sale) === '1',
     fit: one(raw.fit) === '1',
-    sort: sort === 'price_asc' || sort === 'price_desc' ? sort : undefined,
+    sort: SORTS.find((s) => s === one(raw.sort)),
     page: int(raw.page, 1, 1_000_000),
     perPage: int(raw.perPage, PER_PAGE, MAX_PER_PAGE),
   };
