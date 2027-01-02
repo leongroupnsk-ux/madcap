@@ -34,6 +34,8 @@ export function CapsuleView() {
   const [choice, setChoice] = useState<CapsuleChoice>({ variantNo: 1, overrides: {} });
   const [cap, setCap] = useState<PremiumCapsule | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Выбор, который не удалось посчитать: на экране остаётся прежняя капсула, по ней можно оставить заявку */
+  const [failed, setFailed] = useState<{ text: string; choice: CapsuleChoice } | null>(null);
   const [loading, setLoading] = useState(true);
   const [replace, setReplace] = useState<(Item & { alternatives: Item[] }) | null>(null);
   const [lead, setLead] = useState(false);
@@ -46,6 +48,8 @@ export function CapsuleView() {
     setChoice(c);
     writeChoice(c);
   };
+  /** По какому выбору и ответам собрана капсула на экране */
+  const shown = useRef<{ choice: CapsuleChoice; answers: typeof q.answers } | null>(null);
   /** Ответ на прежний выбор может прийти позже нового */
   const last = useRef(0);
   const load = useCallback(
@@ -53,14 +57,23 @@ export function CapsuleView() {
       const n = ++last.current;
       setLoading(true);
       setError(null);
+      setFailed(null);
       try {
         const res = await api<PremiumCapsule>('/premium/capsule', { answers: q.answers, variantNo: c.variantNo, overrides: c.overrides[c.variantNo] ?? {} });
         if (n !== last.current) return;
         setCap(res);
         // Вариантов стало меньше, и сервер показал другой: замены покупателя переходят к нему, иначе их не увидит менеджер
-        if (res.variantNo !== c.variantNo) update({ variantNo: res.variantNo, overrides: { ...c.overrides, [res.variantNo]: c.overrides[c.variantNo] ?? c.overrides[res.variantNo] ?? {} } });
+        const got = res.variantNo === c.variantNo ? c : { variantNo: res.variantNo, overrides: { ...c.overrides, [res.variantNo]: c.overrides[c.variantNo] ?? c.overrides[res.variantNo] ?? {} } };
+        shown.current = { choice: got, answers: q.answers };
+        if (got !== c) update(got);
       } catch (e) {
-        if (n === last.current) setError(isApiError(e) ? e.message : 'Нет связи с сервером');
+        if (n !== last.current) return;
+        const text = isApiError(e) ? e.message : 'Нет связи с сервером';
+        // Возвращаем выбор, по которому собрана капсула на экране: иначе в заявку ушла бы вещь, которой покупатель не видит
+        if (shown.current?.answers === q.answers) {
+          setFailed({ text, choice: c });
+          update(shown.current.choice);
+        } else setError(text);
       } finally {
         if (n === last.current) setLoading(false);
       }
@@ -70,6 +83,7 @@ export function CapsuleView() {
 
   useEffect(() => {
     if (q.conflict) return;
+    if (shown.current?.choice === choice && shown.current.answers === q.answers) return;
     if (q.ready && q.completed) void load(choice);
     else if (q.ready) setLoading(false);
   }, [q.ready, q.completed, q.conflict, choice, load]);
@@ -132,7 +146,7 @@ export function CapsuleView() {
             <h1 className={s.title}>{lost ? 'Не получилось загрузить' : expired ? 'Сессия закончилась' : !q.completed ? 'Сначала пройдите анкету' : 'Пока не из чего собрать'}</h1>
             <p className={s.lead}>
               {lost
-                ? `${error ?? 'Нет связи с сервером'}. Ваши ответы на месте — попробуйте ещё раз.`
+                ? `${(error ?? 'Нет связи с сервером').replace(/\.$/, '')}. Ваши ответы на месте.`
                 : expired
                 ? 'Войдите, чтобы увидеть капсулу: ваши ответы хранятся в аккаунте.'
                 : !q.completed
@@ -220,6 +234,14 @@ export function CapsuleView() {
               )}
             </p>
           </div>
+          {failed && (
+            <div className={s.banner} role="alert" style={{ margin: '0 0 16px' }}>
+              <span>Капсула пока прежняя. {failed.text}</span>
+              <button type="button" onClick={() => update(failed.choice)}>
+                Повторить
+              </button>
+            </div>
+          )}
           <div className={s.row} aria-busy={loading}>
             <button type="button" className={`${s.navBtn} ${s.navPrev}`} onClick={() => scroll(-1)} disabled={edges.start} aria-label="Назад">
               <img src="/design/premium/arrow-left.svg" width={20} height={20} alt="" />

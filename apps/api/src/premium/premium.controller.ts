@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { AuthGuard, CurrentUser } from '../auth/auth.guard';
 import { Area, Roles } from '../auth/roles.guard';
 import { SessionService } from '../auth/session.service';
+import { ipKey } from '../common/ip-key';
 import { ZodPipe } from '../common/zod.pipe';
 import { RateLimitService } from '../common/rate-limit.service';
 import { AuditService } from '../common/audit.service';
@@ -24,12 +25,17 @@ export class PremiumController {
   constructor(
     private readonly premium: PremiumService,
     private readonly sessions: SessionService,
+    private readonly limits: RateLimitService,
   ) {}
 
-  /** Расчёт без записи в базу: гостю анкета и капсула доступны без регистрации */
+  /**
+   * Расчёт без записи в базу: гостю анкета и капсула доступны без регистрации. Расчёт нужен при
+   * открытии капсулы, смене варианта и замене вещи — 120 за 10 минут хватает нескольким людям за общим адресом клиники.
+   */
   @Post('capsule')
   @HttpCode(200)
-  capsule(@Body(new ZodPipe(premiumCapsuleRequestSchema)) body: PremiumCapsuleRequest) {
+  async capsule(@Body(new ZodPipe(premiumCapsuleRequestSchema)) body: PremiumCapsuleRequest, @Req() req: Request) {
+    await this.limits.hit('premium-capsule', ipKey(req.ip), 120, 600);
     return this.premium.capsule(body);
   }
 

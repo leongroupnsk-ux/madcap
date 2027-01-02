@@ -1,4 +1,4 @@
-import { audit, expect, test } from './fixtures';
+import { audit, expect, expectNoHorizontalScroll, test } from './fixtures';
 
 test('премиум: лендинг → анкета 7 шагов → капсула → заявка с проверкой телефона → подтверждение', async ({ page }) => {
   const next = () => page.getByRole('button', { name: 'Далее →' }).click();
@@ -92,4 +92,74 @@ test('премиум-капсула на телефоне: «Назад на с�
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(width);
   }
+});
+
+test('частые пересчёты капсулы: причина и срок на экране, прежняя капсула и заявка остаются', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  const REFUSED = { status: 429, json: { message: 'Слишком много попыток. Повторите через 4 мин.' } };
+  const item = (slot: string, n: number) => ({
+    slot, slotLabel: slot === 'top' ? 'Верх' : 'Низ', productId: `${slot}-${n}`, variantId: `00000000-0000-4000-8000-00000000000${n}`, slug: `${slot}-${n}`, title: `${slot === 'top' ? 'Топ' : 'Брюки'} ${n}`, brand: 'МедТекс',
+    color: 'Белый', colorHex: '#fff', size: 'M', heightRange: null, notes: [], price: n * 100_000, oldPrice: null, image: null,
+  });
+  let open = false;
+  let asked = 0;
+  await page.route('**/api/premium/capsule', (r) => {
+    asked++;
+    const { variantNo, overrides } = r.request().postDataJSON() as { variantNo: number; overrides: { top?: string } };
+    if (!open) return r.fulfill(REFUSED);
+    const top = overrides.top ? 5 : variantNo;
+    return r.fulfill({ json: { variantNo, variants: 2, title: 'Белая капсула', note: '', size: 'M', items: [{ ...item('top', top), alternatives: [item('top', 5)] }, { ...item('pants', variantNo), alternatives: [] }], gaps: [], count: 2, total: (top + variantNo) * 100_000, budget: null, overBudget: false, explanations: [] } });
+  });
+  await page.route('**/api/premium/contact-options', (r) => r.fulfill({ json: { telegram: true } }));
+  const sent: { variantNo: number; overrides: object }[] = [];
+  await page.route('**/api/premium/leads', (r) => {
+    sent.push(r.request().postDataJSON());
+    return r.fulfill({ status: 201, json: { telegramUrl: 'https://t.me/shop_test_bot?start=lead_code' } });
+  });
+  await page.addInitScript(() =>
+    localStorage.setItem('premium-quiz-v1', JSON.stringify({ v: 1, owner: null, savedAt: Date.now(), completed: true, answers: { gender: 'female', name: 'Мария', heightCm: 170, sizeTop: 'M', specialtyGroupIds: ['00000000-0000-4000-8000-000000000001'], budgetRange: 'gt30' } })),
+  );
+
+  // Капсулы ещё нет: причина и срок, повтор открывает её
+  await page.goto('/premium/capsule');
+  await expect(page.getByRole('heading', { level: 1, name: 'Не получилось загрузить' })).toBeVisible();
+  await expect(page.getByText('Слишком много попыток. Повторите через 4 мин. Ваши ответы на месте.')).toBeVisible();
+  await expectNoHorizontalScroll(page);
+  await audit(page);
+  open = true;
+  await page.getByRole('button', { name: 'повторить' }).click();
+  await expect(page.getByRole('link', { name: 'Топ 1 — карточка товара' })).toBeVisible();
+
+  // Капсула уже на экране: другой вариант не посчитался — остаётся прежний, вместе с его заменами
+  open = false;
+  const before = asked;
+  await page.getByRole('button', { name: '02', exact: true }).click();
+  const notice = page.getByRole('alert').filter({ hasText: 'Капсула пока прежняя. Слишком много попыток. Повторите через 4 мин.' });
+  await expect(notice).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Топ 1 — карточка товара' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '01', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: '↻ Заменить' }).click();
+  await page.getByRole('button', { name: 'Выбрать Топ 5, Белый' }).click();
+  await expect(notice).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Топ 1 — карточка товара' })).toBeVisible();
+  // Сами не повторяем — только по кнопке
+  expect(asked).toBe(before + 2);
+  await audit(page);
+
+  // Заявка уходит на то, что на экране, а не на непосчитанную замену
+  await page.getByRole('button', { name: 'оставить заявку' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Оставьте контакты' });
+  await dialog.getByLabel('Телефон *').fill('89991234567');
+  await dialog.getByRole('radio', { name: 'Telegram' }).check();
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button', { name: 'Отправить заявку' }).click();
+  // Ссылка на бота личная: класс просит Метрику её не отправлять
+  await expect(dialog.getByRole('link', { name: 'Открыть Telegram' })).toHaveClass(/ym-disable-tracklink/);
+  expect(sent).toEqual([expect.objectContaining({ variantNo: 1, overrides: {} })]);
+  await dialog.getByRole('button', { name: 'Готово' }).click();
+
+  open = true;
+  await notice.getByRole('button', { name: 'Повторить' }).click();
+  await expect(page.getByRole('link', { name: 'Топ 5 — карточка товара' })).toBeVisible();
+  await expect(notice).toBeHidden();
 });

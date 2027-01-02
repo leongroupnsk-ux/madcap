@@ -1,10 +1,10 @@
 import 'reflect-metadata';
-import { BadRequestException, Controller, Get, NotFoundException, Param, ParseUUIDPipe, Post, ServiceUnavailableException, UseInterceptors, type INestApplication } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Logger, NotFoundException, Param, ParseUUIDPipe, Post, ServiceUnavailableException, UseInterceptors, type INestApplication } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { connect, type AddressInfo } from 'node:net';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppModule } from '../src/app.module';
 import { setupApp } from '../src/bootstrap';
 import { RedisService } from '../src/common/redis.service';
@@ -180,6 +180,21 @@ describe('сообщения об ошибках в Telegram', () => {
     for (let i = 0; i < 9; i++) expect((await send('та же ошибка')).status).toBe(204);
     expect((await send('та же ошибка')).status).toBe(429);
     expect((await request(app.getHttpServer()).post('/api/client-errors').set('Origin', ORIGIN).send({ path: '/', message: 'x'.repeat(3000) })).status).toBe(400);
+  });
+
+  it('сбой на странице из письма: кода нет ни в сообщении, ни в логе, а место сбоя в логе видно', async () => {
+    const token = 'Zb3-k_9xQw7';
+    const log = vi.spyOn(Logger.prototype, 'warn');
+    try {
+      const body = { path: `/reset-password?token=${token}`, message: `Не открылось /reset-password?token=${token}&x=1`, stack: `at f (https://shop.test/reset-password?token=${token}:12:5)\nat g (https://shop.test/_next/app.js:1:42)` };
+      expect((await request(app.getHttpServer()).post('/api/client-errors').set('Origin', ORIGIN).send(body)).status).toBe(204);
+      const lines = log.mock.calls.map(([m]) => String(m));
+      expect(lines.join()).toContain('/reset-password: at f (https://shop.test/reset-password:12:5)\nat g (https://shop.test/_next/app.js:1:42)');
+      expect(tg.sent[0].text).toContain('Не открылось /reset-password');
+      expect([...lines, tg.sent[0].text].filter((t) => t.includes(token))).toEqual([]);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('очистка текста и путей', () => {

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { RateLimitService } from '../common/rate-limit.service';
 import { ZodPipe } from '../common/zod.pipe';
 import { isPrivate } from '../products/remote-fetch';
-import { ErrorAlertsService, routeOf } from './error-alerts.service';
+import { ErrorAlertsService, routeOf, withoutQuery } from './error-alerts.service';
 
 const webErrorSchema = z.object({
   route: z.string().max(300),
@@ -56,7 +56,7 @@ export class ErrorReportsController {
   @HttpCode(204)
   async browser(@Req() req: Request, @Body(new ZodPipe(browserErrorSchema)) body: z.infer<typeof browserErrorSchema>) {
     await this.limits.hit('client-error', req.ip ?? 'unknown', 10, 600);
-    if (body.stack) this.logger.warn(`${routeOf(body.path)}: ${body.stack.slice(0, 2000)}`);
+    if (body.stack) this.logger.warn(`${routeOf(body.path)}: ${withoutQuery(body.stack).slice(0, 2000)}`);
     await this.alerts.report({ source: 'browser', where: routeOf(body.path), message: body.message });
   }
 }

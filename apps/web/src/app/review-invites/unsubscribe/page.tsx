@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
-import { one, type SearchParams } from '@/lib/params';
+import { letterToken } from '@/lib/letter-link';
+import type { SearchParams } from '@/lib/params';
 import { ReviewInvitesUnsubscribe } from './ReviewInvitesUnsubscribe';
 
 export const metadata: Metadata = { title: 'Отписка от писем об отзывах', robots: { index: false } };
@@ -9,7 +10,7 @@ export const metadata: Metadata = { title: 'Отписка от писем об 
  * обёртка — карточка с логотипом, как у отписки от рассылки.
  */
 export default async function ReviewInvitesUnsubscribePage({ searchParams }: { searchParams: SearchParams }) {
-  const token = one((await searchParams).token);
+  const token = await letterToken(searchParams);
   return (
     <main>
       <ReviewInvitesUnsubscribe token={token ?? ''} />
