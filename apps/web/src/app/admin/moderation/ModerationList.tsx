@@ -10,6 +10,7 @@ import { Waiting } from '@/components/admin/Waiting';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip, Modal } from '@/components/ui';
 import { api, errorText } from '@/lib/api';
+import { useList } from '@/lib/useList';
 import { useListParams } from '@/lib/useListParams';
 import m from './moderation.module.css';
 
@@ -36,37 +37,23 @@ export function ModerationList() {
   const { params, setParam, q, setQ } = useListParams();
   const query = params.toString();
   const tab = TABS.find(([id]) => id === params.get('tab'))?.[0] ?? 'new';
-  const [data, setData] = useState<(List & { query: string }) | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { data, error, last, load } = useList<List>(`/admin/moderation?${query}`);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [ask, setAsk] = useState<'approve' | 'reject' | 'takedown' | null>(null);
   const [outcome, setOutcome] = useState<(BatchResult & { verb: string }) | null>(null);
-  const [turn, setTurn] = useState(0);
   const result = useRef<HTMLDivElement>(null);
   const all = useRef<HTMLInputElement>(null);
 
-  useEffect(() => setOutcome(null), [query]);
   useEffect(() => {
-    let stale = false;
+    setOutcome(null);
     setSelected(new Set());
-    setError(null);
-    api<List>(`/admin/moderation?${query}`)
-      .then((d) => {
-        if (stale) return;
-        setData({ ...d, query });
-      })
-      .catch((e) => !stale && setError(errorText(e)));
-    return () => {
-      stale = true;
-    };
-  }, [query, turn]);
+  }, [query]);
   // Кнопка, открывшая окно, исчезла вместе с выбором — фокус переходит на итог
   useEffect(() => {
     if (outcome) result.current?.focus();
   }, [outcome]);
 
-  // Пока грузится другая вкладка, прежние строки не показываем: кнопки внизу уже про неё
-  const items = data?.query === query ? data.items : null;
+  const items = data?.items;
   const chosen = items?.filter((i) => selected.has(i.id)) ?? [];
   const incomplete = chosen.filter((i) => i.missing.length).length;
   useEffect(() => {
@@ -82,7 +69,8 @@ export function ModerationList() {
   const finish = (verb: string, r: BatchResult) => {
     setAsk(null);
     setOutcome({ verb, ...r });
-    setTurn((n) => n + 1);
+    setSelected(new Set());
+    void load();
   };
   const decide = async (decision: 'approve' | 'reject', reason?: string) =>
     finish(
@@ -95,14 +83,14 @@ export function ModerationList() {
       <div className={s.head}>
         <div>
           <div className="eyebrow">Админка</div>
-          <h1>Модерация{data ? ` · ${data.counts.new + data.counts.revisions}` : ''}</h1>
+          <h1>Модерация{last ? ` · ${last.counts.new + last.counts.revisions}` : ''}</h1>
         </div>
       </div>
       <div className={s.chips} role="group" aria-label="Что показать">
         {TABS.map(([id, label]) => (
           <Chip key={id} active={tab === id} onClick={() => setParam('tab', id === 'new' ? '' : id)}>
             {label}
-            {data ? ` · ${data.counts[id]}` : ''}
+            {last ? ` · ${last.counts[id]}` : ''}
           </Chip>
         ))}
       </div>
@@ -110,7 +98,7 @@ export function ModerationList() {
         <input className={s.input} style={{ flex: '1 1 320px' }} type="search" placeholder="Название, артикул или ссылка на товар" aria-label="Поиск: название, артикул или ссылка на товар" value={q} onChange={(e) => setQ(e.target.value)} />
         <select className={s.input} style={{ maxWidth: 320 }} aria-label="Поставщик" value={params.get('supplierId') ?? ''} onChange={(e) => setParam('supplierId', e.target.value)}>
           <option value="">Все поставщики</option>
-          {data?.suppliers.map((x) => (
+          {last?.suppliers.map((x) => (
             <option key={x.id} value={x.id}>
               {x.name} · {x.count}
             </option>
@@ -124,18 +112,18 @@ export function ModerationList() {
         )}
       </div>
 
-      {error && <Alert tone="error" onRetry={() => setTurn((n) => n + 1)}>{error}</Alert>}
+      {error && <Alert tone="error" onRetry={load}>{error}</Alert>}
       {outcome && (
         <div ref={result} tabIndex={-1} className={m.outcome}>
           <BatchOutcome {...outcome} />
         </div>
       )}
 
-      {items && items.length > 0 && (
+      {data && items && items.length > 0 && (
         <label className={m.all}>
           <input ref={all} type="checkbox" checked={chosen.length === items.length} onChange={() => setSelected(new Set(chosen.length === items.length ? [] : items.map((i) => i.id)))} />
           Выбрать все на странице
-          {data!.total > items.length && <span className={s.muted}>({items.length} из {data!.total})</span>}
+          {data.total > items.length && <span className={s.muted}>({items.length} из {data.total})</span>}
         </label>
       )}
       {!items && !error && <p className={s.muted}>Загружаем…</p>}
@@ -204,7 +192,7 @@ export function ModerationList() {
         ))}
       </ul>
 
-      {data && items && data.pages > 1 && (
+      {data && data.pages > 1 && (
         <div className={s.filters} style={{ margin: '16px 0 0' }}>
           <Button variant="outline" disabled={data.page <= 1} onClick={() => setParam('page', String(data.page - 1))}>
             ← Назад
