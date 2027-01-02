@@ -281,5 +281,82 @@ describe('карточка товара в кабинете', () => {
       expect(saved.revision).toMatchObject({ status: 'pending' });
       expect(ids(saved)).toEqual(tab.was.order);
     });
+
+    describe('варианты и текст', () => {
+      type V = { id?: string; sku: string; size: string; heightRange: string | null; colorId: string; price: number; oldPrice: number | null; stock: number; stockWas?: number; weightG: number };
+      type Full = Card & { title: string; description: string; fabric: string; specialtyIds: string[]; variants: V[] };
+      const look = async () => (await now()) as Full;
+      /** Форма: всё, что показывала, и поверх — что в ней поменяли */
+      const send = (seen: Full, over: Partial<Full> = {}) => {
+        const { media, variants, ...text } = seen;
+        const order = media.map((m) => m.id);
+        return sup.put(`/api/supplier/products/${id}`).set('Origin', ORIGIN).send({
+          ...text, ...over,
+          variants: (over.variants ?? variants).map((v) => ({ ...v, stockWas: variants.find((x) => x.id && x.id === v.id)?.stock ?? null })),
+          media: { order, mainId: main(seen), was: { order, mainId: main(seen), uploaded: [] } },
+          was: { ...text, variants },
+        });
+      };
+      const put = async (seen: Full, over: Partial<Full> = {}): Promise<Full> => {
+        const res = await send(seen, over);
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        return res.body;
+      };
+      const bySku = (c: Full) => Object.fromEntries(c.variants.map((v) => [v.sku, v]));
+      const extra = (c: Full, sku: string, size: string): V => ({ ...c.variants[0], id: undefined, sku, size });
+
+      it('черновик: изменённое в каждой из вкладок складывается', async () => {
+        const [s1, s2] = (await prisma.specialty.findMany({ take: 2 })).concat(await prisma.specialty.create({ data: { name: 'Медсестра', slug: `ms-${randomUUID()}`, groupId: (await prisma.specialtyGroup.findFirstOrThrow()).id } })).slice(-2);
+        const [a, b] = [await look(), await look()];
+        await put(b, { description: 'Новое описание', fabric: 'Хлопок', specialtyIds: [s1.id], variants: [{ ...b.variants[0], price: 5000, oldPrice: 6000, weightG: 700 }, { ...extra(b, 'L-2', 'S'), weightG: 700 }] });
+        const saved = await put(a, { title: 'Костюм «Лайт 2»', specialtyIds: [s2.id], variants: [{ ...a.variants[0], stock: 9 }] });
+        expect(saved).toMatchObject({ title: 'Костюм «Лайт 2»', description: 'Новое описание', fabric: 'Хлопок' });
+        expect([...saved.specialtyIds].sort()).toEqual([s1.id, s2.id].sort());
+        expect(bySku(saved)).toMatchObject({ 'L-1': { price: 5000, oldPrice: 6000, stock: 9, weightG: 700 }, 'L-2': { size: 'S', stock: 3, weightG: 700 } });
+        // Одно и то же поменяли в обеих — верно то, что сохранили последним
+        expect((await put(a, { description: 'Последнее' })).description).toBe('Последнее');
+      });
+
+      it('убранный вариант не возвращается, добавленный не удаляется; изменить убранный нельзя', async () => {
+        const start = await look();
+        const both = await put(start, { variants: [...start.variants, extra(start, 'L-2', 'S')] });
+        const [a, b] = [await look(), await look()];
+        const { 'L-1': one, 'L-2': two } = bySku(both);
+        await put(b, { variants: [two, extra(b, 'L-3', 'M')] });
+        // В первой вкладке L-1 ещё есть, но её в ней не трогали
+        expect(Object.keys(bySku(await put(a, { variants: [one, { ...two, price: 3990 }] }))).sort()).toEqual(['L-2', 'L-3']);
+        const refused = await send(a, { variants: [{ ...one, price: 1000 }, two] });
+        expect([refused.status, refused.body.message]).toEqual([409, 'Варианта L-1 в этой карточке больше нет — обновите страницу']);
+        // Убрали здесь — убирается, чужой остаётся
+        expect(bySku(await put(a, { variants: [] }))).toEqual({ 'L-3': expect.objectContaining({ size: 'M' }) });
+      });
+
+      it('цена и старая цена — пара: скидки, которую никто не назначал, не появляется', async () => {
+        const [a, b] = [await look(), await look()];
+        await put(b, { variants: [{ ...b.variants[0], oldPrice: 4800 }] });
+        expect((await put(a, { variants: [{ ...a.variants[0], price: 5000 }] })).variants).toMatchObject([{ price: 5000, oldPrice: null }]);
+      });
+
+      it('ответ на сохранение потерялся, и его повторили: новый вариант один и тот же', async () => {
+        const a = await look();
+        const change = { variants: [...a.variants, extra(a, 'L-2', 'S')] };
+        const first = bySku(await put(a, change));
+        const again = bySku(await put(a, change));
+        expect(Object.values(again).map((v) => v.id).sort()).toEqual(Object.values(first).map((v) => v.id).sort());
+      });
+
+      it('на витрине: цена из одной вкладки не отменяет правку текста из другой', async () => {
+        await publish();
+        const [a, b] = [await look(), await look()];
+        await put(b, { description: 'Новое описание' });
+        const saved = await put(a, { variants: [{ ...a.variants[0], price: 3990 }] });
+        expect(saved).toMatchObject({ description: 'Новое описание', variants: [{ price: 3990 }], revision: { status: 'pending' } });
+        expect(await put(a, { title: 'Костюм «Лайт 2»' })).toMatchObject({ title: 'Костюм «Лайт 2»', description: 'Новое описание', revision: { status: 'pending' } });
+        expect(await prisma.product.findUniqueOrThrow({ where: { id } })).toMatchObject({ title: 'Костюм «Лайт»', description: 'Лёгкий костюм' });
+        // Вернули как на витрине — проверять модератору нечего
+        const c = await look();
+        expect((await put(c, { title: 'Костюм «Лайт»', description: 'Лёгкий костюм' })).revision).toBeNull();
+      });
+    });
   });
 });

@@ -1,8 +1,10 @@
 import { randomInt } from 'node:crypto';
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 import { expect, expectNoHorizontalScroll, test } from './fixtures';
 
-/** Карточка товара открыта в двух вкладках: сохранение одной не убирает фото, загруженные в другой (правила объединения — в product-form.e2e.test.ts) */
+/** Карточка товара открыта в двух вкладках: сохранение одной не отменяет сделанное в другой (правила объединения — в product-form.e2e.test.ts) */
+type Card = { title: string; description: string; variants: { id: string; sku: string; price: number; stock: number; weightG: number }[]; media: { id: string }[] };
+
 test.beforeEach(async ({ page }) => {
   const res = await page.request.post('/api/auth/login', { data: { email: 'demo.msk@example.ru', password: process.env.E2E_DEMO_PASSWORD } });
   expect(res.status(), 'вход поставщика').toBe(200);
@@ -22,7 +24,8 @@ const photo = async (page: Page, hue: number) => {
   return { name: `${hue}.jpg`, mimeType: 'image/jpeg', buffer: Buffer.from(bytes) };
 };
 
-test('поставщик: цена, сохранённая в одной вкладке, не убирает фото, загруженные в другой', async ({ page: a, context }) => {
+/** Черновик демо-поставщика и две вкладки с ним */
+async function draft(a: Page, context: BrowserContext) {
   await a.goto('/supplier/products');
   const headers = { Origin: new URL(a.url()).origin };
   const dict = (await (await a.request.get('/api/dictionaries')).json()) as { brands: { id: string }[]; categories: { id: string; slug: string }[]; colors: { id: string }[] };
@@ -36,19 +39,43 @@ test('поставщик: цена, сохранённая в одной вкл�
   });
   expect(created.status(), await created.text()).toBe(201);
   const { id } = (await created.json()) as { id: string };
-  const card = async () => (await (await a.request.get(`/api/supplier/products/${id}`)).json()) as { variants: { price: number; stock: number }[]; media: { id: string }[] };
+  return {
+    id, headers,
+    card: async () => (await (await a.request.get(`/api/supplier/products/${id}`)).json()) as Card,
+    open: async () => {
+      const b = await context.newPage();
+      for (const page of [a, b]) {
+        await page.goto(`/supplier/products/${id}`);
+        await expect(page.getByRole('heading', { name: 'Редактирование товара' })).toBeVisible();
+        // Раньше, чем страница оживёт, введённое и выбранные файлы никто не заметит
+        await page.waitForLoadState('networkidle');
+      }
+      return b;
+    },
+    remove: async () => void (await a.request.delete(`/api/supplier/products/${id}`, { headers })),
+  };
+}
+
+/** Цена и остаток варианта размера M — в окне варианта, потом «Сохранить черновик» */
+async function reprice(page: Page, price: string, stock: string) {
+  await page.getByRole('button', { name: 'M', exact: true }).click();
+  const modal = page.getByRole('dialog');
+  await modal.getByLabel(/^Цена/).fill(price);
+  await modal.getByLabel(/^Остаток/).fill(stock);
+  await modal.locator('button[type=submit]').click();
+  await page.getByRole('button', { name: 'Сохранить черновик' }).click();
+  await expect(page.getByText(/^Сохранено/)).toBeVisible();
+}
+
+test('поставщик: цена, сохранённая в одной вкладке, не убирает фото, загруженные в другой', async ({ page: a, context }) => {
+  const product = await draft(a, context);
+  const { id, headers, card } = product;
   try {
     const first = await a.request.post(`/api/supplier/products/${id}/media`, { headers, multipart: { file: await photo(a, 0) } });
     expect(first.ok(), await first.text()).toBe(true);
 
-    const b = await context.newPage();
+    const b = await product.open();
     const photos = (page: Page, n: number) => expect(page.getByText(`Фото · ${n}`, { exact: true })).toBeVisible();
-    for (const page of [a, b]) {
-      await page.goto(`/supplier/products/${id}`);
-      await photos(page, 1);
-      // Раньше, чем страница оживёт, выбранные файлы никто не заметит
-      await page.waitForLoadState('networkidle');
-    }
 
     await b.locator('input[type=file][accept*="image/jpeg"]').setInputFiles([await photo(b, 120), await photo(b, 240)]);
     await photos(b, 3);
@@ -59,18 +86,12 @@ test('поставщик: цена, сохранённая в одной вкл�
 
     // В первой вкладке по-прежнему одно фото. Меняем в ней только цену и остаток
     await photos(a, 1);
-    await a.getByRole('button', { name: 'M', exact: true }).click();
-    const modal = a.getByRole('dialog');
-    await modal.getByLabel(/^Цена/).fill('3990');
-    await modal.getByLabel(/^Остаток/).fill('7');
-    await modal.locator('button[type=submit]').click();
-    await a.getByRole('button', { name: 'Сохранить черновик' }).click();
-    await expect(a.getByText(/^Сохранено/)).toBeVisible();
+    await reprice(a, '3990', '7');
     const saved = await card();
     expect(saved.media.map((m) => m.id)).toEqual(order);
     expect(saved.variants).toMatchObject([{ price: 3990, stock: 7 }]);
     await photos(a, 3);
-    await expect(a.getByText('Сохранено. Пока карточка была открыта, её фото или видео изменились — проверьте список.')).toBeVisible();
+    await expect(a.getByText('Сохранено. Пока карточка была открыта, в ней поменялись: фото или видео. Проверьте, всё ли верно.')).toBeVisible();
     await expectNoHorizontalScroll(a);
 
     // Убранное в самой форме по-прежнему убирается, а лишних сообщений нет
@@ -80,6 +101,45 @@ test('поставщик: цена, сохранённая в одной вкл�
     await expect(a.getByText('Сохранено', { exact: true })).toBeVisible();
     expect((await card()).media.map((m) => m.id)).toEqual(order.slice(1));
   } finally {
-    await a.request.delete(`/api/supplier/products/${id}`, { headers });
+    await product.remove();
+  }
+});
+
+test('поставщик: цена, сохранённая в одной вкладке, не отменяет описание и вариант из другой', async ({ page: a, context }) => {
+  const product = await draft(a, context);
+  try {
+    const b = await product.open();
+    await b.getByLabel('Описание').fill('Описание из другой вкладки');
+    await b.getByRole('button', { name: '+ Добавить вариант' }).click();
+    const modal = b.getByRole('dialog');
+    await modal.getByLabel('Размер', { exact: true }).fill('L');
+    await modal.getByLabel('SKU').fill('E2E-TAB-L');
+    await modal.getByLabel('Вес посылки, г').fill('700');
+    await modal.locator('button[type=submit]').click();
+    await b.getByRole('button', { name: 'Сохранить черновик' }).click();
+    await expect(b.getByText('Сохранено', { exact: true })).toBeVisible();
+
+    // В первой вкладке одновременно вводят название: сохраняется вместе с ценой, а чужое остаётся
+    const title = `Костюм из первой вкладки ${Date.now()}`;
+    await a.getByLabel('Название товара').fill(title);
+    await reprice(a, '3990', '7');
+    const check = async () => {
+      const now = await product.card();
+      expect(now).toMatchObject({ title, description: 'Описание из другой вкладки' });
+      expect(now.variants.map((v) => [v.price, v.stock, v.weightG]).sort()).toEqual([[3990, 7, 700], [4590, 0, 700]].sort());
+    };
+    await check();
+    await expect(a.getByText('Сохранено. Пока карточка была открыта, в ней поменялись: варианты, текст или свойства. Проверьте, всё ли верно.')).toBeVisible();
+    await expect(a.getByLabel('Описание')).toHaveValue('Описание из другой вкладки');
+    await expect(a.getByText('Варианты · 2', { exact: true })).toBeVisible();
+    await expect(a.getByText('Вес и габариты для СДЭК: 700 г')).toBeVisible();
+    await expectNoHorizontalScroll(a);
+
+    // Форма уже показывает общее: следующее сохранение ничего не возвращает назад, и сообщать не о чем
+    await a.getByRole('button', { name: 'Сохранить черновик' }).click();
+    await expect(a.getByText('Сохранено', { exact: true })).toBeVisible();
+    await check();
+  } finally {
+    await product.remove();
   }
 });

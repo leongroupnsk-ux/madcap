@@ -1,6 +1,6 @@
 'use client';
 
-import { HEIGHT_RANGES, MAX_PHOTO_MB, MAX_PHOTOS, MAX_VIDEO_MB, MAX_VIDEO_SECONDS, MAX_VIDEOS, MIN_PHOTOS, SIZES, normalizeVariant, plural, sizeExample, sizeKind, type SizeOptions } from '@aesculap/shared';
+import { HEIGHT_RANGES, MAX_PHOTO_MB, MAX_PHOTOS, MAX_VIDEO_MB, MAX_VIDEO_SECONDS, MAX_VIDEOS, MIN_PHOTOS, SIZES, normalizeVariant, plural, rebaseText, sizeExample, sizeKind, type SizeOptions } from '@aesculap/shared';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -21,6 +21,33 @@ const emptyVariant = (colorId: string): Variant => ({ sku: '', size: 'M', height
 const LIVE = new Set(['published', 'hidden']);
 /** Фото и видео нового товара лежат в форме, пока товар не сохранён: id начинается с local- */
 const isLocal = (id: string) => id.startsWith('local-');
+const textOf = (p?: Product): Text => ({
+  title: p?.title ?? '', brandId: p?.brandId ?? '', categoryId: p?.categoryId ?? '', gender: p?.gender ?? 'unisex',
+  fabric: p?.fabric ?? '', treatment: p?.treatment ?? '', washing: p?.washing ?? '', description: p?.description ?? '',
+  specialtyIds: p?.specialtyIds ?? [], premium: p?.premium ?? false,
+});
+/** Упаковка одна на все варианты: берём из первого */
+const packOf = (v?: Variant): Pack => ({
+  weightG: String(v?.weightG ?? ''), lengthMm: v?.lengthMm ? String(v.lengthMm / 10) : '',
+  widthMm: v?.widthMm ? String(v.widthMm / 10) : '', heightMm: v?.heightMm ? String(v.heightMm / 10) : '',
+});
+const samePack = (a: Pack, b: Pack) => a.weightG === b.weightG && a.lengthMm === b.lengthMm && a.widthMm === b.widthMm && a.heightMm === b.heightMm;
+
+/** Что поменялось не в этой форме: показывала shown, отправили sent, вернулось now. Остаток не считаем: его меняют продажи */
+function changedElsewhere(shown: Product, sent: { text: Text; variants: Variant[]; media: Media[] }, now: Product) {
+  const texts = ['title', 'brandId', 'categoryId', 'gender', 'fabric', 'treatment', 'washing', 'description', 'premium'] as const;
+  const fields = ['sku', 'size', 'heightRange', 'colorId', 'price', 'oldPrice'] as const;
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((id) => b.includes(id));
+  return [
+    !same(now.media.map((m) => m.id), sent.media.map((m) => m.id)) && 'фото или видео',
+    (now.variants.length !== sent.variants.length ||
+      sent.variants.some((v) => {
+        const [was, is] = [shown, now].map((p) => p.variants.find((x) => x.id === v.id));
+        return v.id && (!is || (was && fields.some((k) => v[k] === was[k] && is[k] !== v[k])));
+      })) && 'варианты',
+    (texts.some((k) => sent.text[k] === shown[k] && now[k] !== shown[k]) || !same(now.specialtyIds, sent.text.specialtyIds)) && 'текст или свойства',
+  ].filter(Boolean);
+}
 const listed = (media: Media[]) => ({ order: media.map((m) => m.id), mainId: media.find((m) => m.isMain)?.id ?? null });
 /** Ошибки этих полей показаны рядом с ними, вариантов — под таблицей; остальные — в общем сообщении */
 const OWN_PLACE = /^(title|brandId|categoryId|description|variants)(\.|$)/;
@@ -28,19 +55,11 @@ const OWN_PLACE = /^(title|brandId|categoryId|description|variants)(\.|$)/;
 export function ProductForm({ dict, initial }: Props) {
   const router = useRouter();
   const [product, setProduct] = useState<Product | undefined>(initial);
-  const [text, setText] = useState<Text>(() => ({
-    title: initial?.title ?? '', brandId: initial?.brandId ?? '', categoryId: initial?.categoryId ?? '', gender: initial?.gender ?? 'unisex',
-    fabric: initial?.fabric ?? '', treatment: initial?.treatment ?? '', washing: initial?.washing ?? '', description: initial?.description ?? '',
-    specialtyIds: initial?.specialtyIds ?? [], premium: initial?.premium ?? false,
-  }));
+  const [text, setText] = useState<Text>(() => textOf(initial));
   // У нового товара вариантов нет — они добавляются через окно «Добавить вариант» (кадр new-variant).
   const [variants, setVariants] = useState<Variant[]>(initial?.variants ?? []);
   const [editing, setEditing] = useState<number | 'new' | null>(null);
-  const first = initial?.variants[0];
-  const [pack, setPack] = useState<Pack>({
-    weightG: String(first?.weightG ?? ''), lengthMm: first?.lengthMm ? String(first.lengthMm / 10) : '',
-    widthMm: first?.widthMm ? String(first.widthMm / 10) : '', heightMm: first?.heightMm ? String(first.heightMm / 10) : '',
-  });
+  const [pack, setPack] = useState<Pack>(() => packOf(initial?.variants[0]));
   const [media, setMedia] = useState<Media[]>(initial?.media ?? []);
   const [mainId, setMainId] = useState<string | null>(initial?.media.find((m) => m.isMain)?.id ?? null);
   const [brands, setBrands] = useState(dict.brands);
@@ -55,6 +74,8 @@ export function ProductForm({ dict, initial }: Props) {
   const seen = useRef(new Set(initial?.media.map((m) => m.id)));
   // Список на сервере при открытии и после сохранения, uploaded — пришедшее с тех пор. Без него сервер принял бы фото из соседней вкладки за убранные
   const was = useRef({ ...listed(initial?.media ?? []), uploaded: [] as string[] });
+  // Товар, каким его показывает форма: по нему видно, что в ней поменяли, а остальное сервер оставит, как сохранили в другой вкладке
+  const shown = useRef(initial);
   // Номер новой карточки: повтор после обрыва связи не создаст второй товар
   const requestId = useRef<string | null>(null);
   // Ушли со страницы, пока товар сохранялся: он досохранится, но назад к нему не перебрасываем
@@ -119,6 +140,7 @@ export function ProductForm({ dict, initial }: Props) {
       heightRange: v.heightRange || null,
     })),
     media: { order: list.map((m) => m.id).filter((id) => !isLocal(id)), mainId: main && !isLocal(main) ? main : null, was: was.current },
+    was: shown.current && { ...textOf(shown.current), variants: shown.current.variants },
   });
 
   /** Чего сервер раньше не присылал; присланное запоминаем. Сравнивать с формой нельзя: убранное в ней вернулось бы с ответом на следующую загрузку */
@@ -134,6 +156,11 @@ export function ProductForm({ dict, initial }: Props) {
   const apply = (p: Product) => {
     unseen(p);
     was.current = { ...listed(p.media), uploaded: [] };
+    const before = shown.current;
+    shown.current = p;
+    // Сохранённое в другой вкладке показываем, а введённое здесь и ещё не сохранённое остаётся
+    setText((t) => rebaseText(textOf(before), t, textOf(p)));
+    setPack((k) => (p.variants.length && samePack(k, packOf(before?.variants[0])) ? packOf(p.variants[0]) : k));
     setProduct(p);
     setMedia(p.media);
     setMainId(p.media.find((m) => m.isMain)?.id ?? null);
@@ -176,15 +203,15 @@ export function ProductForm({ dict, initial }: Props) {
       let p = product ? await api<Product>(`/supplier/products/${product.id}`, payload(), 'PUT') : await api<Product>('/supplier/products', { ...payload(), requestId: requestId.current });
       if (isNew) {
         // Дальше форма правит этот товар: повторное нажатие не создаст второй, а обновление страницы его не потеряет
+        shown.current = p;
         setProduct(p);
         setVariants(p.variants);
         if (alive.current) window.history.replaceState(null, '', `/supplier/products/${p.id}`);
       }
       const uploaded = await uploadLocal(p);
       if (uploaded) p = await api<Product>(`/supplier/products/${p.id}`, payload(p.variants, uploaded.list, uploaded.main), 'PUT');
-      // Фото меняли ещё где-то: в соседней вкладке, у коллеги, в фиде. Ничего не пропало, но список в форме сейчас сменится
-      const mine = (uploaded?.list ?? media).map((m) => m.id);
-      const moved = p.media.length !== mine.length || p.media.some((m) => !mine.includes(m.id));
+      // Меняли ещё где-то: в соседней вкладке, у коллеги, в фиде. Ничего не пропало, но в форме сейчас станет иначе, чем было перед нажатием
+      const moved = isNew || !shown.current ? [] : changedElsewhere(shown.current, { text, variants, media: uploaded?.list ?? media }, p);
       if (thenSubmit) p = await api<Product>(`/supplier/products/${p.id}/submit`, {});
       if (isNew) {
         if (alive.current) router.replace(`/supplier/products/${p.id}?${thenSubmit ? 'submitted' : 'created'}=1`);
@@ -194,7 +221,7 @@ export function ProductForm({ dict, initial }: Props) {
       const said = thenSubmit ? 'Отправлено на модерацию — обычно до 24 часов' : p.revision?.status === 'pending' ? 'Сохранено. Цены и остатки уже обновлены, правки текста и медиа — на модерации.' : 'Сохранено';
       setMessage({
         tone: 'success',
-        text: moved ? `${said.replace(/\.$/, '')}. Пока карточка была открыта, её фото или видео изменились — проверьте список.` : said,
+        text: moved.length ? `${said.replace(/\.$/, '')}. Пока карточка была открыта, в ней поменялись: ${moved.join(', ')}. Проверьте, всё ли верно.` : said,
       });
     });
 

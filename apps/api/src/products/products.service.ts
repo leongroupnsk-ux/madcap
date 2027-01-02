@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { MAX_PHOTO_MB, MIN_PHOTOS, clothesChart, sizeExample, sizeKind, normalizeVariant, sizeSpan, toKopecks, toRubles, type ProductCreateInput, type ProductSaveInput, type VariantInput } from '@aesculap/shared';
+import { MAX_PHOTO_MB, MIN_PHOTOS, clothesChart, sizeExample, sizeKind, normalizeVariant, sizeSpan, rebaseText, toKopecks, toRubles, type ProductCreateInput, type ProductSaveInput, type ProductText, type VariantInput } from '@aesculap/shared';
 import { ModerationStatus, Prisma, type Product, type ProductMedia, type ProductRevision, type ProductVariant, type Supplier, type User } from '@prisma/client';
 import { AuditService } from '../common/audit.service';
 import { retryDeadlock } from '../common/deadlock';
@@ -25,6 +25,9 @@ export type RevisionData = TextFields & {
 };
 
 type MediaState = RevisionData['media'];
+type Pack = Pick<ProductVariant, 'weightG' | 'lengthMm' | 'widthMm' | 'heightMm'>;
+/** Вариант к записи. Без упаковки бывает только тот, которого форма не видела */
+type VariantDraft = Omit<VariantInput, keyof Pack> & Pack;
 
 type FullProduct = Product & {
   variants: ProductVariant[];
@@ -153,15 +156,11 @@ export class ProductsService {
   /** Для поставщика: если есть ревизия на модерации — показываем его правки поверх живой версии. У товара не с витрины правится сама карточка. */
   view(p: FullProduct) {
     const revision = isLive(p) ? p.revisions[0] : undefined;
-    const rev = pendingData(p);
-    const text: TextFields = rev ? pickText(rev) : pickText(p);
-    const specialtyIds = rev ? rev.specialtyIds : p.specialties.map((s) => s.specialtyId);
     const { media, mainId } = mediaNow(p);
     return {
       id: p.id,
       slug: p.slug,
-      ...text,
-      specialtyIds,
+      ...textNow(p),
       moderationStatus: p.moderationStatus,
       takenDown: takenDown(p),
       rejectReason: p.rejectReason,
@@ -196,7 +195,7 @@ export class ProductsService {
   // ─── запись ──────────────────────────────────────────────────────────
 
   /** Бренд, категория, специальности и цвета должны существовать — иначе понятная ошибка, а не 500. */
-  private async checkRefs(input: ProductSaveInput) {
+  private async checkRefs(input: ProductText & { variants: { colorId: string }[] }) {
     const colorIds = [...new Set(input.variants.map((v) => v.colorId))];
     const [brand, category, specialties, colors] = await Promise.all([
       this.prisma.brand.count({ where: { id: input.brandId } }),
@@ -246,8 +245,9 @@ export class ProductsService {
    */
   async save(supplier: Supplier, id: string, input: ProductSaveInput, actor: User) {
     const was = await this.load(supplier.id, id);
-    await this.checkRefs(input);
-    await this.syncVariants(id, input);
+    const draft = { ...input, ...mergeText(was, input) };
+    await this.checkRefs(draft);
+    await this.syncVariants(id, draft);
 
     const files = await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
       // Замок — общий с решениями модератора: пока форма сохранялась, товар могли опубликовать или снять с витрины, и правка ушла бы
@@ -256,12 +256,13 @@ export class ProductsService {
       const p = await tx.product.findUniqueOrThrow({ where: { id }, include });
       const { order, mainId, removed: gone } = mergeMedia(p, input.media, was.media.map((m) => m.id));
       const removed = p.media.filter((m) => gone.includes(m.id));
+      const text = mergeText(p, input);
       await tx.productRevision.deleteMany({ where: { productId: id, status: { in: ['pending', 'rejected'] } } });
 
       if (!isLive(p)) {
-        await tx.product.update({ where: { id }, data: { ...textData(input), manualOverride: p.source !== 'manual' ? true : p.manualOverride } });
+        await tx.product.update({ where: { id }, data: { ...textData(text), manualOverride: p.source !== 'manual' ? true : p.manualOverride } });
         await tx.productSpecialty.deleteMany({ where: { productId: id } });
-        await tx.productSpecialty.createMany({ data: input.specialtyIds.map((specialtyId) => ({ productId: id, specialtyId })) });
+        await tx.productSpecialty.createMany({ data: text.specialtyIds.map((specialtyId) => ({ productId: id, specialtyId })) });
         // Фото не меняли — не меняем и места: фото из фида, которые ещё скачиваются, встанут между нынешними
         const now = mediaNow(p);
         const same = input.media.was && mainId === now.mainId && order.join() === now.media.map((m) => m.id).join();
@@ -275,8 +276,8 @@ export class ProductsService {
         media: { order: p.media.filter((m) => m.approved).map((m) => m.id), mainId: p.media.find((m) => m.isMain && m.approved)?.id ?? null, removed: [] },
       };
       const next: RevisionData = {
-        ...pickText(textData(input)),
-        specialtyIds: [...input.specialtyIds].sort(),
+        ...pickText(textData(text)),
+        specialtyIds: [...text.specialtyIds].sort(),
         media: { order, mainId, removed: gone },
       };
       const changed =
@@ -300,7 +301,7 @@ export class ProductsService {
   }
 
   /** Размеры и ростовки — по справочнику. Написанное непонятно остаётся, только если уже было таким */
-  private async sizes(input: ProductSaveInput, existing: ProductVariant[]) {
+  private async sizes(input: ProductText & { variants: VariantDraft[] }, existing: ProductVariant[]) {
     const [category, brand] = await Promise.all([
       this.prisma.category.findUniqueOrThrow({ where: { id: input.categoryId }, select: { slot: true } }),
       this.prisma.brand.findUniqueOrThrow({ where: { id: input.brandId }, select: { sizeChart: true } }),
@@ -335,12 +336,17 @@ export class ProductsService {
   }
 
   private async syncVariants(productId: string, input: ProductSaveInput) {
-    const { variants } = input;
-    const skus = variants.map((v) => v.sku.toLowerCase());
-    const dup = skus.find((s, i) => skus.indexOf(s) !== i);
+    const twice = (list: { sku: string }[]) => list.map((v) => v.sku.toLowerCase()).find((s, i, skus) => skus.indexOf(s) !== i);
+    const dup = twice(input.variants);
     if (dup) throw new BadRequestException({ message: `SKU ${dup} повторяется`, errors: { variants: `SKU ${dup} повторяется` } });
     const existing = await this.prisma.productVariant.findMany({ where: { productId } });
-    const sizes = await this.sizes(input, existing);
+    const variants = mergeVariantList(existing, input);
+    const taken = twice(variants);
+    if (taken) {
+      const message = `SKU ${taken} в этой карточке уже есть: вариант появился, пока она была открыта. Укажите другой SKU`;
+      throw new BadRequestException({ message, errors: { variants: message } });
+    }
+    const sizes = await this.sizes({ ...input, variants }, existing);
     const gone = existing.filter((e) => !variants.some((v) => v.id === e.id));
     // Пока форма была открыта, вещь переехала в другую карточку или её убрали: записали бы её второй копией
     const lost = variants.find((v) => v.id && !existing.some((e) => e.id === v.id));
@@ -526,6 +532,59 @@ function pendingData(p: FullProduct): RevisionData | null {
   return rev?.status === 'pending' ? (rev.data as unknown as RevisionData) : null;
 }
 
+/** Тексты и свойства, как их видит поставщик: с правкой, которая ждёт модератора */
+function textNow(p: FullProduct): ProductText {
+  const rev = pendingData(p);
+  return { ...pickText(rev ?? p), specialtyIds: rev ? rev.specialtyIds : p.specialties.map((s) => s.specialtyId) };
+}
+
+/** Изменённое в форме — поверх нынешнего. Без was (вкладка открыта до обновления сайта) — всё из формы */
+const mergeText = (p: FullProduct, input: ProductSaveInput): ProductText => (input.was ? rebaseText(input.was, input, textNow(p)) : input);
+
+const packOf = ({ weightG, lengthMm, widthMm, heightMm }: Pack): Pack => ({ weightG, lengthMm, widthMm, heightMm });
+const samePack = (a: Pack, b: Pack) => a.weightG === b.weightG && a.lengthMm === b.lengthMm && a.widthMm === b.widthMm && a.heightMm === b.heightMm;
+
+/** Варианты после сохранения: изменённое в форме — поверх нынешнего. Убираем только то, что форма видела и чего в ней не стало */
+function mergeVariantList(existing: ProductVariant[], { variants, was }: Pick<ProductSaveInput, 'variants' | 'was'>): VariantDraft[] {
+  if (!was) return variants;
+  const seen = new Map(was.variants.map((v) => [v.id, v]));
+  const rows = new Map(existing.map((e) => [e.id, e]));
+  // Упаковка в форме одна на все варианты и взята из первого: не меняли её — берём нынешнюю
+  const first = was.variants[0];
+  const packFor = (v: Pack, e?: ProductVariant) => {
+    const now = first && samePack(v, first) ? (rows.get(first.id) ?? e) : undefined;
+    return packOf(now && now.weightG && now.lengthMm && now.widthMm && now.heightMm ? now : v);
+  };
+  const fresh = existing.filter((e) => !seen.has(e.id) && !variants.some((v) => v.id === e.id));
+
+  const own = variants.flatMap((v): VariantDraft[] => {
+    const e = v.id ? rows.get(v.id) : undefined;
+    const w = v.id ? seen.get(v.id) : undefined;
+    // Вариант с таким SKU уже записан: ответ на прошлое сохранение потерялся или его добавили и в другой вкладке. Это он же, а не второй
+    if (!v.id) return [{ ...v, ...packFor(v), id: fresh.find((x) => x.sku.toLowerCase() === v.sku.toLowerCase())?.id }];
+    if (!w) return [{ ...v, ...packFor(v, e) }];
+    const size = v.size === w.size && (v.heightRange || null) === (w.heightRange || null);
+    // Цена и старая цена — пара: из двух вкладок сложилась бы скидка, которую никто не назначал
+    const price = v.price === w.price && (v.oldPrice || null) === (w.oldPrice || null);
+    // Убрали в другой вкладке: не меняли здесь — не возвращаем, меняли — дальше будет отказ
+    if (!e) return size && price && v.sku === w.sku && v.colorId === w.colorId && v.stock === (v.stockWas ?? v.stock) ? [] : [v];
+    return [{
+      ...v,
+      ...packFor(v, e),
+      sku: v.sku === w.sku ? e.sku : v.sku,
+      colorId: v.colorId === w.colorId ? e.colorId : v.colorId,
+      ...(size ? { size: e.size, heightRange: e.heightRange } : {}),
+      ...(price ? { price: toRubles(e.price), oldPrice: e.oldPrice === null ? null : toRubles(e.oldPrice) } : {}),
+    }];
+  });
+  const repacked = variants.find((v) => first && !samePack(v, first));
+  const theirs = fresh.filter((e) => !own.some((v) => v.id === e.id)).map((e): VariantDraft => ({
+    id: e.id, sku: e.sku, size: e.size, heightRange: e.heightRange, colorId: e.colorId, stock: e.stock, stockWas: e.stock,
+    price: toRubles(e.price), oldPrice: e.oldPrice === null ? null : toRubles(e.oldPrice), ...packOf(repacked ?? e),
+  }));
+  return [...own, ...theirs];
+}
+
 /** Фото и видео, как их видит поставщик: с правкой, которая ждёт модератора. Ещё не сохранённые — в конце */
 function mediaNow(p: FullProduct) {
   const rev = pendingData(p);
@@ -561,7 +620,7 @@ function mergeMedia(p: FullProduct, { order: sent, mainId: sentMain, was }: Prod
   };
 }
 
-export function pickText(src: TextFields): TextFields {
+export function pickText(src: TextFields) {
   return {
     title: src.title,
     brandId: src.brandId,
