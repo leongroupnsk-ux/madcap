@@ -101,7 +101,7 @@ const LISTS: Record<string, List> = {
   'пользователи в админке': {
     who: 'admin', path: '/admin/users', api: /\/api\/admin\/users\?/, param: 'q', values: { start: '', slow: 'anna', fast: 'boris' },
     pick: (page, value) => page.getByLabel('Поиск').fill(value),
-    body: (id, email) => [{ id, email, phone: null, role: 'buyer', createdAt: DAY, lastActiveAt: DAY, orders: 0, blockedAt: DAY, blockReason: 'Причина', suppliers: [] }],
+    body: (id, email) => [{ id, email, phone: null, role: 'buyer', createdAt: DAY, lastActiveAt: DAY, orders: 0, blockedAt: DAY, blockReason: 'Причина', suppliers: [], self: false, can: { export: true, block: true, remove: true, resetCode: false } }],
     act: { url: '**/api/admin/users/*/unblock', click: (page) => page.getByRole('button', { name: 'Разблокировать' }).click() },
   },
   'поставщики в админке': {
