@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { totpCode } from '../src/auth/totp';
 import { PrismaService } from '../src/common/prisma.service';
 import { NotificationsService } from '../src/notifications/notifications.service';
-import { ORIGIN, PASSWORD, agent, bootApp, dictionaries, jpeg, mails, makeSupplier, makeUser, resetDb, tokenFrom, type Agent } from './helpers';
+import { ORIGIN, PASSWORD, agent, bootApp, enableCode, dictionaries, jpeg, mails, makeSupplier, makeUser, resetDb, tokenFrom, type Agent } from './helpers';
 
 describe('поставщики, товары, модерация', () => {
   let app: INestApplication;
@@ -67,7 +67,7 @@ describe('поставщики, товары, модерация', () => {
       const stranger = agent(app);
       await stranger.post('/api/auth/register').set('Origin', ORIGIN).send({ email, password: PASSWORD, passwordRepeat: PASSWORD, acceptTerms: true }).expect(201);
       const confirm = tokenFrom(mails(app).filter((m) => m.to === email).at(-1)!.text);
-      const { body: totp } = await stranger.post('/api/auth/totp/setup').set('Origin', ORIGIN).expect((r) => expect(r.status).toBeLessThan(300));
+      const { body: totp } = await stranger.post('/api/auth/totp/setup').set('Origin', ORIGIN).send({ password: PASSWORD }).expect((r) => expect(r.status).toBeLessThan(300));
       await stranger.post('/api/auth/totp/enable').set('Origin', ORIGIN).send({ code: totpCode(totp.secret) }).expect((r) => expect(r.status, JSON.stringify(r.body)).toBeLessThan(300));
       // Владелец почты нажал «подтвердите почту» ещё до того, как доступ выдали: пароль всё равно чужой
       if (before) await agent(app).post('/api/auth/verify-email').set('Origin', ORIGIN).send({ token: confirm }).expect(204);
@@ -94,6 +94,11 @@ describe('поставщики, товары, модерация', () => {
       await real.post(letter.text.includes('/supplier/invite') ? '/api/auth/accept-invite' : '/api/auth/reset-password').set('Origin', ORIGIN).send({ token: tokenFrom(letter.text), password, passwordRepeat: password }).expect(200);
       // Код входа включал посторонний — владельца почты он не останавливает
       await real.post('/api/auth/login').set('Origin', ORIGIN).send({ email, password }).expect(200);
+      // Модератору код обязателен: включает он свой, по своему паролю
+      if (path.includes('admin')) {
+        expect((await real.get(path)).body.code).toBe('twofa_setup_required');
+        await enableCode(real, password);
+      }
       expect((await real.get(path)).status).toBe(200);
       expect((await stranger.get('/api/auth/me')).status).toBe(401);
       expect((await agent(app).post('/api/auth/login').set('Origin', ORIGIN).send({ email, password: PASSWORD })).status).toBe(401);
@@ -313,7 +318,7 @@ describe('поставщики, товары, модерация', () => {
 
   it('2FA: включение кодом, вход требует код', async () => {
     const { agent: sup } = await makeSupplier(app, admin, 'owner@sup.ru', '7707083893');
-    const setup = (await sup.post('/api/auth/totp/setup').set('Origin', ORIGIN)).body;
+    const setup = (await sup.post('/api/auth/totp/setup').set('Origin', ORIGIN).send({ password: PASSWORD })).body;
     expect(setup.otpauthUrl).toMatch(/^otpauth:\/\/totp\//);
     expect((await sup.post('/api/auth/totp/enable').set('Origin', ORIGIN).send({ code: '000000' })).status).toBe(400);
     expect((await sup.post('/api/auth/totp/enable').set('Origin', ORIGIN).send({ code: totpCode(setup.secret) })).body.user.totpEnabled).toBe(true);

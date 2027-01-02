@@ -165,7 +165,7 @@ export class AdminSuppliersService {
         month: { goods: sales._sum.amountGoods ?? 0, commission: sales._sum.commission ?? 0, transferred: sales._sum.transferred ?? 0 },
       },
       members: s.members.map(({ role, user: u }) => ({
-        userId: u.id, email: u.email, role, lastActiveAt: accessOpen(u) ? u.lastActiveAt : null, twoFactor: Boolean(u.totpEnabledAt), blocked: Boolean(u.blockedAt), blockReason: u.blockReason,
+        userId: u.id, email: u.email, role, lastActiveAt: accessOpen(u) ? u.lastActiveAt : null, twoFactor: Boolean(u.totpEnabledAt), canResetCode: can.terms && Boolean(u.totpEnabledAt) && u.id !== admin.id, blocked: Boolean(u.blockedAt), blockReason: u.blockReason,
         /** Новый пароль ещё не задан: приглашение ещё действует, истекло или его не было — аккаунт завели раньше */
         invite: accessOpen(u) ? null : !u.tokens[0] ? ('none' as const) : !u.tokens[0].usedAt && u.tokens[0].expiresAt > now ? ('sent' as const) : ('expired' as const),
       })),
@@ -320,6 +320,12 @@ export class AdminSuppliersService {
     await this.limits.hit('supplier-invite', userId, 1, 60);
     await this.auth.sendSupplierInvite(m.user, m.supplier.legalName);
     await this.audit.log(admin.id, 'supplier.member.invite_resend', 'supplier', id, { email: m.user.email });
+    return this.card(id, admin);
+  }
+
+  async resetCode(id: string, userId: string, admin: User) {
+    if (!(await this.prisma.supplierMember.count({ where: { supplierId: id, userId } }))) throw new NotFoundException({ message: 'Сотрудник не найден' });
+    await this.auth.resetTwofa(userId, admin, id);
     return this.card(id, admin);
   }
 }

@@ -40,4 +40,6 @@ export const verifyEmailSchema = z.object({ token: z.string().min(20) });
 /** Принятие приглашения поставщика: установка пароля по ссылке из письма. */
 export const acceptInviteSchema = resetPasswordSchema;
 
+/** Включение кода входа: привязать вход к телефону может только тот, кто знает пароль */
+export const totpSetupSchema = z.object({ password: z.string().min(1, 'Введите пароль') });
 export const totpCodeSchema = z.object({ code: z.string().trim().regex(/^\d{6}$/, 'Введите 6 цифр из приложения') });

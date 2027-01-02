@@ -77,8 +77,8 @@ export const agent = (app: INestApplication) => request.agent(app.getHttpServer(
 export type Agent = ReturnType<typeof agent>;
 
 /**
- * Пользователь с сессией. Сотрудник админки по умолчанию создаётся с включённой 2FA и входит с кодом —
- * владельцу она обязательна, и без неё вся админка отвечает twofa_setup_required. { twofa: false } — без 2FA.
+ * Пользователь с сессией. Сотрудник админки по умолчанию создаётся с включённым кодом входа и входит с ним —
+ * владельцу он обязателен, и без него вся админка отвечает twofa_setup_required. { twofa: false } — без кода.
  */
 export async function makeUser(app: INestApplication, email: string, role: 'buyer' | 'admin' = 'buyer', opts: { twofa?: boolean } = {}) {
   const twofa = opts.twofa ?? role === 'admin';
@@ -90,6 +90,13 @@ export async function makeUser(app: INestApplication, email: string, role: 'buye
   const res = await a.post('/api/auth/login').set('Origin', ORIGIN).send({ email, password: PASSWORD, ...(totpSecret ? { totp: totpCode(totpSecret) } : {}) });
   if (res.status !== 200) throw new Error(`login ${email}: ${res.status}`);
   return a;
+}
+
+/** Включить код входа так же, как это делает страница «Профиль и безопасность»: пароль, ключ, код из приложения */
+export async function enableCode(a: Agent, password = PASSWORD) {
+  const { secret } = (await a.post('/api/auth/totp/setup').set('Origin', ORIGIN).send({ password }).expect(201)).body as { secret: string };
+  const { user } = (await a.post('/api/auth/totp/enable').set('Origin', ORIGIN).send({ code: totpCode(secret) }).expect(200)).body;
+  return { secret, user };
 }
 
 export const tokenFrom = (text: string) => /token=([\w-]+)/.exec(text)?.[1] ?? '';

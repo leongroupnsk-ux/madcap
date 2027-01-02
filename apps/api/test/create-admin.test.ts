@@ -24,7 +24,7 @@ describe('scripts/create-admin.ts', () => {
     const stranger = agent(app);
     await stranger.post('/api/auth/register').set('Origin', ORIGIN).send({ email: EMAIL, password: PASSWORD, passwordRepeat: PASSWORD, acceptTerms: true }).expect(201);
     if (confirmed) await agent(app).post('/api/auth/verify-email').set('Origin', ORIGIN).send({ token: tokenFrom(mails(app).filter((m) => m.to === EMAIL).at(-1)!.text) }).expect(204);
-    const { body } = await stranger.post('/api/auth/totp/setup').set('Origin', ORIGIN).send({});
+    const { body } = await stranger.post('/api/auth/totp/setup').set('Origin', ORIGIN).send({ password: PASSWORD });
     await stranger.post('/api/auth/totp/enable').set('Origin', ORIGIN).send({ code: totpCode(body.secret) });
     await agent(app).post('/api/auth/forgot-password').set('Origin', ORIGIN).send({ email: EMAIL }).expect(204);
     const link = tokenFrom(mails(app).at(-1)!.text);

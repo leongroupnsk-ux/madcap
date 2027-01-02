@@ -305,7 +305,7 @@ test.describe('админка', () => {
     ['сотрудники и настройки', '/admin/system'],
     ['шаблоны писем', '/admin/system/mail-templates'],
     ['шаблон письма', '/admin/system/mail-templates/order.paid'],
-    ['безопасность и 2FA', '/admin/security'],
+    ['профиль и безопасность', '/admin/security'],
   ];
   for (const [name, path] of PAGES) {
     test(`axe: ${name}`, async ({ page }) => {

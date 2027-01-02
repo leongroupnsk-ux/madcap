@@ -1,0 +1,66 @@
+/* Вход с кодом: общий блок для админки и кабинета поставщика */
+.box {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  outline: none;
+  font: 400 14px/20px var(--font-sans);
+  color: var(--c-text);
+}
+.box p,
+.box ol {
+  margin: 0;
+}
+.form {
+  display: grid;
+  gap: 14px;
+}
+.steps {
+  display: grid;
+  gap: 16px;
+  padding: 0;
+  list-style: none;
+}
+.steps li {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.qr {
+  display: block;
+  width: 232px;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-sm);
+}
+.qrPlace {
+  width: 232px;
+  max-width: 100%;
+  aspect-ratio: 1;
+}
+/* Ключ читают и вводят по четыре знака, а копируется он без пробелов */
+.key {
+  padding: 10px;
+  border-radius: var(--r-sm);
+  background: var(--c-bg);
+  font-size: 15px;
+  line-height: 24px;
+}
+.key span {
+  display: inline-block;
+  margin-right: 10px;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.link {
+  justify-self: start;
+  font-weight: 600;
+  color: var(--c-sale);
+}
+.muted {
+  color: var(--c-text-muted);
+}

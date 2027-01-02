@@ -7,7 +7,7 @@ import { StaffNotifications } from './StaffNotifications';
 
 export const metadata = { title: 'Профиль и безопасность' };
 
-/** Профиль сотрудника админки: роль, двухфакторная защита (обязательна для ролей из настроек безопасности) и письма-сигналы. */
+/** Профиль сотрудника админки: роль, вход с кодом (обязателен для ролей из настроек безопасности) и письма-сигналы. */
 export default async function AdminSecurityPage() {
   const user = await getSessionUserOrFail();
   if (!user) redirect('/login?next=/admin/security');
@@ -22,8 +22,8 @@ export default async function AdminSecurityPage() {
           </p>
         </div>
       </div>
-      <AdminSecurity enabled={Boolean(user.totpEnabled)} setupRequired={Boolean(user.twofaSetupRequired)} />
-      {/* До включения обязательной 2FA сервер закрывает и эти настройки */}
+      <AdminSecurity enabled={Boolean(user.totpEnabled)} required={Boolean(user.twofaRequired)} owner={(user.staffRole ?? 'owner') === 'owner'} />
+      {/* Пока обязательный код не включён, сервер закрывает и эти настройки */}
       {!user.twofaSetupRequired && <StaffNotifications />}
     </>
   );

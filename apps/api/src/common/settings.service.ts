@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { DEFAULT_CAPSULE_WEIGHTS, DEFAULT_SECURITY, DEFAULT_STOREFRONT, supportContacts, type CapsuleWeights, type PlatformSettings, type SecuritySettings, type StorefrontSettings, type SupportContacts, type SupportSettings } from '@aesculap/shared';
+import { DEFAULT_CAPSULE_WEIGHTS, DEFAULT_STOREFRONT, codeRoles, supportContacts, type CapsuleWeights, type PlatformSettings, type SecuritySettings, type StorefrontSettings, type SupportContacts, type SupportSettings } from '@aesculap/shared';
 import { config } from '../config';
 import { PrismaService } from './prisma.service';
 
@@ -37,14 +37,16 @@ export class SettingsService {
   }
 
   /**
-   * Безопасность админки: кому 2FA обязательна. Читается на каждом запросе к админке — поэтому кэш на 30 секунд
-   * (в процессе, который сохранил настройку, он сбрасывается сразу). Нет записи — действует DEFAULT_SECURITY (владелец).
+   * Безопасность админки: кому обязателен код входа. Читается на каждом запросе к админке — поэтому кэш на 30 секунд
+   * (в процессе, который сохранил настройку, он сбрасывается сразу). Денежные роли в списке всегда, что бы ни было сохранено.
    */
   async security(): Promise<SecuritySettings> {
     if (this.securityCache && this.securityCache.until > Date.now()) return this.securityCache.value;
     const row = await this.prisma.platformSetting.findUnique({ where: { key: 'security' } });
     const v = (row?.value as Partial<SecuritySettings> | undefined) ?? {};
-    const value: SecuritySettings = { require2faRoles: Array.isArray(v.require2faRoles) ? v.require2faRoles : DEFAULT_SECURITY.require2faRoles };
+    // Пустой список пишут только демо-данные на машине разработки (prisma/demo.ts): там код не спрашиваем ни у кого. На сервере он ничего не отключает
+    const off = !config.isProd && Array.isArray(v.require2faRoles) && !v.require2faRoles.length;
+    const value: SecuritySettings = { require2faRoles: off ? [] : codeRoles(v.require2faRoles ?? []) };
     this.securityCache = { value, until: Date.now() + 30_000 };
     return value;
   }

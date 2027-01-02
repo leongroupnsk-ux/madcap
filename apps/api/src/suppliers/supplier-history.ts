@@ -33,6 +33,7 @@ const HISTORY: Record<string, { title: string; text?: (d: Data) => string }> = {
   'supplier.member.invite': { title: 'Поставщик добавил сотрудника', text: (d) => `${str(d.email)}, ${MEMBER_ROLE_LABEL[d.role as SupplierMemberRole] ?? ''}` },
   'supplier.member.remove': { title: 'Поставщик удалил сотрудника' },
   'supplier.member.invite_resend': { title: 'Приглашение отправлено ещё раз', text: (d) => str(d.email) },
+  'auth.2fa.reset': { title: 'Сброшен код входа сотрудника', text: (d) => str(d.email) },
 };
 /** Только перемены у самого поставщика: загрузки фида и печать накладных вытеснили бы их из последних записей */
 export const HISTORY_ACTIONS = Object.keys(HISTORY);

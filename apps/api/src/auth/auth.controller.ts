@@ -4,6 +4,7 @@ import type { Request, Response } from 'express';
 import {
   acceptInviteSchema,
   totpCodeSchema,
+  totpSetupSchema,
   forgotPasswordSchema,
   loginSchema,
   registerSchema,
@@ -50,7 +51,7 @@ export class AuthController {
   async login(@Body(new ZodPipe(loginSchema)) body: LoginInput, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const user = await this.auth.login(body, req);
     await this.sessions.create(user, req, res);
-    // twofaSetupRequired — клиент сразу ведёт сотрудника на страницу включения 2FA
+    // twofaSetupRequired — клиент сразу ведёт сотрудника на страницу включения кода
     return { user: { ...publicUser(user), twofaSetupRequired: await this.auth.twofaSetupRequired(user) } };
   }
 
@@ -63,7 +64,7 @@ export class AuthController {
   @Get('me')
   @UseGuards(AuthGuard)
   async me(@CurrentUser() user: User) {
-    return { user: { ...publicUser(user), hasCapsule: await this.auth.hasCapsule(user.id), twofaSetupRequired: await this.auth.twofaSetupRequired(user) } };
+    return { user: { ...publicUser(user), hasCapsule: await this.auth.hasCapsule(user.id), twofaRequired: await this.auth.twofaRequired(user), twofaSetupRequired: await this.auth.twofaSetupRequired(user) } };
   }
 
   @Post('verify-email')
@@ -111,8 +112,8 @@ export class AuthController {
 
   @Post('totp/setup')
   @UseGuards(AuthGuard)
-  totpSetup(@CurrentUser() user: User) {
-    return this.auth.totpSetup(user);
+  totpSetup(@CurrentUser() user: User, @Body(new ZodPipe(totpSetupSchema)) body: { password: string }) {
+    return this.auth.totpSetup(user, body.password);
   }
 
   @Post('totp/enable')

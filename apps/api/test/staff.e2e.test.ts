@@ -2,7 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/common/prisma.service';
 import { SettingsService } from '../src/common/settings.service';
-import { ORIGIN, PASSWORD, agent, bootApp, mails, makeSupplier, makeUser, resetDb, tokenFrom, type Agent } from './helpers';
+import { ORIGIN, PASSWORD, agent, bootApp, enableCode, mails, makeSupplier, makeUser, resetDb, tokenFrom, type Agent } from './helpers';
 
 describe('админка: роли сотрудников, журнал, настройки платформы', () => {
   let app: INestApplication;
@@ -34,6 +34,9 @@ describe('админка: роли сотрудников, журнал, нас�
   it('роль ограничивает разделы; смена роли и отзыв доступа; владелец остаётся всегда', async () => {
     const support = await invite('support@example.ru', 'support');
     expect((await support.get('/api/auth/me')).body.user.staffRole).toBe('support');
+    // Поддержка работает с деньгами: до кода из приложения её разделы закрыты
+    expect((await support.get('/api/admin/orders')).body.code).toBe('twofa_setup_required');
+    await enableCode(support);
     expect((await support.get('/api/admin/orders')).status).toBe(200);
     expect((await support.get('/api/admin/users')).status).toBe(200);
     expect((await support.get('/api/admin/dictionaries')).status).toBe(403);
