@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { NOTIFY_EVENTS, SUPPORT_PHRASE, supportLine, type NotifyEvent } from '@aesculap/shared';
 import type { SupplierMemberRole, User } from '@prisma/client';
+import { accessOpen } from '../auth/access';
 import type { MailTemplateKey, MailVars } from '../common/mail-templates';
 import { MailTemplatesService } from '../common/mail-templates.service';
 import { PrismaService } from '../common/prisma.service';
@@ -61,7 +62,8 @@ export class NotificationsService {
         if (!p.mailed && (st?.email ?? true)) {
           await this.mail.later('supplier.notification', m.user.email, { title: p.title, body: p.body, link: url });
         }
-        if (st?.telegramChatId) await this.telegram.later(st.telegramChatId, [p.title, p.body, support && supportLine(support), url].filter(Boolean).join('\n'));
+        // Чат подключал тот, кто пользовался аккаунтом. Пока кабинет для него закрыт, это мог быть не владелец почты
+        if (st?.telegramChatId && accessOpen(m.user)) await this.telegram.later(st.telegramChatId, [p.title, p.body, support && supportLine(support), url].filter(Boolean).join('\n'));
       }
     } catch (e) {
       this.logger.error(`notify ${event}: ${(e as Error).message}`);

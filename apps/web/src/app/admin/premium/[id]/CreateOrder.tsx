@@ -94,8 +94,8 @@ export function CreateOrder({ leadId, onCreated }: { leadId: string; onCreated: 
           }),
         ),
       };
-      const r = await api<{ number: string; newAccount: boolean }>(`/admin/premium/${leadId}/order`, body);
-      setMsg({ tone: 'success', text: `Заказ № ${r.number} создан, ссылка на оплату отправлена на ${recipient.email}${r.newAccount ? '; создан аккаунт покупателя — ему ушло письмо «задайте пароль»' : ''}.` });
+      const r = await api<{ number: string; newAccount: boolean; newPassword: boolean }>(`/admin/premium/${leadId}/order`, body);
+      setMsg({ tone: 'success', text: `Заказ № ${r.number} создан, ссылка на оплату отправлена на ${recipient.email}${r.newAccount ? '; создан аккаунт покупателя — ему ушло письмо «задайте пароль»' : r.newPassword ? '; почта в аккаунте покупателя не подтверждена — ему ушло письмо «задайте пароль»' : ''}.` });
       onCreated();
     } catch (e) {
       if (isApiError(e)) {

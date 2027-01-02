@@ -1,4 +1,5 @@
 import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
+import { isIP } from 'node:net';
 import type { CaptchaGate } from './captcha.service';
 import { RedisService } from './redis.service';
 
@@ -7,6 +8,16 @@ const CAPTCHA_HARD_FACTOR = 4;
 
 /** Порог, после которого нужна капча: «чуть ниже» лимита (5 → 4, 10 → 8, 20 → 16, 3 → 2). */
 export const captchaThreshold = (limit: number) => Math.max(1, limit - Math.max(1, Math.floor(limit / 5)));
+
+/** Адрес для счётчика. IPv6 — сетью /64: её целиком выдают одному абоненту, и на каждую попытку у него нашёлся бы новый адрес */
+export function ipNet(ip: string): string {
+  if (isIP(ip) !== 6) return ip;
+  const v4 = /^::ffff:([\d.]+)$/i.exec(ip);
+  if (v4) return v4[1];
+  const [left, right] = ip.split('::').map((part) => (part ? part.split(':') : []));
+  const groups = right ? [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
+  return `${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')}::/64`;
+}
 
 /** Счётчик попыток в фиксированном окне. Ключи: rl:<действие>:<субъект>. Без Redis считаем в памяти процесса. */
 @Injectable()
@@ -41,9 +52,10 @@ export class RateLimitService {
    * Без капчи (или когда она выключена) — 429 после limit попыток, как раньше.
    * С включённой капчей: после порога captchaThreshold(limit) запрос проходит только с верным токеном
    * (иначе 429 + code captcha_required), а 429 без вариантов — лишь после limit × 4.
+   * subject — чьи попытки: адрес (считается через ipNet), почта, id.
    */
   async hit(action: string, subject: string, limit: number, windowSec: number, captcha?: CaptchaGate): Promise<void> {
-    const { count, ttl } = await this.count(`rl:${action}:${subject}`, windowSec);
+    const { count, ttl } = await this.count(`rl:${action}:${ipNet(subject)}`, windowSec);
     if (captcha?.enabled) {
       if (count <= captchaThreshold(limit)) return;
       if (count > limit * CAPTCHA_HARD_FACTOR) throw this.tooMany(ttl);
@@ -54,7 +66,7 @@ export class RateLimitService {
   }
 
   async reset(action: string, subject: string): Promise<void> {
-    const key = `rl:${action}:${subject}`;
+    const key = `rl:${action}:${ipNet(subject)}`;
     this.memory.delete(key);
     await this.redis.soft((c) => c.del(key));
   }

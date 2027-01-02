@@ -2,25 +2,19 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
 import { loginSchema } from '@aesculap/shared';
-import { AuthField } from '@/components/auth/AuthField';
+import { AuthField, CodeField } from '@/components/auth/AuthField';
 import a from '@/components/auth/auth.module.css';
+import { LoginLimited } from '@/components/auth/LoginLimited';
 import { useForm } from '@/components/auth/useForm';
 import s from '@/components/supplier/public.module.css';
 import { Alert, Button } from '@/components/ui';
-import { api, isApiError } from '@/lib/api';
+import { api } from '@/lib/api';
 
 export function SupplierLoginForm() {
   const router = useRouter();
-  const [needTotp, setNeedTotp] = useState(false);
-  const { errors, formError, pending, submit, captcha } = useForm(loginSchema, async (data, { headers }) => {
-    try {
-      await api('/auth/login', data, undefined, headers);
-    } catch (e) {
-      if (isApiError(e) && e.code === 'totp_required') setNeedTotp(true);
-      throw e;
-    }
+  const { errors, formError, limited, needCode, pending, submit, captcha } = useForm(loginSchema, async (data, { headers }) => {
+    await api('/auth/login', data, undefined, headers);
     router.replace('/supplier');
     router.refresh();
   });
@@ -32,17 +26,19 @@ export function SupplierLoginForm() {
       onSubmit={(e) => {
         e.preventDefault();
         const f = new FormData(e.currentTarget);
-        void submit({ email: f.get('email'), password: f.get('password'), totp: needTotp ? f.get('totp') : undefined });
+        void submit({ email: f.get('email'), password: f.get('password'), totp: needCode ? f.get('totp') : undefined });
       }}
     >
       {formError && (
         <div className={a.formAlert}>
-          <Alert tone="error">{formError}</Alert>
+          <Alert tone="error">
+            {formError} {limited && <LoginLimited />}
+          </Alert>
         </div>
       )}
       <AuthField label="Email" name="email" type="email" autoComplete="email" placeholder="name@example.ru" error={errors.email} />
       <AuthField label="Пароль" name="password" type="password" autoComplete="current-password" placeholder="••••••••" error={errors.password} />
-      {needTotp && <AuthField label="Код из приложения" name="totp" inputMode="numeric" autoComplete="one-time-code" placeholder="6 цифр" error={errors.totp} autoFocus />}
+      {needCode && <CodeField error={errors.totp} />}
       {captcha}
       <Link href="/reset-password" className={a.forgot}>
         Забыли пароль?

@@ -88,17 +88,18 @@ export class PremiumOrderService {
   /**
    * Покупатель заказа: у заявки есть аккаунт — он; иначе находим покупателя по email или создаём без пароля
    * (согласие на обработку ПДн дано в форме заявки — пишем его с IP заявки) и шлём письмо «задайте пароль».
+   * undo есть там, где пароль предстоит задать: письмо об этом уходит с заказом, а если заказ не создался, возвращаем, как было.
    */
-  private async customer(l: PremiumLead & { user: User | null }, email: string, phone: string) {
+  private async customer(l: PremiumLead & { user: User | null }, email: string, phone: string): Promise<{ user: User; created: boolean; undo: (() => Promise<unknown>) | null }> {
     if (l.user && !l.user.deletedAt) {
       if (l.user.blockedAt) throw new BadRequestException({ message: 'Аккаунт покупателя заблокирован' });
-      return { user: l.user, created: false };
+      return { user: l.user, created: false, undo: null };
     }
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) {
       if (existing.deletedAt || existing.blockedAt) throw new BadRequestException({ message: 'Аккаунт с этим email удалён или заблокирован', errors: { email: 'Недоступен' } });
       if (existing.role !== 'buyer') throw new ConflictException({ message: 'Этот email у сотрудника или поставщика — укажите личный email покупателя', errors: { email: 'Не покупатель' } });
-      return { user: existing, created: false };
+      return { user: existing, created: false, undo: existing.emailVerifiedAt ? null : await this.closeUnconfirmed(existing) };
     }
     const user = await this.prisma.user.create({
       data: {
@@ -106,7 +107,20 @@ export class PremiumOrderService {
         consents: { create: [{ type: 'pdn', version: await this.legal.consentVersion('pdn'), ip: l.ip }] },
       },
     });
-    return { user, created: true };
+    return { user, created: true, undo: () => this.prisma.user.delete({ where: { id: user.id } }) };
+  }
+
+  /**
+   * Почту в аккаунте никто не подтвердил: завести его мог кто угодно, а в заказе — имя, телефон и адрес получателя. Прежние
+   * пароль и входы закрываем ещё до заказа, дальше — как с новым покупателем: пароль задаст владелец почты по ссылке из письма.
+   */
+  private async closeUnconfirmed({ id, passwordHash: before }: User) {
+    const passwordHash = await argon2.hash(newToken());
+    const { count } = await this.prisma.user.updateMany({ where: { id, emailVerifiedAt: null }, data: { passwordHash } });
+    // Почту подтвердили только что
+    if (!count) return null;
+    await this.prisma.session.deleteMany({ where: { userId: id } });
+    return () => this.prisma.user.updateMany({ where: { id, passwordHash }, data: { passwordHash: before } });
   }
 
   async create(id: string, input: PremiumOrderInput, staff: User) {
@@ -118,7 +132,7 @@ export class PremiumOrderService {
     const ids = [...new Set(input.variantIds)];
     if (ids.some((v) => !allowed.has(v))) throw new BadRequestException({ message: 'В заказ можно добавить только вещи из капсулы заявки' });
 
-    const { user, created } = await this.customer(l, input.recipient.email, input.recipient.phone);
+    const { user, created, undo } = await this.customer(l, input.recipient.email, input.recipient.phone);
     let order: Awaited<ReturnType<OrdersService['create']>>;
     try {
       order = await this.orders.create(
@@ -128,8 +142,8 @@ export class PremiumOrderService {
         { keepCart: true, payMinutes: PREMIUM_PAY_HOURS * 60 },
       );
     } catch (e) {
-      // Заказ не создался (наличие, доставка) — только что созданный аккаунт без заказа не оставляем
-      if (created) await this.prisma.user.delete({ where: { id: user.id } }).catch(() => undefined);
+      // Заказ не создался (наличие, доставка) — только что созданный аккаунт без заказа не оставляем, прежний пароль возвращаем
+      await undo?.().catch(() => undefined);
       throw e;
     }
     // Заявку занимает первый успешный заказ; параллельный второй отменяется с возвратом резерва
@@ -138,10 +152,10 @@ export class PremiumOrderService {
       await this.orders.cancelUnpaid(order.id, 'Дубль заказа по премиум-заявке');
       throw new ConflictException({ message: 'По заявке уже создан заказ — обновите страницу' });
     }
-    await this.audit.log(staff.id, 'premium.lead.order', 'premium_lead', id, { orderNumber: order.number, userId: user.id, newAccount: created, items: ids.length });
+    await this.audit.log(staff.id, 'premium.lead.order', 'premium_lead', id, { orderNumber: order.number, userId: user.id, newAccount: created, newPassword: Boolean(undo), items: ids.length });
     await this.sendLink(order.number, order.confirmationUrl);
-    if (created) await this.auth.sendAccountSetup(user, input.recipient.name, order.number).catch((e: Error) => this.logger.warn(`Письмо «задайте пароль» ${user.id}: ${e.message}`));
-    return { number: order.number, confirmationUrl: order.confirmationUrl, newAccount: created };
+    if (undo) await this.auth.sendAccountSetup(user, input.recipient.name, order.number).catch((e: Error) => this.logger.warn(`Письмо «задайте пароль» ${user.id}: ${e.message}`));
+    return { number: order.number, confirmationUrl: order.confirmationUrl, newAccount: created, newPassword: Boolean(undo) };
   }
 
   /** Повторная ссылка на оплату: платёж мог истечь в платёжке раньше резерва */

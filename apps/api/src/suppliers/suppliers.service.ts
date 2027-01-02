@@ -147,7 +147,11 @@ export class SuppliersService {
     const member = await this.prisma.supplierMember.findUnique({ where: { supplierId_userId: { supplierId: supplier.id, userId } } });
     if (!member) throw new NotFoundException();
     if (member.role === 'owner') throw new BadRequestException({ message: 'Владельца удалить нельзя' });
-    await this.prisma.supplierMember.delete({ where: { supplierId_userId: { supplierId: supplier.id, userId } } });
+    await this.prisma.$transaction([
+      this.prisma.supplierMember.delete({ where: { supplierId_userId: { supplierId: supplier.id, userId } } }),
+      // Добавят снова — прежние Telegram и выключенные события не должны вернуться сами: рабочая почта могла перейти другому
+      this.prisma.notificationSetting.deleteMany({ where: { supplierId: supplier.id, userId } }),
+    ]);
     await this.audit.log(actor.id, 'supplier.member.remove', 'supplier', supplier.id, { userId });
     return this.members(supplier.id);
   }

@@ -9,6 +9,7 @@ export function ConfirmMailbox({ email }: { email?: string }) {
       <p style={{ overflowWrap: 'anywhere', margin: '0 0 24px' }}>
         Доступ откроется, когда вы зададите новый пароль по ссылке из письма. Мы отправим её на {email ?? 'почту этого аккаунта'}. Потом вернитесь на эту страницу.
       </p>
+      <p style={{ margin: '0 0 24px' }}>Вход с кодом, Telegram для уведомлений и ключи API, если вы их уже подключали, понадобится подключить заново.</p>
       <ButtonLink href="/reset-password">Получить ссылку</ButtonLink>
       <SupportHint style={{ marginTop: 24 }}>Письмо не приходит? Напишите в поддержку.</SupportHint>
     </div>

@@ -1,18 +1,20 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { AuthTokenType, Prisma, type User } from '@prisma/client';
 import * as argon2 from 'argon2';
-import { twofaSetupRequired, type LoginInput, type RegisterInput } from '@aesculap/shared';
+import type { Request } from 'express';
+import { twofaSetupRequired, type LoginInput, type NewPasswordInput, type RegisterInput } from '@aesculap/shared';
 import { AuditService } from '../common/audit.service';
 import { SettingsService } from '../common/settings.service';
 import { LegalService } from '../common/legal.service';
 import { PrismaService } from '../common/prisma.service';
 import { MailTemplatesService } from '../common/mail-templates.service';
-import { CaptchaService } from '../common/captcha.service';
-import { RateLimitService } from '../common/rate-limit.service';
+import { CaptchaService, captchaToken } from '../common/captcha.service';
+import { RateLimitService, ipNet } from '../common/rate-limit.service';
 import { newToken, sha256 } from '../common/crypto';
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp';
 import { config } from '../config';
-import { accessOpen } from './access';
+import { accessOpen, closeLogins, forgetStranger } from './access';
+import { knownBrowser } from './known-browser';
 
 // Хэш-заглушка: проверка пароля идёт и для несуществующего email, чтобы время ответа не выдавало аккаунт.
 let dummyHash: Promise<string> | undefined;
@@ -20,6 +22,13 @@ const getDummyHash = () => (dummyHash ??= argon2.hash('timing-equalizer', { type
 
 /** Заблокированному — и при входе, и при новом пароле: без этого он получил бы сессию, которую сайт тут же не примет */
 const accountBlocked = () => new ForbiddenException({ message: 'Аккаунт заблокирован. Напишите в поддержку.', code: 'blocked' });
+
+const ipOf = (req: Request) => req.ip ?? 'unknown';
+/** Чьи это попытки: браузера, из которого в аккаунт уже входили, или незнакомого — по адресу */
+const attemptBy = (email: string, browser: string | null, ip: string) => `${email}:${browser ?? ipNet(ip)}`;
+
+/** Счётчик попыток — аргументы RateLimitService.hit */
+type Limit = readonly [action: string, subject: string, max: number, windowSec: number];
 
 export const publicUser = (u: User) => ({
   id: u.id,
@@ -50,8 +59,9 @@ export class AuthService {
     return twofaSetupRequired({ role: user.role, staffRole: user.staffRole, totpEnabled: Boolean(user.totpEnabledAt) }, await this.settings.security());
   }
 
-  async register(input: RegisterInput, ip: string, captchaToken?: string): Promise<User> {
-    await this.limits.hit('register', ip, 10, 3600, this.captcha.gate(captchaToken, ip));
+  async register(input: RegisterInput, req: Request): Promise<User> {
+    const ip = ipOf(req);
+    await this.limits.hit('register', ip, 10, 3600, this.captcha.gate(captchaToken(req), ip));
     const taken = () => new ConflictException({ message: 'Аккаунт с таким email уже есть', errors: { email: 'Аккаунт с таким email уже есть' } });
     if (await this.prisma.user.findUnique({ where: { email: input.email } })) throw taken();
 
@@ -75,26 +85,40 @@ export class AuthService {
     return user;
   }
 
-  async login(input: LoginInput, ip: string, captchaToken?: string): Promise<User> {
-    // Один «шлюз» на оба счётчика: токен капчи одноразовый и проверяется один раз
-    const captcha = this.captcha.gate(captchaToken, ip);
+  /**
+   * Чужие попытки не закрывают вход владельцу. Браузер, из которого в аккаунт уже входили, считаем отдельно от всех; остальные —
+   * по адресу, а все вместе — с бóльшим пределом, который знакомого браузера не касается. Считаем по почте из запроса, есть
+   * такой аккаунт или нет: отказ об этом не говорит.
+   */
+  async login(input: LoginInput, req: Request): Promise<User> {
+    const ip = ipOf(req);
+    // Один «шлюз» на все счётчики: токен капчи одноразовый и проверяется один раз
+    const captcha = this.captcha.gate(captchaToken(req), ip);
     await this.limits.hit('login-ip', ip, 20, 900, captcha);
-    await this.limits.hit('login', input.email, 5, 900, captcha);
     const user = await this.prisma.user.findUnique({ where: { email: input.email } });
+    const browser = knownBrowser(req, user);
+    const who = attemptBy(input.email, browser, ip);
+    await this.limits.hit('login', who, 5, 900, captcha);
+    if (!browser) await this.limits.hit('login-all', input.email, 30, 900, captcha);
     const ok = await argon2.verify(user?.passwordHash ?? (await getDummyHash()), input.password).catch(() => false);
     if (!user || !ok || user.deletedAt) throw new UnauthorizedException({ message: 'Неверный email или пароль' });
     // О блокировке говорим только после верного пароля — иначе это раскрывало бы наличие аккаунта.
     if (user.blockedAt) throw accountBlocked();
-    if (user.totpEnabledAt && user.totpSecret) {
-      // Пароль верный, нужен второй фактор: клиент показывает поле кода.
-      if (!input.totp) throw new UnauthorizedException({ message: 'Введите код из приложения-аутентификатора', code: 'totp_required' });
-      if (!verifyTotp(user.totpSecret, input.totp)) {
-        throw new UnauthorizedException({ message: 'Неверный код подтверждения', code: 'totp_required', errors: { totp: 'Неверный код' } });
-      }
-    }
-    await this.limits.reset('login', input.email);
-    await this.prisma.user.update({ where: { id: user.id }, data: { lastActiveAt: new Date() } });
+    await this.limits.reset('login', who);
+    if (!browser) await this.limits.reset('login-all', input.email);
+    // Пароль уже верный — дальше подбирали бы только код. Незнакомым браузерам — один счётчик на всех: адресов у подбирающего может быть много
+    await this.checkCode(user, input.totp, 'Введите код из приложения', browser ? ['login-code', who, 5, 900] : ['login-code', user.id, 10, 3600]);
     return user;
+  }
+
+  /** Код входа, если он включён. Попытка считается до проверки: одновременные запросы не проверят больше кодов, чем разрешено */
+  private async checkCode(user: User, code: string | undefined, ask: string, limit: Limit) {
+    if (!user.totpEnabledAt || !user.totpSecret) return;
+    // По totp_required форма показывает поле кода, введённое раньше остаётся
+    if (!code) throw new UnauthorizedException({ message: ask, code: 'totp_required' });
+    await this.limits.hit(...limit);
+    if (!verifyTotp(user.totpSecret, code)) throw new UnauthorizedException({ message: 'Неверный код', code: 'totp_required', errors: { totp: 'Неверный код' } });
+    await this.limits.reset(limit[0], limit[1]);
   }
 
   async hasCapsule(userId: string): Promise<boolean> {
@@ -143,32 +167,47 @@ export class AuthService {
     await this.mail.later('auth.password_reset', user.email, { link: `${config.webOrigin}/reset-password?token=${token}`, minutes: config.tokens.passwordResetMinutes });
   }
 
-  /** Ответ одинаковый для существующего и несуществующего email (ТЗ §4.7). */
-  async forgotPassword(email: string, ip: string, captchaToken?: string): Promise<void> {
-    const captcha = this.captcha.gate(captchaToken, ip);
+  /**
+   * Ответ одинаковый для существующего и несуществующего email (ТЗ §4.7). Общий предел — чтобы чужую почту не завалили
+   * письмами. Владелец и за ним без ссылки не остаётся: ссылки из уже отправленных писем действуют (issueToken).
+   */
+  async forgotPassword(email: string, req: Request): Promise<void> {
+    const ip = ipOf(req);
+    const captcha = this.captcha.gate(captchaToken(req), ip);
     await this.limits.hit('forgot-ip', ip, 10, 3600, captcha);
-    await this.limits.hit('forgot', email, 3, 3600, captcha);
     const user = await this.prisma.user.findUnique({ where: { email } });
+    const browser = knownBrowser(req, user);
+    await this.limits.hit('forgot', attemptBy(email, browser, ip), 3, 3600, captcha);
+    await this.limits.hit(browser ? 'forgot-known' : 'forgot-all', email, 10, 3600, captcha);
     if (user && !user.deletedAt) await this.sendPasswordLink(user);
   }
 
   /** Новый пароль; все сессии пользователя закрываются. Возвращает пользователя для автовхода. */
-  resetPassword(token: string, password: string): Promise<User> {
-    return this.setPassword(token, 'password_reset', password);
+  resetPassword(input: NewPasswordInput): Promise<User> {
+    return this.setPassword(input, 'password_reset');
   }
 
-  /** Пароль по ссылке из письма; прежние сессии закрываются. Заблокированному — отказ, и транзакция откатывается: прежними остаются и пароль, и ссылка */
-  private setPassword(token: string, type: AuthTokenType, password: string): Promise<User> {
+  /**
+   * Пароль по ссылке из письма; прежние сессии и остальные ссылки закрываются. Включён код входа — спрашиваем и его: почта
+   * код не заменяет. Отказ (заблокирован, нет верного кода) откатывает транзакцию: прежними остаются и пароль, и ссылка.
+   * Сначала всегда ссылка: без годной об аккаунте не узнать ничего.
+   */
+  private setPassword({ token, password, totp }: NewPasswordInput, type: AuthTokenType): Promise<User> {
     return this.prisma.$transaction(async (tx) => {
+      // Строка аккаунта занята до конца: из двух ссылок, открытых одновременно, пароль задаст одна, и она погасит другую
+      await tx.$queryRaw`SELECT u.id FROM users u JOIN auth_tokens t ON t."userId" = u.id WHERE t."tokenHash" = ${sha256(token)} FOR UPDATE OF u`;
       const { userId } = await this.consumeToken(token, type, tx);
-      const before = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { emailVerifiedAt: true, accessPendingAt: true } });
+      const before = await tx.user.findUniqueOrThrow({ where: { id: userId } });
+      if (before.blockedAt) throw accountBlocked();
+      const open = accessOpen(before);
+      if (open) await this.checkCode(before, totp, 'Пароль ещё не сохранён: введите код из приложения', ['reset-code', userId, 5, 900]);
       const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
-      const { count } = await tx.user.updateMany({ where: { id: userId, blockedAt: null }, data: { passwordHash, emailVerifiedAt: new Date(), accessPendingAt: null } });
-      if (!count) throw accountBlocked();
-      // До этого пароля аккаунтом мог пользоваться не владелец почты: с чужим кодом входа настоящий в него не вошёл бы
-      if (!accessOpen(before)) await tx.user.update({ where: { id: userId }, data: { totpSecret: null, totpEnabledAt: null } });
-      await tx.session.deleteMany({ where: { userId } });
-      return tx.user.findUniqueOrThrow({ where: { id: userId } });
+      if (!open) {
+        // Ключи API кабинета — тоже вход: их создавал тот, кто пользовался аккаунтом раньше
+        const keys = await tx.partnerApiKey.updateManyAndReturn({ where: { createdById: userId, revokedAt: null }, data: { revokedAt: new Date() } });
+        for (const k of keys) await this.audit.record(tx, userId, 'partner_key.revoke', 'partner_api_key', k.id, { supplierId: k.supplierId });
+      }
+      return tx.user.update({ where: { id: userId }, data: { passwordHash, emailVerifiedAt: new Date(), accessPendingAt: null, ...(open ? closeLogins() : forgetStranger()) } });
     });
   }
 
@@ -179,8 +218,8 @@ export class AuthService {
   }
 
   /**
-   * Аккаунт, созданный менеджером для заказа из премиум-заявки: пароль никто не знает, покупатель задаёт его
-   * по ссылке (механизм сброса пароля, 7 дней — как у приглашения сотрудника). Email подтверждается при установке пароля.
+   * Аккаунт для заказа из премиум-заявки — созданный менеджером или с неподтверждённой почтой: пароль никто не знает, покупатель
+   * задаёт его по ссылке (механизм сброса пароля, 7 дней — как у приглашения сотрудника). Email подтверждается при установке пароля.
    */
   async sendAccountSetup(user: User, name: string, orderNumber: string): Promise<void> {
     const token = await this.issueToken(user.id, 'password_reset', 7 * 24 * 60);
@@ -193,8 +232,8 @@ export class AuthService {
     await this.mail.later('supplier.invite', user.email, { 'supplier.name': supplierName, link: `${config.webOrigin}/supplier/invite?token=${token}` });
   }
 
-  acceptInvite(token: string, password: string): Promise<User> {
-    return this.setPassword(token, 'supplier_invite', password);
+  acceptInvite(input: NewPasswordInput): Promise<User> {
+    return this.setPassword(input, 'supplier_invite');
   }
 
   /** Шаг 1 включения 2FA: секрет сохраняется, но не активен до подтверждения кодом. */
@@ -229,9 +268,11 @@ export class AuthService {
     return updated;
   }
 
+  /**
+   * Прежние ссылки новая не отменяет: письмо, пришедшее минуту назад, могли уже открыть, а новое — запросить посторонний.
+   * Сколько их живёт сразу, ограничивают лимиты запросов и срок ссылки; новый пароль гасит все (closeLogins).
+   */
   private async issueToken(userId: string, type: AuthTokenType, ttlMinutes: number): Promise<string> {
-    // Новый токен отменяет прежние неиспользованные того же типа.
-    await this.prisma.authToken.updateMany({ where: { userId, type, usedAt: null }, data: { usedAt: new Date() } });
     const token = newToken();
     await this.prisma.authToken.create({
       data: { userId, type, tokenHash: sha256(token), expiresAt: new Date(Date.now() + ttlMinutes * 60_000) },

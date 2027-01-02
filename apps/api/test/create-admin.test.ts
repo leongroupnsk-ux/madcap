@@ -20,16 +20,19 @@ describe('scripts/create-admin.ts', () => {
   afterAll(() => app.close());
   beforeEach(() => resetDb(app));
 
-  it.each([['не подтверждена', false], ['подтверждена', true]])('аккаунт уже был, почта %s: прежние пароль, вход и код не действуют, новый пароль открывает админку', async (_, confirmed) => {
+  it.each([['не подтверждена', false], ['подтверждена', true]])('аккаунт уже был, почта %s: прежние пароль, вход, код и ссылки из писем не действуют, новый пароль открывает админку', async (_, confirmed) => {
     const stranger = agent(app);
     await stranger.post('/api/auth/register').set('Origin', ORIGIN).send({ email: EMAIL, password: PASSWORD, passwordRepeat: PASSWORD, acceptTerms: true }).expect(201);
     if (confirmed) await agent(app).post('/api/auth/verify-email').set('Origin', ORIGIN).send({ token: tokenFrom(mails(app).filter((m) => m.to === EMAIL).at(-1)!.text) }).expect(204);
     const { body } = await stranger.post('/api/auth/totp/setup').set('Origin', ORIGIN).send({});
     await stranger.post('/api/auth/totp/enable').set('Origin', ORIGIN).send({ code: totpCode(body.secret) });
+    await agent(app).post('/api/auth/forgot-password').set('Origin', ORIGIN).send({ email: EMAIL }).expect(204);
+    const link = tokenFrom(mails(app).at(-1)!.text);
 
     const password = passwordFrom(run());
     expect((await stranger.get('/api/auth/me')).status).toBe(401);
     expect((await signIn(PASSWORD)).status).toBe(401);
+    expect((await agent(app).post('/api/auth/reset-password').set('Origin', ORIGIN).send({ token: link, password: PASSWORD, passwordRepeat: PASSWORD })).status).toBe(400);
     expect((await signIn(password)).body.user).toMatchObject({ role: 'admin', accessOpen: true, totpEnabled: false });
   });
 

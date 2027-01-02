@@ -134,6 +134,40 @@ describe('премиум-заявка → заказ одной кнопкой',
     expect(mails(app).some((m) => m.subject.startsWith('Ваш аккаунт'))).toBe(false);
   });
 
+  it('аккаунт на эту почту уже есть, но она не подтверждена: заказ откроется только после нового пароля по ссылке из письма', async () => {
+    const before = agent(app);
+    const email = 'anna@example.ru';
+    await before.post('/api/auth/register').set('Origin', ORIGIN).send({ email, password: PASSWORD, passwordRepeat: PASSWORD, acceptTerms: true }).expect(201);
+    const l = await lead();
+    const order = (data: object) => admin.post(`/api/admin/premium/${l.id}/order`).set('Origin', ORIGIN).send(data);
+    const signIn = (password: string) => agent(app).post('/api/auth/login').set('Origin', ORIGIN).send({ email, password });
+
+    // Заказ не создался — прежний пароль снова действует, письма нет
+    await prisma.productVariant.update({ where: { id: vPants }, data: { stock: 0 } });
+    expect((await order(body(email))).status).toBe(409);
+    await signIn(PASSWORD).expect(200);
+    expect(mails(app).some((m) => m.subject.startsWith('Ваш аккаунт'))).toBe(false);
+
+    const res = await order(body(email, [vTop, vGown]));
+    expect([res.status, res.body]).toEqual([201, expect.objectContaining({ newAccount: false, newPassword: true })]);
+    expect((await before.get(`/api/orders/${res.body.number}`)).status).toBe(401);
+    expect((await signIn(PASSWORD)).status).toBe(401);
+    const setup = mails(app).find((m) => m.to === email && m.subject.startsWith('Ваш аккаунт'))!;
+    expect(setup.text).toContain('прежний пароль больше не действует');
+    const buyer = agent(app);
+    await buyer.post('/api/auth/reset-password').set('Origin', ORIGIN).send({ token: tokenFrom(setup.text), password: 'another-horse-2', passwordRepeat: 'another-horse-2' }).expect(200);
+    expect((await buyer.get(`/api/orders/${res.body.number}`)).body.status).toBe('pending_payment');
+  });
+
+  it('почта подтверждена: заказ ложится в аккаунт покупателя, вход и пароль прежние', async () => {
+    const buyer = await makeUser(app, 'anna@example.ru');
+    const l = await lead();
+    const res = await admin.post(`/api/admin/premium/${l.id}/order`).set('Origin', ORIGIN).send(body('anna@example.ru'));
+    expect([res.status, res.body]).toEqual([201, expect.objectContaining({ newAccount: false, newPassword: false })]);
+    expect((await buyer.get(`/api/orders/${res.body.number}`)).body.status).toBe('pending_payment');
+    expect(mails(app).some((m) => m.subject.startsWith('Ваш аккаунт'))).toBe(false);
+  });
+
   it('проверки: товар закончился — 409 и аккаунт не создаётся; чужой вариант, email сотрудника, доступ', async () => {
     const l = await lead();
     await prisma.productVariant.update({ where: { id: vPants }, data: { stock: 0 } });
