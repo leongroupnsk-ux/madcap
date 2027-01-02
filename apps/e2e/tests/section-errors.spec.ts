@@ -161,6 +161,10 @@ test('выплаты: под новыми датами нет строк пре�
       return answered;
     };
   };
+  // Код сервер мог уже принять, второй раз он не подойдёт: его вводят заново, остальное осталось в полях
+  await expect(dialog.getByLabel('Код из приложения')).toHaveValue('');
+  await expect(dialog.getByLabel('Расчётный счёт')).toHaveValue('40702810900000000001');
+  await fill();
   const fail = await details(500);
   await dialog.getByRole('button', { name: 'Отправить на проверку' }).click();
   await page.keyboard.press('Escape');
