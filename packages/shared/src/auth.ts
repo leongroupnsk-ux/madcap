@@ -39,4 +39,6 @@ export const acceptInviteSchema = z
   .object({ token: z.string().min(20), password: passwordSchema, passwordRepeat: z.string() })
   .refine((v) => v.password === v.passwordRepeat, { path: ['passwordRepeat'], message: 'Пароли не совпадают' });
 
+/** Включение кода входа: привязать вход к телефону может только тот, кто знает пароль */
+export const totpSetupSchema = z.object({ password: z.string().min(1, 'Введите пароль') });
 export const totpCodeSchema = z.object({ code: z.string().trim().regex(/^\d{6}$/, 'Введите 6 цифр из приложения') });

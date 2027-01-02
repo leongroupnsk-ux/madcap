@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { Badge } from '@/components/admin/Badge';
+import { ResetCodeModal } from '@/components/admin/ResetCodeModal';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
 import { api, errorText, isApiError } from '@/lib/api';
@@ -97,7 +98,7 @@ export default function AdminSupplierPage() {
               {tell('requisites')}
             </section>
             {card.payout && <Payout key={card.payout.requestedAt} card={card} payout={card.payout} run={run('payout')} said={tell('payout')} />}
-            <Members card={card} run={run('members')} said={tell('members')} />
+            <Members card={card} run={run('members')} done={(text) => saved('members', text)} said={tell('members')} />
             {card.history && (
               <section className={s.panel} aria-labelledby="sup-history">
                 <h2 id="sup-history">История</h2>
@@ -300,8 +301,9 @@ function Payout({ card, payout, run, said }: { card: Card; payout: NonNullable<C
   );
 }
 
-function Members({ card, run, said }: { card: Card; run: Run; said: React.ReactNode }) {
+function Members({ card, run, done, said }: { card: Card; run: Run; done: (text: string) => (next: Card) => void; said: React.ReactNode }) {
   const [busy, setBusy] = useState<string | null>(null);
+  const [reset, setReset] = useState<Card['members'][number] | null>(null);
   return (
     <section className={s.panel} aria-labelledby="sup-members">
       <h2 id="sup-members">Сотрудники кабинета</h2>
@@ -342,10 +344,26 @@ function Members({ card, run, said }: { card: Card; run: Run; said: React.ReactN
                 Отправить приглашение ещё раз
               </Button>
             )}
+            {m.canResetCode && (
+              <Button variant="outline" aria-label={`Сбросить код входа: ${m.email}`} onClick={() => setReset(m)}>
+                Сбросить код входа
+              </Button>
+            )}
           </li>
         ))}
       </ul>
       {said}
+      {reset && (
+        <ResetCodeModal<Card>
+          path={`/admin/suppliers/${card.id}/members/${reset.userId}/reset-code`}
+          email={reset.email}
+          onClose={() => setReset(null)}
+          onDone={(next) => {
+            setReset(null);
+            done(`Код входа сброшен: ${reset.email}`)(next);
+          }}
+        />
+      )}
     </section>
   );
 }

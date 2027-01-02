@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 
 /**
  * Только для админки: передаёт адрес страницы в серверный layout (заголовки x-pathname и x-search). По нему layout
- * возвращает сотрудника после входа туда, куда вела ссылка из письма, и решает, вести ли его без обязательной 2FA на /admin/security.
+ * возвращает сотрудника после входа туда, куда вела ссылка из письма, и решает, вести ли его без обязательного кода входа на /admin/security.
  */
 export function middleware(req: NextRequest) {
   const headers = new Headers(req.headers);

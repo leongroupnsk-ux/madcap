@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { JobsService } from '../src/common/jobs.service';
 import { NewsletterService } from '../src/newsletter/newsletter.service';
 import { PrismaService } from '../src/common/prisma.service';
-import { PASSWORD, ORIGIN, agent, bootApp, mails, makeSupplier, makeUser, resetDb, tokenFrom, type Agent } from './helpers';
+import { PASSWORD, ORIGIN, agent, bootApp, enableCode, mails, makeSupplier, makeUser, resetDb, tokenFrom, type Agent } from './helpers';
 
 const DAY = 86400000;
 const iso = (ms: number) => new Date(Date.now() + ms).toISOString();
@@ -214,7 +214,9 @@ describe('рассылка покупателям по акции (ТЗ §7.7, �
 
     await buyer('editor@example.ru', { role: 'admin', marketing: false });
     await prisma.user.update({ where: { email: 'editor@example.ru' }, data: { staffRole: 'editor' } });
-    expect((await start(await login('editor@example.ru'))).status).toBe(200);
+    const editor = await login('editor@example.ru');
+    await enableCode(editor);
+    expect((await start(editor)).status).toBe(200);
     expect(letters()).toHaveLength(1);
   });
 });

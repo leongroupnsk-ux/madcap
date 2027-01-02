@@ -1,14 +1,15 @@
 'use client';
 
-import { STAFF_AREAS, STAFF_ROLES, platformSettingsSchema, type PlatformSettings, type SecuritySettings, type StaffRoleId, dateTimeRu } from '@aesculap/shared';
+import { MONEY_ROLES, STAFF_AREAS, STAFF_ROLES, moneyAreas, platformSettingsSchema, type PlatformSettings, type SecuritySettings, type StaffRoleId, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
+import { ResetCodeModal } from '@/components/admin/ResetCodeModal';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip, Field } from '@/components/ui';
 import { api, errorText, isApiError } from '@/lib/api';
 import { SupportSettings } from './SupportSettings';
 
-type Staff = { id: string; email: string; staffRole: StaffRoleId; activated: boolean; lastActiveAt: string; blocked: boolean; twoFactor: boolean };
+type Staff = { id: string; email: string; staffRole: StaffRoleId; activated: boolean; lastActiveAt: string; blocked: boolean; twoFactor: boolean; canResetCode: boolean };
 type Log = { id: string; at: string; actor: string; action: string; entity: string; entityId: string | null; data: unknown };
 type Tab = 'staff' | 'audit' | 'settings';
 
@@ -19,6 +20,8 @@ const roleAreas = (r: StaffRoleId) =>
         .filter((a) => (a.roles as readonly string[]).includes(r))
         .map((a) => a.label.toLowerCase())
         .join(', ');
+/** Почему с роли нельзя снять обязательный код */
+const lockedBecause = (r: StaffRoleId) => (r === 'owner' ? 'всегда: открыты все разделы' : `всегда: работает с деньгами (${moneyAreas(r).map((a) => STAFF_AREAS[a].label.toLowerCase()).join(', ')})`);
 
 /** Сотрудники, журнал действий и настройки платформы (ТЗ §8) — раздел владельца. */
 export default function AdminSystemPage() {
@@ -29,8 +32,9 @@ export default function AdminSystemPage() {
   const [filter, setFilter] = useState({ action: '', actor: '' });
   const [settings, setSettings] = useState<Record<keyof PlatformSettings, string> | null>(null);
   const [security, setSecurity] = useState<StaffRoleId[] | null>(null);
-  // Владельцу 2FA обязательна; на демо-стенде правило может быть выключено (список пуст) — тогда предупреждаем
-  const [ownerExempt, setOwnerExempt] = useState(false);
+  // С демо-данными на машине разработки код не спрашивают ни у кого (список пуст) — тогда предупреждаем
+  const [codeOff, setCodeOff] = useState(false);
+  const [reset, setReset] = useState<Staff | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
   /** Не загрузилось: страница — для всех вкладок, журнал — только для своей */
@@ -57,8 +61,8 @@ export default function AdminSystemPage() {
       Promise.all([api<Staff[]>('/admin/system/staff'), api<SecuritySettings>('/admin/system/settings/security'), api<PlatformSettings>('/admin/system/settings')]).then(
         ([people, sec, v]) => {
           setStaff(people);
-          setOwnerExempt(!sec.require2faRoles.includes('owner'));
-          setSecurity([...new Set<StaffRoleId>(['owner', ...sec.require2faRoles])]);
+          setCodeOff(!sec.require2faRoles.length);
+          setSecurity([...new Set([...MONEY_ROLES, ...sec.require2faRoles])]);
           setSettings({ defaultCommissionPct: String(v.defaultCommissionPct), confirmHours: String(v.confirmHours), payMinutes: String(v.payMinutes) });
           setFailed((f) => ({ ...f, page: undefined }));
         },
@@ -142,7 +146,10 @@ export default function AdminSystemPage() {
                 Пригласить
               </Button>
             </div>
-            <p className={s.muted}>Доступ роли «{STAFF_ROLES[invite.staffRole]}»: {roleAreas(invite.staffRole)}.</p>
+            <p className={s.muted}>
+              Доступ роли «{STAFF_ROLES[invite.staffRole]}»: {roleAreas(invite.staffRole)}.
+              {security?.includes(invite.staffRole) && !codeOff && ' После первого входа понадобится включить код из приложения на телефоне: без него разделы закрыты.'}
+            </p>
           </section>
           <section className={s.tableCard} style={{ marginTop: 16 }}>
             <table className={s.table}>
@@ -161,7 +168,7 @@ export default function AdminSystemPage() {
                       <b>{u.email}</b>
                       <div className={s.muted}>
                         {u.activated ? 'пароль задан' : 'приглашение не принято'}
-                        {u.twoFactor && ' · 2FA'}
+                        {u.activated && (u.twoFactor ? ' · код входа включён' : ' · код входа не включён')}
                         {u.blocked && ' · заблокирован'}
                       </div>
                     </td>
@@ -187,16 +194,23 @@ export default function AdminSystemPage() {
                     </td>
                     <td className={s.muted}>{dateTimeRu(u.lastActiveAt)}</td>
                     <td>
-                      <Button
-                        variant="ghost"
-                        onClick={async () => {
-                          if (!confirm(`Отозвать доступ ${u.email}?`)) return;
-                          const r = await run(() => api<Staff[]>(`/admin/system/staff/${u.id}/revoke`, {}), 'Доступ отозван');
-                          if (r) setStaff(r);
-                        }}
-                      >
-                        Отозвать доступ
-                      </Button>
+                      <div className={s.actions}>
+                        {u.canResetCode && (
+                          <Button variant="ghost" aria-label={`Сбросить код входа: ${u.email}`} onClick={() => setReset(u)}>
+                            Сбросить код входа
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          onClick={async () => {
+                            if (!confirm(`Отозвать доступ ${u.email}?`)) return;
+                            const r = await run(() => api<Staff[]>(`/admin/system/staff/${u.id}/revoke`, {}), 'Доступ отозван');
+                            if (r) setStaff(r);
+                          }}
+                        >
+                          Отозвать доступ
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -274,21 +288,23 @@ export default function AdminSystemPage() {
         <section className={s.panel} style={{ marginTop: 16, maxWidth: 560 }}>
           <h2>Безопасность</h2>
           <p className={s.muted}>
-            Роли, которым вход в админку разрешён только с кодом из приложения (2FA). Сотрудник такой роли без включённой 2FA после входа видит только страницу её настройки. Сотрудники
-            без 2FA сейчас: {staff.filter((u) => !u.twoFactor && security.includes(u.staffRole)).map((u) => u.email).join(', ') || 'нет'}.
+            Отмеченные роли входят только с кодом из приложения на телефоне. Пока сотрудник его не включил, ему открыта лишь страница настройки. Ещё не включили:{' '}
+            {staff.filter((u) => !u.twoFactor && security.includes(u.staffRole)).map((u) => u.email).join(', ') || 'таких нет'}.
           </p>
-          {ownerExempt && <Alert tone="error">Сейчас обязательная 2FA выключена для всех (демо-стенд). Сохранение включит её для владельца и отмеченных ролей.</Alert>}
+          {codeOff && <Alert tone="error">Сейчас код не спрашиваем ни у кого: это демо-данные на машине разработки. После «Сохранить» он станет обязательным для отмеченных ролей.</Alert>}
           <div style={{ display: 'grid', gap: 8, margin: '12px 0' }}>
             {Object.entries(STAFF_ROLES).map(([id, label]) => (
-              <label key={id} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <label key={id} style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
                 <input
                   type="checkbox"
                   checked={security.includes(id as StaffRoleId)}
-                  disabled={id === 'owner'}
+                  disabled={MONEY_ROLES.includes(id as StaffRoleId)}
                   onChange={(e) => setSecurity(e.target.checked ? [...security, id as StaffRoleId] : security.filter((r) => r !== id))}
                 />
-                {label}
-                {id === 'owner' && <span className={s.muted}>— обязательно всегда</span>}
+                <span>
+                  {label}
+                  {MONEY_ROLES.includes(id as StaffRoleId) && <span className={s.muted}> — {lockedBecause(id as StaffRoleId)}</span>}
+                </span>
               </label>
             ))}
           </div>
@@ -298,13 +314,26 @@ export default function AdminSystemPage() {
               const r = await run(() => api<SecuritySettings>('/admin/system/settings/security', { require2faRoles: security }, 'PUT'), 'Настройки безопасности сохранены');
               if (r) {
                 setSecurity(r.require2faRoles);
-                setOwnerExempt(false);
+                setCodeOff(false);
               }
             }}
           >
             Сохранить
           </Button>
         </section>
+      )}
+      {reset && (
+        <ResetCodeModal<Staff[]>
+          path={`/admin/system/staff/${reset.id}/reset-code`}
+          email={reset.email}
+          onClose={() => setReset(null)}
+          onDone={(rows) => {
+            setStaff(rows);
+            setReset(null);
+            setErrors({});
+            setMsg({ tone: 'success', text: `Код входа сброшен: ${reset.email}` });
+          }}
+        />
       )}
     </>
   );

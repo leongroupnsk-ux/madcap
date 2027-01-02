@@ -1,19 +1,26 @@
-import type { PrismaClient } from '@prisma/client';
+import { ConflictException } from '@nestjs/common';
+import type { Prisma, PrismaClient, User } from '@prisma/client';
 
 /**
- * Аварийный сброс 2FA (сотрудник потерял телефон): выключает вход по коду и закрывает все сессии.
- * Запускается с сервера скриптом scripts/reset-2fa.ts; в журнал действий пишется от имени «система».
- * Пароль не меняется — после входа сотрудник с обязательной 2FA сразу попадёт на её повторную настройку.
+ * Сброс кода входа тому, кто потерял телефон: вход по коду выключается, все сессии закрываются, в журнал — запись.
+ * Пароль не меняется: человек войдёт с ним и, если код его роли обязателен, сразу попадёт на повторную настройку.
  */
+export async function dropCode(prisma: PrismaClient, user: Pick<User, 'id' | 'totpEnabledAt'>, log: Omit<Prisma.AuditLogUncheckedCreateInput, 'action'>) {
+  return prisma.$transaction(async (tx) => {
+    // Сессии раньше пользователя: в том же порядке эти строки занимает каждый запрос (SessionService.resolve)
+    const { count: sessionsClosed } = await tx.session.deleteMany({ where: { userId: user.id } });
+    const { count } = await tx.user.updateMany({ where: { id: user.id, totpEnabledAt: user.totpEnabledAt }, data: { totpEnabledAt: null, totpSecret: null } });
+    if (!count) throw new ConflictException({ message: 'Код входа у этого человека только что изменился. Обновите страницу.' });
+    await tx.auditLog.create({ data: { ...log, action: 'auth.2fa.reset' } });
+    return { sessionsClosed };
+  });
+}
+
+/** Аварийный сброс с сервера (scripts/reset-2fa.ts) — для владельца площадки, которому больше некому помочь; в журнале — от имени «система» */
 export async function resetTwoFactor(prisma: PrismaClient, email: string) {
   const user = await prisma.user.findUnique({ where: { email: email.trim().toLowerCase() } });
   if (!user || user.deletedAt) throw new Error(`Пользователь ${email} не найден`);
-  const [, sessions] = await prisma.$transaction([
-    prisma.user.update({ where: { id: user.id }, data: { totpEnabledAt: null, totpSecret: null } }),
-    prisma.session.deleteMany({ where: { userId: user.id } }),
-    prisma.auditLog.create({
-      data: { actorId: null, action: 'auth.2fa.reset', entity: 'user', entityId: user.id, data: { email: user.email, via: 'scripts/reset-2fa.ts', hadTwoFactor: Boolean(user.totpEnabledAt) } },
-    }),
-  ]);
-  return { userId: user.id, email: user.email, hadTwoFactor: Boolean(user.totpEnabledAt), sessionsClosed: sessions.count };
+  const hadTwoFactor = Boolean(user.totpEnabledAt);
+  const { sessionsClosed } = await dropCode(prisma, user, { entity: 'user', entityId: user.id, data: { email: user.email, via: 'scripts/reset-2fa.ts', hadTwoFactor } });
+  return { userId: user.id, email: user.email, hadTwoFactor, sessionsClosed };
 }

@@ -18,7 +18,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   if (!user) redirect(await loginPath());
   if (user.role !== 'admin') redirect('/');
   if (!user.accessOpen) return <ConfirmMailbox email={user.email} />;
-  // Обязательная 2FA не включена — вся админка, кроме страницы её настройки, закрыта (сервер отвечает twofa_setup_required)
+  // Обязательный код входа не включён — вся админка, кроме страницы его настройки, закрыта (сервер отвечает twofa_setup_required)
   const setupOnly = Boolean(user.twofaSetupRequired);
   if (setupOnly && h.get('x-pathname') !== '/admin/security') redirect('/admin/security');
   // Сами числа у пунктов AdminNav запрашивает из браузера (GET /admin/badges)

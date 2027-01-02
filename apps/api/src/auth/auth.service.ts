@@ -1,7 +1,7 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { AuthTokenType, Prisma, type User } from '@prisma/client';
 import * as argon2 from 'argon2';
-import { twofaSetupRequired, type LoginInput, type RegisterInput } from '@aesculap/shared';
+import { twofaRequired, twofaSetupRequired, type LoginInput, type RegisterInput } from '@aesculap/shared';
 import { AuditService } from '../common/audit.service';
 import { SettingsService } from '../common/settings.service';
 import { LegalService } from '../common/legal.service';
@@ -13,6 +13,7 @@ import { newToken, sha256 } from '../common/crypto';
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp';
 import { config } from '../config';
 import { accessOpen } from './access';
+import { dropCode } from './reset-2fa';
 
 // Хэш-заглушка: проверка пароля идёт и для несуществующего email, чтобы время ответа не выдавало аккаунт.
 let dummyHash: Promise<string> | undefined;
@@ -20,6 +21,22 @@ const getDummyHash = () => (dummyHash ??= argon2.hash('timing-equalizer', { type
 
 /** Заблокированному — и при входе, и при новом пароле: без этого он получил бы сессию, которую сайт тут же не примет */
 const accountBlocked = () => new ForbiddenException({ message: 'Аккаунт заблокирован. Напишите в поддержку.', code: 'blocked' });
+
+/** Письмо о входе с кодом: что изменилось и что делать, если это был кто-то другой */
+export const TWOFA_NEWS = {
+  on: {
+    change: 'В вашем аккаунте включён вход с кодом: после пароля сайт спрашивает 6 цифр из приложения на телефоне.',
+    ifNotYou: 'сразу напишите в поддержку: кто-то знает ваш пароль и привязал вход к своему телефону.',
+  },
+  off: {
+    change: 'В вашем аккаунте выключен вход с кодом: теперь для входа хватает пароля.',
+    ifNotYou: 'задайте новый пароль по ссылке «Забыли пароль?» на странице входа и включите вход с кодом снова.',
+  },
+  reset: {
+    change: 'Код входа в ваш аккаунт сброшен — так делают, когда потерян телефон. На всех устройствах понадобится войти заново: пока хватит пароля, затем включите вход с кодом снова.',
+    ifNotYou: 'задайте новый пароль по ссылке «Забыли пароль?» на странице входа и сразу напишите в поддержку.',
+  },
+};
 
 export const publicUser = (u: User) => ({
   id: u.id,
@@ -44,10 +61,14 @@ export class AuthService {
     private readonly audit: AuditService,
   ) {}
 
-  /** Сотруднику нужно включить 2FA, прежде чем работать в админке (настройка «Безопасность»). */
+  /** Сотруднику обязателен код входа — по разделам его роли или по выбору владельца («Безопасность») */
+  async twofaRequired(user: User): Promise<boolean> {
+    return user.role === 'admin' && twofaRequired(user, await this.settings.security());
+  }
+
+  /** …и он его ещё не включил: пока не включит, админка закрыта */
   async twofaSetupRequired(user: User): Promise<boolean> {
-    if (user.role !== 'admin') return false;
-    return twofaSetupRequired({ role: user.role, staffRole: user.staffRole, totpEnabled: Boolean(user.totpEnabledAt) }, await this.settings.security());
+    return user.role === 'admin' && twofaSetupRequired({ role: user.role, staffRole: user.staffRole, totpEnabled: Boolean(user.totpEnabledAt) }, await this.settings.security());
   }
 
   async register(input: RegisterInput, ip: string, captchaToken?: string): Promise<User> {
@@ -197,11 +218,18 @@ export class AuthService {
     return this.setPassword(token, 'supplier_invite', password);
   }
 
-  /** Шаг 1 включения 2FA: секрет сохраняется, но не активен до подтверждения кодом. */
-  async totpSetup(user: User) {
-    if (user.totpEnabledAt) throw new BadRequestException({ message: '2FA уже включена' });
+  /**
+   * Шаг 1 включения кода: ключ сохраняется, но не действует, пока его не подтвердит код. Пароль спрашиваем, потому что этот шаг
+   * привязывает вход к телефону: открытой на чужом компьютере страницы для этого мало.
+   */
+  async totpSetup(user: User, password: string) {
+    await this.limits.hit('totp-setup', user.id, 5, 900);
+    if (!(await argon2.verify(user.passwordHash, password).catch(() => false))) throw new BadRequestException({ message: 'Неверный пароль', errors: { password: 'Неверный пароль' } });
+    await this.limits.reset('totp-setup', user.id);
     const secret = newTotpSecret();
-    await this.prisma.user.update({ where: { id: user.id }, data: { totpSecret: secret } });
+    // Условие — на случай второй вкладки: ключ, по которому уже входят, не заменяем
+    const { count } = await this.prisma.user.updateMany({ where: { id: user.id, totpEnabledAt: null }, data: { totpSecret: secret } });
+    if (!count) throw new BadRequestException({ message: 'Вход с кодом уже включён. Обновите страницу.' });
     return { secret, otpauthUrl: otpauthUrl(config.brandName, user.email, secret) };
   }
 
@@ -210,23 +238,43 @@ export class AuthService {
     if (!user.totpSecret || !verifyTotp(user.totpSecret, code)) {
       throw new BadRequestException({ message: 'Неверный код', errors: { code: 'Неверный код' } });
     }
-    const updated = await this.prisma.user.update({ where: { id: user.id }, data: { totpEnabledAt: new Date() } });
+    // Включаем именно тот ключ, по которому проверили код: в другой вкладке его могли заменить, и войти стало бы нельзя
+    const { count } = await this.prisma.user.updateMany({ where: { id: user.id, totpSecret: user.totpSecret, totpEnabledAt: null }, data: { totpEnabledAt: new Date() } });
+    if (!count) throw new ConflictException({ message: 'Вход с кодом уже включён, или ключ поменялся в другой вкладке. Обновите страницу.' });
     if (user.role === 'admin') await this.audit.log(user.id, 'auth.2fa.enable', 'user', user.id);
-    return updated;
+    await this.tellTwofa(user.email, 'on');
+    return this.prisma.user.findUniqueOrThrow({ where: { id: user.id } });
   }
 
   async totpDisable(user: User, code: string) {
-    // Для ролей из обязательного списка выключить нельзя — иначе админка сразу закроется до повторной настройки
-    if (user.role === 'admin' && (await this.settings.security()).require2faRoles.includes(user.staffRole ?? 'owner')) {
-      throw new BadRequestException({ message: 'Для вашей роли двухфакторная защита обязательна — отключить её нельзя', code: 'twofa_required_by_policy' });
-    }
+    // Обязательный код выключить нельзя — иначе админка сразу закроется до повторной настройки
+    if (await this.twofaRequired(user)) throw new BadRequestException({ message: 'Для вашей роли код входа обязателен — выключить его нельзя', code: 'twofa_required_by_policy' });
     await this.limits.hit('totp', user.id, 5, 900);
     if (!user.totpSecret || !user.totpEnabledAt || !verifyTotp(user.totpSecret, code)) {
       throw new BadRequestException({ message: 'Неверный код', errors: { code: 'Неверный код' } });
     }
-    const updated = await this.prisma.user.update({ where: { id: user.id }, data: { totpEnabledAt: null, totpSecret: null } });
+    const { count } = await this.prisma.user.updateMany({ where: { id: user.id, totpSecret: user.totpSecret }, data: { totpEnabledAt: null, totpSecret: null } });
+    if (!count) throw new ConflictException({ message: 'Вход с кодом уже выключен. Обновите страницу.' });
     if (user.role === 'admin') await this.audit.log(user.id, 'auth.2fa.disable', 'user', user.id);
-    return updated;
+    await this.tellTwofa(user.email, 'off');
+    return this.prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+  }
+
+  /**
+   * Владелец площадки сбрасывает код тому, кто потерял телефон. Себе — нельзя: код снимал бы любой, кто сел за открытую админку.
+   * supplierId — сотрудник поставщика: запись попадёт в историю его карточки.
+   */
+  async resetTwofa(userId: string, admin: User, supplierId?: string) {
+    if (userId === admin.id) throw new BadRequestException({ message: 'Себе код входа не сбросить: попросите другого владельца площадки, а если его нет — администратора сервера.' });
+    const user = await this.prisma.user.findFirst({ where: { id: userId, deletedAt: null } });
+    if (!user) throw new NotFoundException({ message: 'Сотрудник не найден' });
+    if (!user.totpEnabledAt) throw new ConflictException({ message: 'Вход с кодом у этого человека уже выключен. Обновите страницу.' });
+    await dropCode(this.prisma, user, { actorId: admin.id, ...(supplierId ? { entity: 'supplier', entityId: supplierId } : { entity: 'user', entityId: userId }), data: { email: user.email } });
+    await this.tellTwofa(user.email, 'reset');
+  }
+
+  private async tellTwofa(email: string, what: keyof typeof TWOFA_NEWS) {
+    await this.mail.later('auth.twofa_changed', email, TWOFA_NEWS[what]);
   }
 
   private async issueToken(userId: string, type: AuthTokenType, ttlMinutes: number): Promise<string> {

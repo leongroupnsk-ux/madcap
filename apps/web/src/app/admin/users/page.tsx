@@ -11,8 +11,11 @@ import { api, errorText, isApiError } from '@/lib/api';
 type Row = {
   id: string; email: string; phone: string | null; role: string; createdAt: string; lastActiveAt: string; orders: number;
   blockedAt: string | null; blockReason: string | null; suppliers: { id: string; legalName: string }[];
+  self: boolean; can: { export: boolean; block: boolean; remove: boolean };
 };
 const ROLE: Record<string, string> = { buyer: 'Покупатель', supplier_staff: 'Поставщик', admin: 'Админ' };
+/** Почему у строки нет кнопок */
+const whyNot = (u: Row) => (u.self ? 'Это вы' : u.role === 'admin' ? 'Сотрудником площадки распоряжается её владелец' : 'Владельцем кабинета поставщика распоряжается владелец площадки');
 
 /** Пользователи (ТЗ §8): поиск, блокировка, выгрузка и удаление ПДн по запросу. */
 export default function AdminUsersPage() {
@@ -112,10 +115,16 @@ function Users() {
                 </td>
                 <td style={{ whiteSpace: 'nowrap' }}>
                   <div className={s.actions}>
-                    <a className={s.link} href={`/api/admin/users/${u.id}/export`}>
-                      Выгрузить
-                    </a>
-                    {u.blockedAt ? (
+                    {u.can.export && (
+                      <a className={s.link} href={`/api/admin/users/${u.id}/export`}>
+                        Выгрузить
+                      </a>
+                    )}
+                    {!u.can.block ? (
+                      <span className={s.muted} style={{ whiteSpace: 'normal', maxWidth: 260 }}>
+                        {whyNot(u)}
+                      </span>
+                    ) : u.blockedAt ? (
                       <Button variant="outline" onClick={() => run(() => api(`/admin/users/${u.id}/unblock`, {}))}>
                         Разблокировать
                       </Button>
@@ -124,9 +133,11 @@ function Users() {
                         Заблокировать
                       </Button>
                     )}
-                    <Button variant="ghost" onClick={() => setRemove(u)}>
-                      Удалить
-                    </Button>
+                    {u.can.remove && (
+                      <Button variant="ghost" onClick={() => setRemove(u)}>
+                        Удалить
+                      </Button>
+                    )}
                   </div>
                 </td>
               </tr>

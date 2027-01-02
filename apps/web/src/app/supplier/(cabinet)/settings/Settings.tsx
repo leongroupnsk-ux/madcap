@@ -3,6 +3,7 @@
 import { MEMBER_ROLE_LABEL, percentRu, supplierSettingsSchema, vatLabel } from '@aesculap/shared';
 import Link from 'next/link';
 import { useState } from 'react';
+import { LoginCode } from '@/components/auth/LoginCode';
 import { useForm } from '@/components/auth/useForm';
 import { ApiKeys } from './ApiKeys';
 import { NotificationSettings } from './NotificationSettings';
@@ -208,74 +209,14 @@ function Members({ initial }: { initial: Member[] }) {
   );
 }
 
-function Security({ enabled: initial, email }: { enabled: boolean; email: string }) {
-  const [enabled, setEnabled] = useState(initial);
-  const [setup, setSetup] = useState<{ secret: string; otpauthUrl: string } | null>(null);
-  const [code, setCode] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const run = async (fn: () => Promise<void>) => {
-    setError(null);
-    try {
-      await fn();
-    } catch (e) {
-      setError(isApiError(e) ? (e.errors ? Object.values(e.errors)[0] : e.message) : 'Ошибка');
-    }
-  };
+function Security({ enabled, email }: { enabled: boolean; email: string }) {
   return (
-    <section className={s.setCard}>
-      <h3 className={s.setCardTitle}>Безопасность</h3>
-      <p className={s.setNote}>
-        {email} · двухфакторная защита {enabled ? 'включена' : 'выключена'}
-      </p>
-      {error && <Alert tone="error">{error}</Alert>}
-      {!enabled && !setup && (
-        <Button variant="outline" className={s.rowBtn} style={{ justifySelf: 'start' }} onClick={() => run(async () => setSetup(await api('/auth/totp/setup', {})))}>
-          Включить вход по коду
-        </Button>
-      )}
-      {setup && !enabled && (
-        <div style={{ display: 'grid', gap: 12 }}>
-          <p style={{ margin: 0, fontSize: 14 }}>
-            Добавьте ключ в Google Authenticator, Яндекс Ключ или 1Password и введите 6 цифр из приложения.
-          </p>
-          <code style={{ background: 'var(--c-bg)', padding: 10, borderRadius: 8, wordBreak: 'break-all' }}>{setup.secret}</code>
-          <a className={s.link} href={setup.otpauthUrl}>
-            Открыть в приложении на этом устройстве
-          </a>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <input className={s.input} style={{ flex: '1 1 140px', minWidth: 0 }} inputMode="numeric" placeholder="123456" value={code} onChange={(e) => setCode(e.target.value)} aria-label="Код" />
-            <Button
-              onClick={() =>
-                run(async () => {
-                  await api('/auth/totp/enable', { code });
-                  setEnabled(true);
-                  setSetup(null);
-                  setCode('');
-                })
-              }
-            >
-              Подтвердить
-            </Button>
-          </div>
-        </div>
-      )}
-      {enabled && (
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <input className={s.input} style={{ flex: '1 1 140px', minWidth: 0 }} inputMode="numeric" placeholder="код для отключения" value={code} onChange={(e) => setCode(e.target.value)} aria-label="Код" />
-          <Button
-            variant="outline"
-            onClick={() =>
-              run(async () => {
-                await api('/auth/totp/disable', { code });
-                setEnabled(false);
-                setCode('');
-              })
-            }
-          >
-            Отключить
-          </Button>
-        </div>
-      )}
+    <section id="security" className={s.setCard} aria-labelledby="security-title">
+      <h3 id="security-title" className={s.setCardTitle}>
+        Безопасность
+      </h3>
+      <p className={`${s.setNote} ${s.breakAll}`}>Ваш вход: {email}</p>
+      <LoginCode enabled={enabled} lost={<SupportText>Если телефон потеряется, напишите в поддержку: мы убедимся, что это вы, и сбросим код.</SupportText>} />
     </section>
   );
 }

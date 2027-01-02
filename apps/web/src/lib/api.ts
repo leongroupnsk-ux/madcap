@@ -35,7 +35,7 @@ export async function api<T = unknown>(path: string, body?: unknown, method = bo
       code: data.code,
     };
     if (method === 'GET' && [400, 403, 404].includes(err.status) && data.message) refused.final.add(err.message);
-    // Обязательная 2FA ещё не включена (или правило включили, пока страница была открыта) — на страницу настройки
+    // Обязательный код входа ещё не включён (или правило включили, пока страница была открыта) — на страницу настройки
     if (err.code === 'twofa_setup_required' && typeof window !== 'undefined' && window.location.pathname !== '/admin/security') {
       window.location.assign('/admin/security');
     }

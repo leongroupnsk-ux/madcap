@@ -56,4 +56,12 @@ export class AdminSuppliersController {
   invite(@Param('id', ParseUUIDPipe) id: string, @Param('userId', ParseUUIDPipe) userId: string, @CurrentUser() admin: User) {
     return this.svc.resendInvite(id, userId, admin);
   }
+
+  /** Сотрудник кабинета потерял телефон с кодами */
+  @Post(':id/members/:userId/reset-code')
+  @HttpCode(200)
+  @Area('supplierTerms')
+  resetCode(@Param('id', ParseUUIDPipe) id: string, @Param('userId', ParseUUIDPipe) userId: string, @CurrentUser() admin: User) {
+    return this.svc.resetCode(id, userId, admin);
+  }
 }

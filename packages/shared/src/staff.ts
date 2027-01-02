@@ -12,29 +12,38 @@ export const STAFF_ROLES = {
 } as const;
 export type StaffRoleId = keyof typeof STAFF_ROLES;
 
-/** Области админки и кто, кроме владельца, в них работает */
+/**
+ * Области админки и кто, кроме владельца, в них работает. money — здесь двигают деньги или решают, кому сколько достанется
+ * (в акциях — комиссия площадки и цена со скидкой): ролям с таким разделом код входа обязателен.
+ */
 export const STAFF_AREAS = {
-  dashboard: { label: 'Дашборд платформы', roles: ['support'] },
-  orders: { label: 'Заказы и платежи', roles: ['support'] },
-  suppliers: { label: 'Поставщики и их заявки', roles: ['moderator', 'support'] },
-  supplierPause: { label: 'Приостановка продаж поставщика', roles: ['support'] },
-  supplierTerms: { label: 'Условия, реквизиты и блокировка поставщиков', roles: [] },
-  moderation: { label: 'Модерация', roles: ['moderator', 'editor'] },
-  catalog: { label: 'Справочники и витрина', roles: ['editor'] },
-  editorial: { label: 'Журнал редакции', roles: ['editor'] },
-  promotions: { label: 'Акции', roles: ['editor', 'moderator'] },
-  payouts: { label: 'Выплаты поставщиков', roles: ['support'] },
-  users: { label: 'Пользователи', roles: ['support'] },
-  stylist: { label: 'Консультации стилиста', roles: ['stylist'] },
-  premium: { label: 'Заявки премиум', roles: ['support'] },
-  system: { label: 'Сотрудники, журнал, настройки', roles: [] },
-} as const satisfies Record<string, { label: string; roles: StaffRoleId[] }>;
+  dashboard: { label: 'Дашборд платформы', roles: ['support'], money: false },
+  orders: { label: 'Заказы и платежи', roles: ['support'], money: true },
+  suppliers: { label: 'Поставщики и их заявки', roles: ['moderator', 'support'], money: false },
+  supplierPause: { label: 'Приостановка продаж поставщика', roles: ['support'], money: false },
+  supplierTerms: { label: 'Условия, реквизиты и блокировка поставщиков', roles: [], money: true },
+  moderation: { label: 'Модерация', roles: ['moderator', 'editor'], money: false },
+  catalog: { label: 'Справочники и витрина', roles: ['editor'], money: false },
+  editorial: { label: 'Журнал редакции', roles: ['editor'], money: false },
+  promotions: { label: 'Акции', roles: ['editor', 'moderator'], money: true },
+  payouts: { label: 'Выплаты поставщиков', roles: ['support'], money: true },
+  users: { label: 'Пользователи', roles: ['support'], money: false },
+  stylist: { label: 'Консультации стилиста', roles: ['stylist'], money: false },
+  premium: { label: 'Заявки премиум', roles: ['support'], money: true },
+  system: { label: 'Сотрудники, журнал, настройки', roles: [], money: true },
+} as const satisfies Record<string, { label: string; roles: StaffRoleId[]; money: boolean }>;
 export type StaffArea = keyof typeof STAFF_AREAS;
 
 export function canAccess(staffRole: StaffRoleId | null | undefined, area: StaffArea): boolean {
   if (!staffRole || staffRole === 'owner') return true;
   return (STAFF_AREAS[area].roles as readonly StaffRoleId[]).includes(staffRole);
 }
+
+/** Денежные разделы, открытые роли */
+export const moneyAreas = (role: StaffRoleId) => (Object.keys(STAFF_AREAS) as StaffArea[]).filter((a) => STAFF_AREAS[a].money && canAccess(role, a));
+
+/** Кому код входа обязателен всегда. Считается по таблице разделов: новый денежный раздел или новый доступ учтётся сам */
+export const MONEY_ROLES = (Object.keys(STAFF_ROLES) as StaffRoleId[]).filter((r) => moneyAreas(r).length > 0);
 
 /**
  * Сигналы сотрудникам: получает каждый, кому открыт раздел. Владельцу открыты все. Лишние каждый выключает у себя.
@@ -92,27 +101,23 @@ export const supportSettingsSchema = z.object({
 });
 export type SupportSettings = z.infer<typeof supportSettingsSchema>;
 
-/**
- * Безопасность админки: роли сотрудников, которым двухфакторный вход обязателен.
- * Владелец в списке всегда — без него владелец с украденным паролем видел бы всё.
- */
+/** Роли с обязательным кодом: все денежные и те, что отметил владелец. Настройка могла быть сохранена раньше, чем роль стала денежной */
+export const codeRoles = (chosen: readonly string[]) => (Object.keys(STAFF_ROLES) as StaffRoleId[]).filter((r) => MONEY_ROLES.includes(r) || chosen.includes(r));
+
+/** Безопасность админки: роли сотрудников, которые входят только с кодом из приложения. Денежные роли из списка не убрать */
 export const securitySettingsSchema = z.object({
   require2faRoles: z
     .array(z.enum(['owner', 'moderator', 'editor', 'support', 'stylist']))
-    .refine((r) => r.includes('owner'), 'Для владельца 2FA обязательна')
-    .transform((r) => [...new Set(r)]),
+    .refine((r) => MONEY_ROLES.every((m) => r.includes(m)), `Код входа обязателен всем, кто работает с деньгами: ${MONEY_ROLES.map((r) => STAFF_ROLES[r].toLowerCase()).join(', ')}`)
+    .transform(codeRoles),
 });
 export type SecuritySettings = { require2faRoles: StaffRoleId[] };
-export const DEFAULT_SECURITY: SecuritySettings = { require2faRoles: ['owner'] };
 
-/** Нужна ли сотруднику настройка 2FA прямо сейчас: роль из обязательного списка, а 2FA ещё не включена. */
-export function twofaSetupRequired(
-  user: { role: string; staffRole?: StaffRoleId | null; totpEnabled: boolean },
-  security: SecuritySettings,
-): boolean {
-  if (user.role !== 'admin' || user.totpEnabled) return false;
-  return security.require2faRoles.includes(user.staffRole ?? 'owner');
-}
+/** Сотруднику обязателен код входа: без него админка закрыта, а выключить его нельзя */
+export const twofaRequired = (user: { role: string; staffRole?: StaffRoleId | null }, security: SecuritySettings) => user.role === 'admin' && security.require2faRoles.includes(user.staffRole ?? 'owner');
+
+/** Код обязателен, а ещё не включён: сначала его настройка */
+export const twofaSetupRequired = (user: { role: string; staffRole?: StaffRoleId | null; totpEnabled: boolean }, security: SecuritySettings) => !user.totpEnabled && twofaRequired(user, security);
 
 /** Запрос покупателя на консультацию стилиста (ТЗ §8) */
 export const stylistRequestSchema = z.object({

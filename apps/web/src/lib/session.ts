@@ -15,7 +15,9 @@ export type SessionUser = {
   accessOpen: boolean;
   hasCapsule?: boolean;
   totpEnabled?: boolean;
-  /** Сотруднику обязательна 2FA, а она не включена — админка закрыта до настройки (/admin/security) */
+  /** Сотруднику обязателен код входа: выключить его нельзя */
+  twofaRequired?: boolean;
+  /** …и он ещё не включён — админка закрыта до настройки (/admin/security) */
   twofaSetupRequired?: boolean;
 };
 

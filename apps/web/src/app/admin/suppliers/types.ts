@@ -22,7 +22,7 @@ export type Card = {
     month: { goods: number; commission: number; transferred: number };
   } | null;
   members: {
-    userId: string; email: string; role: SupplierMemberRole; lastActiveAt: string | null; twoFactor: boolean; blocked: boolean; blockReason: string | null; invite: 'none' | 'sent' | 'expired' | null;
+    userId: string; email: string; role: SupplierMemberRole; lastActiveAt: string | null; twoFactor: boolean; /** Код можно сбросить: он включён, это не вы, и вы владелец площадки */ canResetCode: boolean; blocked: boolean; blockReason: string | null; invite: 'none' | 'sent' | 'expired' | null;
   }[];
   catalog: { feed: string | null; feedPaused: boolean; feedFailures: number; feedAt: string | null; apiKeys: number };
   /** null — историю видит только владелец */

@@ -1,11 +1,12 @@
-import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, Logger, NotFoundException, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query, Req, Res, StreamableFile, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Logger, NotFoundException, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query, Req, Res, StreamableFile, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import type { ConsentType, User } from '@prisma/client';
+import type { ConsentType, Prisma, User } from '@prisma/client';
 import type { Request, Response } from 'express';
-import { SHOE_SIZES, profileUpdateSchema, type ProfileUpdate } from '@aesculap/shared';
+import { SHOE_SIZES, canAccess, profileUpdateSchema, type ProfileUpdate } from '@aesculap/shared';
 import { z } from 'zod';
 import { AuthGuard, CurrentUser } from '../auth/auth.guard';
 import { ZodPipe } from '../common/zod.pipe';
+import { keepingOwner } from '../auth/platform-owner';
 import { Area, Roles } from '../auth/roles.guard';
 import { SessionService } from '../auth/session.service';
 import { AuditService } from '../common/audit.service';
@@ -148,6 +149,15 @@ export class MeController {
   }
 }
 
+/**
+ * Кого в «Пользователях» вправе трогать сотрудник. Владелец площадки — всех, остальные — покупателей и рядовых сотрудников поставщиков:
+ * сотрудники площадки и владельцы кабинетов отвечают за деньги, и закрыть им доступ может только владелец площадки.
+ */
+const within = (admin: User): Prisma.UserWhereInput => ({
+  deletedAt: null,
+  ...(canAccess(admin.staffRole, 'system') ? {} : { NOT: { OR: [{ role: 'admin' }, { supplierMembers: { some: { role: 'owner' } } }] } }),
+});
+
 /** Пользователи в админке (ТЗ §8): поиск, блокировка, выгрузка и удаление ПДн по запросу. */
 @Controller('admin/users')
 @Roles('admin')
@@ -161,7 +171,7 @@ export class AdminUsersController {
   ) {}
 
   @Get()
-  async list(@Query('q') q = '') {
+  async list(@CurrentUser() admin: User, @Query('q') q = '') {
     const term = String(q).trim();
     const rows = await this.prisma.user.findMany({
       where: { deletedAt: null, ...(term ? { OR: [{ email: { contains: term, mode: 'insensitive' } }, { phone: { contains: term } }] } : {}) },
@@ -169,24 +179,30 @@ export class AdminUsersController {
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
+    const mine = new Set((await this.prisma.user.findMany({ where: { id: { in: rows.map((u) => u.id) }, ...within(admin) }, select: { id: true } })).map((u) => u.id));
     return rows.map((u) => ({
       id: u.id, email: u.email, phone: u.phone, role: u.role, createdAt: u.createdAt, lastActiveAt: u.lastActiveAt, orders: u._count.orders,
       blockedAt: u.blockedAt, blockReason: u.blockReason, suppliers: u.supplierMembers.map((m) => m.supplier),
+      self: u.id === admin.id, can: { export: mine.has(u.id), block: mine.has(u.id) && u.id !== admin.id, remove: mine.has(u.id) && u.id !== admin.id },
     }));
   }
 
-  private async user(id: string) {
+  private async user(id: string, admin: User) {
     const u = await this.prisma.user.findFirst({ where: { id, deletedAt: null } });
-    if (!u) throw new NotFoundException();
+    if (!u) throw new NotFoundException({ message: 'Пользователь не найден' });
+    if (!(await this.prisma.user.count({ where: { id, ...within(admin) } }))) {
+      throw new ForbiddenException({ message: 'Сотрудников площадки и владельцев кабинетов поставщиков блокирует, выгружает и удаляет только владелец площадки' });
+    }
     return u;
   }
 
   @Post(':id/block')
   @HttpCode(200)
   async block(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(blockSchema)) body: { reason: string }, @CurrentUser() admin: User) {
-    const u = await this.user(id);
+    const u = await this.user(id, admin);
     if (u.id === admin.id) throw new BadRequestException({ message: 'Нельзя заблокировать себя' });
-    await this.prisma.user.update({ where: { id }, data: { blockedAt: new Date(), blockReason: body.reason } });
+    const { count } = await keepingOwner(this.prisma, u, (tx) => tx.user.updateMany({ where: { id, blockedAt: null, ...within(admin) }, data: { blockedAt: new Date(), blockReason: body.reason } }));
+    if (!count) throw new ConflictException({ message: 'Пользователь уже заблокирован. Обновите страницу.' });
     await this.sessions.destroyAllForUser(id);
     await this.audit.log(admin.id, 'user.block', 'user', id, { reason: body.reason });
     return { ok: true };
@@ -195,15 +211,16 @@ export class AdminUsersController {
   @Post(':id/unblock')
   @HttpCode(200)
   async unblock(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() admin: User) {
-    await this.user(id);
-    await this.prisma.user.update({ where: { id }, data: { blockedAt: null, blockReason: null } });
+    await this.user(id, admin);
+    const { count } = await this.prisma.user.updateMany({ where: { id, blockedAt: { not: null }, ...within(admin) }, data: { blockedAt: null, blockReason: null } });
+    if (!count) throw new ConflictException({ message: 'Пользователь уже разблокирован. Обновите страницу.' });
     await this.audit.log(admin.id, 'user.unblock', 'user', id);
     return { ok: true };
   }
 
   @Get(':id/export')
   async export(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() admin: User, @Res({ passthrough: true }) res: Response) {
-    await this.user(id);
+    await this.user(id, admin);
     await this.audit.log(admin.id, 'user.export', 'user', id);
     res.set({ 'Content-Disposition': `attachment; filename="pdn-${id}.json"` });
     return this.privacy.export(id);
@@ -212,8 +229,8 @@ export class AdminUsersController {
   @Post(':id/delete')
   @HttpCode(200)
   async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() admin: User) {
-    const u = await this.user(id);
+    const u = await this.user(id, admin);
     if (u.id === admin.id) throw new BadRequestException({ message: 'Нельзя удалить себя' });
-    return this.privacy.deleteAccount(u, { byAdmin: admin });
+    return keepingOwner(this.prisma, u, () => this.privacy.deleteAccount(u, { byAdmin: admin }));
   }
 }

@@ -29,10 +29,10 @@ export class RolesGuard implements CanActivate {
     if (!user) throw new UnauthorizedException({ message: 'Нужно войти' });
     if (roles?.length && !roles.includes(user.role)) throw new ForbiddenException({ message: 'Недостаточно прав' });
     if (user.role === 'admin' && !accessOpen(user)) throw needsVerifiedEmail();
-    // Обязательная 2FA: пока сотрудник её не включил, вся админка закрыта. Включение (/api/auth/totp/*),
+    // Обязательный код входа: пока сотрудник его не включил, вся админка закрыта. Включение (/api/auth/totp/*),
     // /api/auth/me и выход живут вне @Roles и остаются доступны.
     if (user.role === 'admin' && twofaSetupRequired({ role: user.role, staffRole: user.staffRole, totpEnabled: Boolean(user.totpEnabledAt) }, await this.settings.security())) {
-      throw new ForbiddenException({ message: 'Для вашей роли обязателен вход с кодом из приложения. Включите двухфакторную защиту.', code: 'twofa_setup_required' });
+      throw new ForbiddenException({ message: 'Для вашей роли обязателен вход с кодом из приложения. Включите его на странице «Профиль и безопасность».', code: 'twofa_setup_required' });
     }
     // Сотрудник админки видит только свои разделы (ТЗ §8)
     const area = this.reflector.getAllAndOverride<StaffArea>(AREA, [ctx.getHandler(), ctx.getClass()]);
