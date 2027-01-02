@@ -357,6 +357,101 @@ describe('карточка товара в кабинете', () => {
         const c = await look();
         expect((await put(c, { title: 'Костюм «Лайт»', description: 'Лёгкий костюм' })).revision).toBeNull();
       });
+
+      it('модератор отклонил правку, а форма ещё открыта: исправленное уходит на проверку вместе с остальным', async () => {
+        await publish();
+        const [first, second, third] = (await look()).media.map((m) => m.id);
+        const text = { title: 'Костюм «Лайт 2»', fabric: 'Хлопок', description: 'Описание с телефоном' };
+        /** Форма, открытая до отказа: новые тексты, одно фото убрано, другое стало главным */
+        const refuse = async () => {
+          const start = await look();
+          const body = { ...base, ...text, variants: start.variants, media: { order: [third, second], mainId: third } };
+          expect((await sup.put(`/api/supplier/products/${id}`).set('Origin', ORIGIN).send(body)).status).toBe(200);
+          const form = await look();
+          await admin.post(`/api/admin/moderation/revisions/${form.revision!.id}/reject`).set('Origin', ORIGIN).send({ reason: 'Уберите телефон из описания' }).expect(204);
+          return form;
+        };
+        const fixed = await put(await refuse(), { description: 'Описание' });
+        expect(fixed).toMatchObject({ ...text, description: 'Описание', revision: { status: 'pending' } });
+        expect([ids(fixed), main(fixed)]).toEqual([[third, second], third]);
+
+        // Поменяли только цену — введённое тоже на месте
+        const form = await refuse();
+        const repriced = await put(form, { variants: [{ ...form.variants[0], price: 3990 }] });
+        expect(repriced).toMatchObject({ ...text, variants: [{ price: 3990 }], revision: { status: 'pending' } });
+        expect(ids(repriced)).toEqual([third, second]);
+
+        // Страницу открыли уже после отказа: в ней то, что на витрине, и отклонённое само не возвращается
+        await refuse();
+        const later = await look();
+        expect(later).toMatchObject({ title: 'Костюм «Лайт»', revision: { status: 'rejected' } });
+        const saved = await put(later, { variants: [{ ...later.variants[0], price: 4200 }] });
+        expect(saved).toMatchObject({ title: 'Костюм «Лайт»', fabric: '', description: 'Лёгкий костюм', revision: null });
+        expect(ids(saved)).toEqual([first, second, third]);
+      });
+
+      it('две вкладки сохранили в один миг: цены разных вариантов на месте, отказов нет', async () => {
+        const start = await look();
+        await put(start, { variants: [...start.variants, extra(start, 'L-2', 'S')] });
+        for (let i = 1; i <= 5; i++) {
+          const seen = await look();
+          const price = (sku: string) => seen.variants.map((v) => (v.sku === sku ? { ...v, price: 5000 + i } : v));
+          await Promise.all([put(seen, { variants: price('L-1') }), put(seen, { variants: price('L-2') })]);
+          expect((await look()).variants.map((v) => v.price), `попытка ${i}`).toEqual([5000 + i, 5000 + i]);
+        }
+      });
+
+      it('такой SKU уже добавили в другой вкладке, но это другая вещь: отказ, добавленная цела', async () => {
+        const [a, b] = [await look(), await look()];
+        await put(b, { variants: [...b.variants, extra(b, 'L-3', 'M')] });
+        await prisma.productVariant.updateMany({ where: { sku: 'L-3' }, data: { reserved: 1 } });
+        const refused = await send(a, { variants: [...a.variants, { ...extra(a, 'L-3', 'XL'), price: 7000 }] });
+        expect([refused.status, refused.body.message]).toEqual([400, 'SKU L-3 в этой карточке уже есть: вариант появился, пока она была открыта. Укажите другой SKU']);
+        expect(bySku(await look())['L-3']).toMatchObject({ size: 'M', price: 4590 });
+      });
+
+      it('вариант убрали и добавили заново с тем же SKU: просим обновить страницу, а не сменить SKU', async () => {
+        const [a, b] = [await look(), await look()];
+        await put(await put(b, { variants: [extra(b, 'L-2', 'S')] }), { variants: [extra(b, 'L-2', 'S'), { ...b.variants[0], id: undefined }] });
+        const refused = await send(a, { variants: [{ ...a.variants[0], price: 1000 }] });
+        expect([refused.status, refused.body.message]).toEqual([409, 'Варианта L-1 в этой карточке больше нет — обновите страницу']);
+      });
+
+      it('упаковку не меняли — у каждого варианта остаётся своя, у нового — как у первого', async () => {
+        const start = await look();
+        await put(start, { variants: [...start.variants, extra(start, 'L-2', 'S')] });
+        await prisma.productVariant.updateMany({ where: { sku: 'L-2' }, data: { weightG: 900 } });
+        const seen = await look();
+        // В форме упаковка одна на всех и взята из первого варианта
+        const form = [...seen.variants, extra(seen, 'L-3', 'M')].map((v) => ({ ...v, weightG: bySku(seen)['L-1'].weightG, price: 3990 }));
+        const weights = (c: Full) => Object.fromEntries(c.variants.map((v) => [v.sku, v.weightG]));
+        const first = seen.variants[0].sku;
+        expect(first).toBe('L-1');
+        expect(weights(await put(seen, { variants: form }))).toEqual({ 'L-1': 500, 'L-2': 900, 'L-3': 500 });
+        const again = await look();
+        expect(weights(await put(again, { variants: again.variants.map((v) => ({ ...v, weightG: 650 })) }))).toEqual({ 'L-1': 650, 'L-2': 650, 'L-3': 650 });
+      });
+
+      it('двести вариантов: форма с прежним и новым списком помещается в запрос', async () => {
+        const seen = await look();
+        const colors = await prisma.color.createManyAndReturn({ data: Array.from({ length: 200 }, (_, i) => ({ name: `Цвет ${i}`, hex: '#112233', colorFamily: 'blue' })) });
+        const all = await put(seen, { variants: colors.map((c, i) => ({ ...extra(seen, `KOSTYUM-LAIT-${i}`, 'M'), colorId: c.id })) });
+        expect(all.variants).toHaveLength(200);
+        expect((await put(all, { fabric: 'Хлопок', description: 'Описание '.repeat(300) })).fabric).toBe('Хлопок');
+      });
+
+      it('правка из фида ждёт модератора, поставщик поменял только цену: карточку и дальше обновляет фид', async () => {
+        await publish();
+        const p = await prisma.product.update({ where: { id }, data: { source: 'yml', manualOverride: false }, include: { media: { orderBy: { position: 'asc' } } } });
+        const data = { title: 'Название из фида', brandId: p.brandId, categoryId: p.categoryId, gender: p.gender, fabric: '', treatment: '', washing: '', description: p.description, premium: false, specialtyIds: [], media: { order: p.media.map((m) => m.id), mainId: p.media.find((m) => m.isMain)!.id, removed: [] } };
+        await prisma.productRevision.create({ data: { productId: id, data } });
+        const seen = await look();
+        expect(await put(seen, { variants: [{ ...seen.variants[0], price: 3990 }] })).toMatchObject({ title: 'Название из фида', revision: { status: 'pending' } });
+        expect((await prisma.product.findUniqueOrThrow({ where: { id } })).manualOverride).toBe(false);
+        // Поправил текст сам — дальше его слово главное
+        await put(await look(), { title: 'Своё название' });
+        expect((await prisma.product.findUniqueOrThrow({ where: { id } })).manualOverride).toBe(true);
+      });
     });
   });
 });

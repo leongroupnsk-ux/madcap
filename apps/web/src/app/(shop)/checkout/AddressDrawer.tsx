@@ -1,7 +1,7 @@
 'use client';
 
 import { COURIER_COMMENT_MAX, addressSchema, dateRu, formatRub, mskParts, type AddressInput } from '@aesculap/shared';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useEscape } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useCities, type City } from '@/lib/useCities';
@@ -54,7 +54,7 @@ function CityInput({ text, picked, onText, onPick, autoFocus }: { text: string; 
         </span>
       )}
       {list && list.length > 0 && (
-        <div className={c.suggest} role="listbox">
+        <div className={c.suggest} role="listbox" aria-label="Подходящие города">
           {list.map((x) => (
             <button key={x.code} type="button" role="option" aria-selected={false} onClick={() => onPick(x)}>
               {x.city}
@@ -86,6 +86,7 @@ function StreetInput({
 }) {
   const [list, setList] = useState<AddressSuggestion[]>([]);
   const [typed, setTyped] = useState(false);
+  const leaving = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => {
     if (!enabled || !typed || value.trim().length < 3) return setList([]);
     const ctrl = new AbortController();
@@ -110,7 +111,11 @@ function StreetInput({
           setTyped(true);
           onChange(e.target.value);
         }}
-        onBlur={() => setTimeout(() => setList([]), 150)}
+        // Ушли из поля — подсказки больше не нужны: сменится город, и список улиц открылся бы поверх списка городов
+        onBlur={() => {
+          leaving.current = setTimeout(() => setTyped(false), 150);
+        }}
+        onFocus={() => clearTimeout(leaving.current)}
         aria-label="Улица и дом"
         autoComplete="street-address"
         maxLength={200}
@@ -427,9 +432,10 @@ function CourierForm({
             onChange={(street) => setForm((f) => ({ ...f, street }))}
             onPick={(x) => {
               setForm((f) => ({ ...f, street: x.street }));
-              // Адрес в другом городе — переключаем и город. Код СДЭК сопоставить не удалось — его выберут из подсказок
+              // Адрес в другом городе — переключаем и город. Код СДЭК сопоставить не удалось — город выберут из подсказок, а уже
+              // выбранный не трогаем: это может быть посёлок, который DaData относит к большому городу
               if (x.cityCode && x.cityCode !== city?.code) pickCity({ code: x.cityCode, city: x.city });
-              else if (!x.cityCode) setCityText(x.city);
+              else if (!x.cityCode && !city) setCityText(x.city);
             }}
           />
           {errors.street && <span className={c.fieldError}>{errors.street}</span>}
@@ -516,8 +522,10 @@ function PointPicker({
     };
   }, [city, quoteFor, attempt]);
 
-  const shown = useMemo(() => (points ?? []).filter((p) => !q.trim() || `${p.name} ${p.address}`.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 100), [points, q]);
-  const point = points?.find((p) => p.code === open) ?? null;
+  /** Набирают другой город: пункты прежнего убираем, иначе в заказ ушёл бы один из них — города в их адресах не видно */
+  const choosing = Boolean(cityText?.trim());
+  const shown = useMemo(() => (choosing ? [] : (points ?? [])).filter((p) => !q.trim() || `${p.name} ${p.address}`.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 100), [points, q, choosing]);
+  const point = choosing ? null : (points?.find((p) => p.code === open) ?? null);
 
   const choose = async (p: Point) => {
     setBusy(true);
@@ -634,8 +642,12 @@ function PointPicker({
               <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="найти адрес" />
               <img src="/design/icons/search.svg" alt="" width={16} height={16} />
             </label>
-            <div className={c.shopList} role="listbox" aria-label="Пункты выдачи">
-              {points === null ? (
+            <div className={c.shopList} {...(shown.length > 0 && { role: 'listbox', 'aria-label': 'Пункты выдачи' })}>
+              {choosing ? (
+                <p className={c.shopsMsg} role="status">
+                  Выберите город из подсказок
+                </p>
+              ) : points === null ? (
                 <p className={c.shopsMsg}>Загружаем пункты выдачи…</p>
               ) : failed ? (
                 <p className={c.shopsMsg} role="status">

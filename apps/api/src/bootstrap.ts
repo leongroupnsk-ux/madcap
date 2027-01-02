@@ -15,6 +15,8 @@ export function setupApp(app: INestApplication): void {
   // сайта и API наружу не опубликованы.
   express.set('trust proxy', 'loopback, uniquelocal');
   express.disable('x-powered-by');
+  // Обычных 100 КБ не хватает карточке с двумя сотнями вариантов: форма присылает и то, что в ней было, и то, что стало
+  express.useBodyParser('json', { limit: '1mb' });
   // Нулевой байт в адресе PostgreSQL не принимает, и запрос заканчивался ответом 500 и сообщением о сбое
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (/%00/.test(req.url)) res.status(400).json({ statusCode: 400, message: 'Некорректный адрес запроса' });

@@ -136,6 +136,45 @@ test('новый товар: файл не подошёл — понятно к�
   await page.request.delete(`/api/supplier/products/${items[0].id}`, { headers: { Origin: new URL(page.url()).origin } });
 });
 
+for (const drop of [false, true])
+  test(`новый товар: фото записалось, а ответ не дошёл — ${drop ? 'его убрали: оно не возвращается и не встаёт вместо следующего' : 'после повтора копии нет'}`, async ({ page }) => {
+    const title = `Халат e2e обрыв ${Date.now()}`;
+    await page.goto('/supplier/products/new');
+    await page.getByLabel('Название товара').fill(title);
+    await page.getByRole('combobox', { name: /^Бренд/ }).selectOption({ index: 1 });
+    await page.getByRole('combobox', { name: /^Категория/ }).selectOption({ label: 'Халаты' });
+    await page.getByRole('button', { name: '+ Добавить вариант' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Добавить вариант' });
+    await dialog.getByLabel('Цена, ₽', { exact: true }).fill('100');
+    await dialog.getByLabel('SKU').fill('E2E-LOST');
+    await dialog.getByLabel('Размер посылки').fill('30×25×5');
+    await dialog.getByLabel('Вес посылки').fill('500');
+    await dialog.getByRole('button', { name: 'Сохранить' }).click();
+    const files = await Promise.all([20, 110, 200].map(async (h, i) => ({ name: `${i + 1}.jpg`, mimeType: 'image/jpeg', buffer: Buffer.from(await photo(page, h)) })));
+    await page.locator('input[type=file][accept*="image/jpeg"]').setInputFiles(files);
+
+    // Первый снимок сервер записывает, но вместо ответа приходит 504
+    let sent = 0;
+    await page.route(/\/api\/supplier\/products\/[0-9a-f-]{36}\/media$/, async (r) => {
+      const res = await r.fetch();
+      await r.fulfill(++sent === 1 ? { status: 504, json: { statusCode: 504, message: 'Сервер не ответил вовремя' } } : { response: res });
+    });
+    const save = page.getByRole('button', { name: 'Сохранить черновик' });
+    await save.click();
+    await expect(page.getByRole('alert').filter({ hasText: 'Остальное сохранено — нажмите «Сохранить» ещё раз' })).toBeVisible();
+    const { items } = (await (await page.request.get(`/api/supplier/products?q=${encodeURIComponent(title)}`)).json()) as { items: { id: string }[] };
+    const media = async () => ((await (await page.request.get(`/api/supplier/products/${items[0].id}`)).json()) as { media: { id: string }[] }).media.map((m) => m.id);
+    const [copy] = await media();
+
+    if (drop) await page.getByRole('button', { name: 'Убрать фото' }).first().click();
+    await save.click();
+    await expect(page.getByText('Сохранено', { exact: true })).toBeVisible();
+    const saved = await media();
+    // Второй раз первый снимок не отправляли
+    expect([sent, saved.length, saved.indexOf(copy)]).toEqual(drop ? [3, 2, -1] : [3, 3, 0]);
+    await page.request.delete(`/api/supplier/products/${items[0].id}`, { headers: { Origin: new URL(page.url()).origin } });
+  });
+
 /** CSV русского Excel: windows-1251 и «;» */
 const win1251 = (text: string) => {
   const map = new Map<string, number>();

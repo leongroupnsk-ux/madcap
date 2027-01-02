@@ -280,13 +280,11 @@ export class ProductsService {
         specialtyIds: [...text.specialtyIds].sort(),
         media: { order, mainId, removed: gone },
       };
-      const changed =
-        TEXT_FIELDS.some((f) => (live[f] ?? '') !== (next[f] ?? '')) ||
-        live.specialtyIds.join() !== next.specialtyIds.join() ||
-        live.media.order.join() !== next.media.order.join() ||
-        live.media.mainId !== next.media.mainId;
+      const changed = differs(live, next);
+      // Правку, которая уже ждала модератора, мог прислать фид. Меняли только цену — его тексты и дальше обновляет он
+      const own = changed && differs(pendingData(p) ?? live, next);
       // Остатки и цены меняются без модерации, но в списке «недавно изменённые» товар должен подняться
-      await tx.product.update({ where: { id }, data: { updatedAt: new Date(), ...(changed && p.source !== 'manual' ? { manualOverride: true } : {}) } });
+      await tx.product.update({ where: { id }, data: { updatedAt: new Date(), ...(own && p.source !== 'manual' ? { manualOverride: true } : {}) } });
       if (changed) {
         await tx.productRevision.create({ data: { productId: id, data: next as unknown as Prisma.InputJsonValue } });
         return [];
@@ -301,11 +299,9 @@ export class ProductsService {
   }
 
   /** Размеры и ростовки — по справочнику. Написанное непонятно остаётся, только если уже было таким */
-  private async sizes(input: ProductText & { variants: VariantDraft[] }, existing: ProductVariant[]) {
-    const [category, brand] = await Promise.all([
-      this.prisma.category.findUniqueOrThrow({ where: { id: input.categoryId }, select: { slot: true } }),
-      this.prisma.brand.findUniqueOrThrow({ where: { id: input.brandId }, select: { sizeChart: true } }),
-    ]);
+  private async sizes(db: Prisma.TransactionClient, input: ProductText & { variants: VariantDraft[] }, existing: ProductVariant[]) {
+    const category = await db.category.findUniqueOrThrow({ where: { id: input.categoryId }, select: { slot: true } });
+    const brand = await db.brand.findUniqueOrThrow({ where: { id: input.brandId }, select: { sizeChart: true } });
     const opts = { ...sizeKind(category.slot, input.title, existing.map((v) => v.size)), chart: clothesChart(brand.sizeChart) };
     const changed = new Set<number>();
     const list = input.variants.map((v, i) => {
@@ -339,24 +335,34 @@ export class ProductsService {
     const twice = (list: { sku: string }[]) => list.map((v) => v.sku.toLowerCase()).find((s, i, skus) => skus.indexOf(s) !== i);
     const dup = twice(input.variants);
     if (dup) throw new BadRequestException({ message: `SKU ${dup} повторяется`, errors: { variants: `SKU ${dup} повторяется` } });
-    const existing = await this.prisma.productVariant.findMany({ where: { productId } });
-    const variants = mergeVariantList(existing, input);
-    const taken = twice(variants);
-    if (taken) {
-      const message = `SKU ${taken} в этой карточке уже есть: вариант появился, пока она была открыта. Укажите другой SKU`;
+    const taken = (sku?: string) => {
+      if (!sku) return;
+      const message = `SKU ${sku} в этой карточке уже есть: вариант появился, пока она была открыта. Укажите другой SKU`;
       throw new BadRequestException({ message, errors: { variants: message } });
-    }
-    const sizes = await this.sizes({ ...input, variants }, existing);
-    const gone = existing.filter((e) => !variants.some((v) => v.id === e.id));
-    // Пока форма была открыта, вещь переехала в другую карточку или её убрали: записали бы её второй копией
-    const lost = variants.find((v) => v.id && !existing.some((e) => e.id === v.id));
-    if (lost) throw new ConflictException({ message: `Варианта ${lost.sku} в этой карточке больше нет — обновите страницу`, errors: { variants: 'Список вариантов изменился' } });
+    };
+    const moving = await this.prisma.productVariant.findMany({ where: { productId, movedToId: { not: null } } });
     // Вещь переезжает в другую карточку, а та ещё не на витрине (import/relink.ts): строк две, а вещь одна — остаток, цена и SKU общие
-    const twins = await this.prisma.productVariant.findMany({ where: { OR: [{ movedToId: productId, productId: { not: productId } }, ...existing.filter((e) => e.movedToId).map((e) => ({ productId: e.movedToId!, sku: e.sku }))] }, select: { id: true, sku: true } });
+    const twins = await this.prisma.productVariant.findMany({ where: { OR: [{ movedToId: productId, productId: { not: productId } }, ...moving.map((e) => ({ productId: e.movedToId!, sku: e.sku }))] }, select: { id: true, sku: true } });
     try {
       await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
+        // Карточка из двух вкладок сохраняется по очереди: варианты читаем под замком, и изменённое секундой раньше не откатывается
+        await tx.$queryRaw`SELECT id FROM products WHERE id = ${productId}::uuid FOR NO KEY UPDATE`;
         // Все строки сразу и в том же порядке, что у резерва заказа: иначе карточка и заказ на две вещи ждали бы друг друга
         await tx.$queryRaw`SELECT id FROM product_variants WHERE "productId" = ${productId}::uuid OR id = ANY(${twins.map((t) => t.id)}::uuid[]) ORDER BY id FOR NO KEY UPDATE`;
+        const existing = await tx.productVariant.findMany({ where: { productId } });
+        const variants = mergeVariantList(existing, input);
+        // Пока форма была открыта, вещь переехала в другую карточку или её убрали: записали бы её второй копией
+        const lost = variants.find((v) => v.id && !existing.some((e) => e.id === v.id));
+        if (lost) throw new ConflictException({ message: `Варианта ${lost.sku} в этой карточке больше нет — обновите страницу`, errors: { variants: 'Список вариантов изменился' } });
+        taken(twice(variants));
+        const sizes = await this.sizes(tx, { ...input, variants }, existing);
+        // Новый вариант узнали по SKU, но это другая вещь: она встала бы на место добавленной из другой вкладки, а ту могли уже заказать
+        taken(variants.find((v, i) => {
+          const e = existing.find((x) => x.id === v.id);
+          const found = e && input.variants.some((x) => !x.id && x.sku.toLowerCase() === v.sku.toLowerCase());
+          return found && (v.colorId !== e.colorId || sizes[i].size !== e.size || (sizes[i].heightRange || null) !== e.heightRange);
+        })?.sku);
+        const gone = existing.filter((e) => !variants.some((v) => v.id === e.id));
         // Вещь продана и ждёт отгрузки: без варианта отправление осталось бы без товара
         const removed = await tx.productVariant.deleteMany({ where: { id: { in: gone.map((v) => v.id) }, reserved: 0 } });
         if (removed.count !== gone.length) {
@@ -538,8 +544,29 @@ function textNow(p: FullProduct): ProductText {
   return { ...pickText(rev ?? p), specialtyIds: rev ? rev.specialtyIds : p.specialties.map((s) => s.specialtyId) };
 }
 
+/** Правка, которую модератор отклонил: открытая форма ещё показывает её, а не витрину */
+function refusedData(p: FullProduct): RevisionData | null {
+  const rev = isLive(p) ? p.revisions[0] : undefined;
+  return rev?.status === 'rejected' ? (rev.data as unknown as RevisionData) : null;
+}
+
+const byId = (ids: string[]) => [...ids].sort().join();
+const differs = (a: RevisionData, b: RevisionData) =>
+  TEXT_FIELDS.some((f) => (a[f] ?? '') !== (b[f] ?? '')) || byId(a.specialtyIds) !== byId(b.specialtyIds) || a.media.order.join() !== b.media.order.join() || a.media.mainId !== b.media.mainId;
+
 /** Изменённое в форме — поверх нынешнего. Без was (вкладка открыта до обновления сайта) — всё из формы */
-const mergeText = (p: FullProduct, input: ProductSaveInput): ProductText => (input.was ? rebaseText(input.was, input, textNow(p)) : input);
+function mergeText(p: FullProduct, input: ProductSaveInput): ProductText {
+  const { was } = input;
+  if (!was) return input;
+  const now = textNow(p);
+  const refused = refusedData(p);
+  if (refused) {
+    // Поправили замечание модератора в той же вкладке: остальное из отклонённой правки уходит на проверку вместе с исправлением
+    for (const f of TEXT_FIELDS) if ((refused[f] ?? '') === (was[f] ?? '')) Object.assign(now, { [f]: refused[f] });
+    if (byId(refused.specialtyIds) === byId(was.specialtyIds)) now.specialtyIds = refused.specialtyIds;
+  }
+  return rebaseText(was, input, now);
+}
 
 const packOf = ({ weightG, lengthMm, widthMm, heightMm }: Pack): Pack => ({ weightG, lengthMm, widthMm, heightMm });
 const samePack = (a: Pack, b: Pack) => a.weightG === b.weightG && a.lengthMm === b.lengthMm && a.widthMm === b.widthMm && a.heightMm === b.heightMm;
@@ -549,11 +576,11 @@ function mergeVariantList(existing: ProductVariant[], { variants, was }: Pick<Pr
   if (!was) return variants;
   const seen = new Map(was.variants.map((v) => [v.id, v]));
   const rows = new Map(existing.map((e) => [e.id, e]));
-  // Упаковка в форме одна на все варианты и взята из первого: не меняли её — берём нынешнюю
+  // Упаковка в форме одна на все варианты и взята из первого. Не меняли её — у каждого остаётся своя, у нового и незаполненного — как у первого
   const first = was.variants[0];
   const packFor = (v: Pack, e?: ProductVariant) => {
-    const now = first && samePack(v, first) ? (rows.get(first.id) ?? e) : undefined;
-    return packOf(now && now.weightG && now.lengthMm && now.widthMm && now.heightMm ? now : v);
+    const now = first && samePack(v, first) ? [e, rows.get(first.id)] : [];
+    return packOf(now.find((x) => x?.weightG && x.lengthMm && x.widthMm && x.heightMm) ?? v);
   };
   const fresh = existing.filter((e) => !seen.has(e.id) && !variants.some((v) => v.id === e.id));
 
@@ -586,8 +613,7 @@ function mergeVariantList(existing: ProductVariant[], { variants, was }: Pick<Pr
 }
 
 /** Фото и видео, как их видит поставщик: с правкой, которая ждёт модератора. Ещё не сохранённые — в конце */
-function mediaNow(p: FullProduct) {
-  const rev = pendingData(p);
+function mediaNow(p: FullProduct, rev = pendingData(p)) {
   if (!rev) return { media: p.media, mainId: p.media.find((m) => m.isMain)?.id ?? null };
   const order = new Map(rev.media.order.map((id, i) => [id, i]));
   const place = (m: ProductMedia) => order.get(m.id) ?? 999 + m.position;
@@ -600,11 +626,15 @@ function mediaNow(p: FullProduct) {
  * before — медиа до начала сохранения: форма без was (вкладка открыта до обновления сайта) их не перечисляет, считаем, что видела все
  */
 function mergeMedia(p: FullProduct, { order: sent, mainId: sentMain, was }: ProductSaveInput['media'], before: string[]): MediaState {
-  const now = mediaNow(p);
+  // Правку отклонили, а форма показывает её список: он и есть основа, как и тексты (mergeText)
+  const refused = refusedData(p);
+  const left = (ids: string[]) => ids.filter((id) => p.media.some((m) => m.id === id)).join();
+  const rev = refused && was && left(refused.media.order) === left(was.order) && refused.media.mainId === was.mainId ? refused : pendingData(p);
+  const now = mediaNow(p, rev);
   const here = now.media.map((m) => m.id);
   const seen = new Set(was ? [...was.order, ...was.uploaded] : before);
   // Сохранено в соседней вкладке или скачано из фида. Загруженное там, но не сохранённое, не трогаем: судьбу файла решит его вкладка
-  const saved = new Set([...(isLive(p) ? p.media.filter((m) => m.approved).map((m) => m.id) : here), ...(pendingData(p)?.media.order ?? [])]);
+  const saved = new Set([...(isLive(p) ? p.media.filter((m) => m.approved).map((m) => m.id) : here), ...(rev?.media.order ?? [])]);
   const theirs = here.filter((id) => saved.has(id) && !seen.has(id));
   // Убранное в соседней вкладке эта форма вернуть не просит: она о нём не знает
   const present = new Set(was ? here : p.media.map((m) => m.id));

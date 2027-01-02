@@ -143,3 +143,59 @@ test('поставщик: цена, сохранённая в одной вкл�
     await product.remove();
   }
 });
+
+test('поставщик: форма показывает то, что на сервере, — и пробел в конце текста, и пустой список вариантов не мешают', async ({ page: a, context }) => {
+  const product = await draft(a, context);
+  const save = (page: Page) => page.getByRole('button', { name: 'Сохранить черновик' }).click();
+  const moved = (page: Page, what: string) => expect(page.getByText(`Сохранено. Пока карточка была открыта, в ней поменялись: ${what}. Проверьте, всё ли верно.`)).toBeVisible();
+  try {
+    for (const hue of [0, 120, 240]) expect((await a.request.post(`/api/supplier/products/${product.id}/media`, { headers: product.headers, multipart: { file: await photo(a, hue) } })).ok()).toBe(true);
+    const b = await product.open();
+    // Текст вставили из документа — с переводом строки в конце
+    await a.getByLabel('Описание').fill('Текст первой вкладки\n');
+    await save(a);
+    await expect(a.getByText('Сохранено', { exact: true })).toBeVisible();
+    await b.reload();
+    await b.waitForLoadState('networkidle');
+    await b.getByLabel('Описание').fill('Новый текст второй вкладки');
+    await save(b);
+    await expect(b.getByText('Сохранено', { exact: true })).toBeVisible();
+    await a.getByLabel('Название товара').fill('Костюм вкладки 2');
+    await save(a);
+    await moved(a, 'текст или свойства');
+    await expect(a.getByLabel('Описание')).toHaveValue('Новый текст второй вкладки');
+
+    // Описание стёрли во второй вкладке, а из первой отправляют на модерацию: видно, чего не хватает и почему
+    await b.reload();
+    await b.waitForLoadState('networkidle');
+    await b.getByLabel('Описание').fill('');
+    await save(b);
+    await expect(b.getByText('Сохранено', { exact: true })).toBeVisible();
+    await a.getByRole('button', { name: 'Отправить на модерацию' }).click();
+    await expect(a.getByRole('alert').filter({ hasText: 'добавьте описание. Пока карточка была открыта, в ней поменялись: текст или свойства' })).toBeVisible();
+    await expect(a.getByLabel('Описание')).toHaveValue('');
+
+    // Размер вписали вместе с ростом: никто, кроме этого человека, вариант не менял
+    await a.getByRole('button', { name: 'M', exact: true }).click();
+    const modal = a.getByRole('dialog');
+    await modal.getByLabel('Размер', { exact: true }).fill('48/170-176');
+    await modal.locator('button[type=submit]').click();
+    await save(a);
+    await expect(a.getByText('Сохранено', { exact: true })).toBeVisible();
+    expect((await product.card()).variants).toMatchObject([{ size: 'L' }]);
+
+    // Во второй вкладке убрали последний вариант
+    const { media, ...card } = (await product.card()) as Card & Record<string, unknown>;
+    const order = media.map((m) => m.id);
+    const emptied = await a.request.put(`/api/supplier/products/${product.id}`, { headers: product.headers, data: { ...card, variants: [], media: { order, mainId: order[0] } } });
+    expect(emptied.status(), await emptied.text()).toBe(200);
+    await a.getByLabel('Название товара').fill('Костюм вкладки 3');
+    await save(a);
+    await moved(a, 'варианты');
+    await expect(a.getByText('Варианты · 0', { exact: true })).toBeVisible();
+    await save(a);
+    await expect(a.getByText('Сохранено', { exact: true })).toBeVisible();
+  } finally {
+    await product.remove();
+  }
+});

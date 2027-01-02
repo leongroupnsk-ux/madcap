@@ -33,6 +33,9 @@ const packOf = (v?: Variant): Pack => ({
 });
 const samePack = (a: Pack, b: Pack) => a.weightG === b.weightG && a.lengthMm === b.lengthMm && a.widthMm === b.widthMm && a.heightMm === b.heightMm;
 
+/** Пробелы по краям сервер убирает */
+const trimmed = <T,>(x: T) => (typeof x === 'string' ? x.trim() : x);
+
 /** Что поменялось не в этой форме: показывала shown, отправили sent, вернулось now. Остаток не считаем: его меняют продажи */
 function changedElsewhere(shown: Product, sent: { text: Text; variants: Variant[]; media: Media[] }, now: Product) {
   const texts = ['title', 'brandId', 'categoryId', 'gender', 'fabric', 'treatment', 'washing', 'description', 'premium'] as const;
@@ -43,9 +46,11 @@ function changedElsewhere(shown: Product, sent: { text: Text; variants: Variant[
     (now.variants.length !== sent.variants.length ||
       sent.variants.some((v) => {
         const [was, is] = [shown, now].map((p) => p.variants.find((x) => x.id === v.id));
-        return v.id && (!is || (was && fields.some((k) => v[k] === was[k] && is[k] !== v[k])));
+        // Размер и рост — пара, как на сервере: рост мог взяться из вписанного размера
+        const resized = was && (v.size !== was.size || (v.heightRange || null) !== (was.heightRange || null));
+        return v.id && (!is || (was && fields.some((k) => !(resized && (k === 'size' || k === 'heightRange')) && v[k] === was[k] && is[k] !== v[k])));
       })) && 'варианты',
-    (texts.some((k) => sent.text[k] === shown[k] && now[k] !== shown[k]) || !same(now.specialtyIds, sent.text.specialtyIds)) && 'текст или свойства',
+    (texts.some((k) => trimmed(sent.text[k]) === shown[k] && now[k] !== shown[k]) || !same(now.specialtyIds, sent.text.specialtyIds)) && 'текст или свойства',
   ].filter(Boolean);
 }
 const listed = (media: Media[]) => ({ order: media.map((m) => m.id), mainId: media.find((m) => m.isMain)?.id ?? null });
@@ -70,6 +75,8 @@ export function ProductForm({ dict, initial }: Props) {
   const [specOpen, setSpecOpen] = useState(false);
   const dragId = useRef<string | null>(null);
   const files = useRef(new Map<string, File>());
+  // Файл, на который сервер не ответил: снимок мог записаться
+  const unanswered = useRef<string | null>(null);
   // Всё, что уже присылал сервер. Убранное в форме лежит на нём до сохранения, а у опубликованного товара — до решения модератора
   const seen = useRef(new Set(initial?.media.map((m) => m.id)));
   // Список на сервере при открытии и после сохранения, uploaded — пришедшее с тех пор. Без него сервер принял бы фото из соседней вкладки за убранные
@@ -153,18 +160,19 @@ export function ProductForm({ dict, initial }: Props) {
     return added;
   };
 
-  const apply = (p: Product) => {
+  /** saved — форма ушла на сервер целиком и была заблокирована: его ответ и есть то, что в ней введено */
+  const apply = (p: Product, saved = false) => {
     unseen(p);
     was.current = { ...listed(p.media), uploaded: [] };
     const before = shown.current;
     shown.current = p;
     // Сохранённое в другой вкладке показываем, а введённое здесь и ещё не сохранённое остаётся
-    setText((t) => rebaseText(textOf(before), t, textOf(p)));
-    setPack((k) => (p.variants.length && samePack(k, packOf(before?.variants[0])) ? packOf(p.variants[0]) : k));
+    setText((t) => (saved ? textOf(p) : rebaseText(textOf(before), t, textOf(p))));
+    setPack((k) => (p.variants.length && (saved || samePack(k, packOf(before?.variants[0]))) ? packOf(p.variants[0]) : k));
     setProduct(p);
     setMedia(p.media);
     setMainId(p.media.find((m) => m.isMain)?.id ?? null);
-    setVariants(p.variants.length ? p.variants : variants);
+    setVariants(saved || p.variants.length ? p.variants : variants);
   };
 
   async function run(label: string, fn: () => Promise<void>) {
@@ -212,16 +220,21 @@ export function ProductForm({ dict, initial }: Props) {
       if (uploaded) p = await api<Product>(`/supplier/products/${p.id}`, payload(p.variants, uploaded.list, uploaded.main), 'PUT');
       // Меняли ещё где-то: в соседней вкладке, у коллеги, в фиде. Ничего не пропало, но в форме сейчас станет иначе, чем было перед нажатием
       const moved = isNew || !shown.current ? [] : changedElsewhere(shown.current, { text, variants, media: uploaded?.list ?? media }, p);
-      if (thenSubmit) p = await api<Product>(`/supplier/products/${p.id}/submit`, {});
+      const elsewhere = moved.length ? `Пока карточка была открыта, в ней поменялись: ${moved.join(', ')}. Проверьте, всё ли верно.` : '';
+      if (!isNew) apply(p, true);
+      if (thenSubmit)
+        p = await api<Product>(`/supplier/products/${p.id}/submit`, {}).catch((e) => {
+          throw elsewhere && isApiError(e) ? { ...e, message: `${e.message.replace(/\.$/, '')}. ${elsewhere}` } : e;
+        });
       if (isNew) {
         if (alive.current) router.replace(`/supplier/products/${p.id}?${thenSubmit ? 'submitted' : 'created'}=1`);
         return;
       }
-      apply(p);
+      apply(p, true);
       const said = thenSubmit ? 'Отправлено на модерацию — обычно до 24 часов' : p.revision?.status === 'pending' ? 'Сохранено. Цены и остатки уже обновлены, правки текста и медиа — на модерации.' : 'Сохранено';
       setMessage({
         tone: 'success',
-        text: moved.length ? `${said.replace(/\.$/, '')}. Пока карточка была открыта, в ней поменялись: ${moved.join(', ')}. Проверьте, всё ли верно.` : said,
+        text: elsewhere ? `${said.replace(/\.$/, '')}. ${elsewhere}` : said,
       });
     });
 
@@ -231,13 +244,17 @@ export function ProductForm({ dict, initial }: Props) {
     let list = media;
     let main = mainId;
     const queue = media.filter((m) => files.current.has(m.id));
+    const lost = unseen(p);
     for (const [n, m] of queue.entries()) {
       const file = files.current.get(m.id)!;
       setProgress(`Загружаем ${m.type === 'video' ? 'видео' : 'фото'}: ${n + 1} из ${queue.length}`);
-      const fresh = unseen(await sendFile(p.id, file, 'уберите или замените этот файл и сохраните ещё раз.'));
-      // Только что загруженное — последнее; остальное пришло из соседней вкладки, и без него в списке сервер счёл бы его убранным
+      // В прошлый раз файл записался, а ответ не дошёл: он уже на сервере, второй раз не отправляем
+      const own = unanswered.current === m.id ? lost.filter((x) => x.type === m.type) : [];
+      unanswered.current = m.id;
+      const fresh = own.length ? own : unseen(await sendFile(p.id, file, 'уберите или замените этот файл и сохраните ещё раз.'));
+      unanswered.current = null;
+      // Только что загруженное — последнее. Остальное — копия от повторённого запроса: в список не берём, и сервер её уберёт
       const added = fresh.filter((x) => x.type === m.type).at(-1);
-      list = [...list, ...fresh.filter((x) => x !== added)];
       if (added) {
         files.current.delete(m.id);
         URL.revokeObjectURL(m.id.slice('local-'.length));

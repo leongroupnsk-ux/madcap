@@ -198,6 +198,33 @@ test('адрес курьеру: город набрали, но не выбра
   await expect(drawer.getByRole('radio', { checked: true })).toContainText(new RegExp(`ул\\. Тверская, д\\. 2\\s*${was}`));
 });
 
+test('пункты выдачи: набрали другой город, но не выбрали — пункты прежнего не предлагаются', async ({ page }) => {
+  await signIn(page);
+  await page.goto(MSK_PRODUCT);
+  await page.getByRole('button', { name: 'Добавить в корзину' }).click();
+  await expect(page.getByRole('link', { name: /Добавлено в корзину/ })).toBeVisible();
+  await page.goto('/checkout');
+  await page.getByRole('button', { name: /^Пункт выдачи СДЭК · \d/ }).click();
+  const shops = page.getByRole('dialog', { name: 'Пункты выдачи' });
+  const points = shops.getByRole('listbox', { name: 'Пункты выдачи' }).getByRole('option');
+  await expect(points.first()).toBeVisible();
+  // Открыт пункт в Москве — и он закрывается, как только город начали менять
+  await points.first().click();
+  await expect(shops.getByRole('button', { name: 'Привезти сюда' })).toBeVisible();
+  await shops.getByRole('button', { name: /^Город: Москва/ }).click();
+  await shops.getByLabel('Город', { exact: true }).fill('Казань');
+  await expect(shops.getByText('Выберите город из подсказок')).toBeVisible();
+  await expect(points).toHaveCount(0);
+  await expect(shops.getByRole('button', { name: 'Привезти сюда' })).toHaveCount(0);
+  await audit(page);
+
+  const saved = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/api/me/addresses'));
+  await shops.getByRole('option', { name: /^Казань/ }).click();
+  await points.first().click();
+  await shops.getByRole('button', { name: 'Привезти сюда' }).click();
+  expect((await saved).postDataJSON()).toMatchObject({ type: 'pvz', city: 'Казань', cityCode: 424 });
+});
+
 test('адрес курьеру: подсказка улицы в другом городе меняет и город, а без кода СДЭК его просят выбрать', async ({ page }) => {
   const { addressSuggest } = (await (await page.request.get('/api/delivery/config')).json()) as { addressSuggest: boolean };
   test.skip(!addressSuggest, 'Подсказки улиц выключены: нет ключа DADATA_API_KEY');
@@ -207,9 +234,27 @@ test('адрес курьеру: подсказка улицы в другом �
     return r.fulfill({ json: [{ value: `г Казань, ${name}`, street: name, house: 'д 1', city: 'Казань', region: 'Респ Татарстан', postalCode: null, cityCode: coded ? 424 : null }] });
   });
   const { drawer, saves, city, street, save, refused } = await courierForm(page);
+  const streets = drawer.getByRole('listbox', { name: 'Подсказки адреса' });
   await expect(city).toHaveValue('Москва');
+  // Кода нет, а город уже выбран: это может быть посёлок, который DaData относит к большому городу. Выбранное не трогаем
   await street.fill('Ленина');
-  await drawer.getByRole('option', { name: /^ул Ленина/ }).click();
+  await streets.getByRole('option', { name: /^ул Ленина/ }).click();
+  await expect(city).toHaveValue('Москва');
+
+  // Улицу набрали, подсказку не нажали и вернулись к городу: список улиц не открывается поверх списка городов
+  await street.fill('Ленина');
+  await expect(streets).toBeVisible();
+  let asked = 0;
+  page.on('request', (r) => void (asked += Number(r.url().includes('/api/delivery/address-suggest'))));
+  await city.fill('Каз');
+  await expect(drawer.getByRole('listbox', { name: 'Подходящие города' })).toBeVisible();
+  await page.waitForTimeout(600);
+  await expect(streets).toHaveCount(0);
+  expect(asked).toBe(0);
+
+  // Город набран, но не выбран: подсказка улицы его дописывает, а выбрать всё равно просим
+  await street.fill('Ленина 1');
+  await streets.getByRole('option', { name: /^ул Ленина/ }).click();
   await expect(city).toHaveValue('Казань');
   await save.click();
   await expect(refused).toBeVisible();
