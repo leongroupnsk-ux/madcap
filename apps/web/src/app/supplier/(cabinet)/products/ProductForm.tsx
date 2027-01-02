@@ -21,6 +21,7 @@ const emptyVariant = (colorId: string): Variant => ({ sku: '', size: 'M', height
 const LIVE = new Set(['published', 'hidden']);
 /** Фото и видео нового товара лежат в форме, пока товар не сохранён: id начинается с local- */
 const isLocal = (id: string) => id.startsWith('local-');
+const listed = (media: Media[]) => ({ order: media.map((m) => m.id), mainId: media.find((m) => m.isMain)?.id ?? null });
 /** Ошибки этих полей показаны рядом с ними, вариантов — под таблицей; остальные — в общем сообщении */
 const OWN_PLACE = /^(title|brandId|categoryId|description|variants)(\.|$)/;
 
@@ -52,6 +53,8 @@ export function ProductForm({ dict, initial }: Props) {
   const files = useRef(new Map<string, File>());
   // Всё, что уже присылал сервер. Убранное в форме лежит на нём до сохранения, а у опубликованного товара — до решения модератора
   const seen = useRef(new Set(initial?.media.map((m) => m.id)));
+  // Список на сервере при открытии и после сохранения, uploaded — пришедшее с тех пор. Без него сервер принял бы фото из соседней вкладки за убранные
+  const was = useRef({ ...listed(initial?.media ?? []), uploaded: [] as string[] });
   // Номер новой карточки: повтор после обрыва связи не создаст второй товар
   const requestId = useRef<string | null>(null);
   // Ушли со страницы, пока товар сохранялся: он досохранится, но назад к нему не перебрасываем
@@ -115,18 +118,22 @@ export function ProductForm({ dict, initial }: Props) {
       oldPrice: v.oldPrice || null,
       heightRange: v.heightRange || null,
     })),
-    media: { order: list.map((m) => m.id).filter((id) => !isLocal(id)), mainId: main && !isLocal(main) ? main : null },
+    media: { order: list.map((m) => m.id).filter((id) => !isLocal(id)), mainId: main && !isLocal(main) ? main : null, was: was.current },
   });
 
   /** Чего сервер раньше не присылал; присланное запоминаем. Сравнивать с формой нельзя: убранное в ней вернулось бы с ответом на следующую загрузку */
   const unseen = (p: Product) => {
     const added = p.media.filter((m) => !seen.current.has(m.id));
-    for (const m of added) seen.current.add(m.id);
+    for (const m of added) {
+      seen.current.add(m.id);
+      was.current.uploaded.push(m.id);
+    }
     return added;
   };
 
   const apply = (p: Product) => {
     unseen(p);
+    was.current = { ...listed(p.media), uploaded: [] };
     setProduct(p);
     setMedia(p.media);
     setMainId(p.media.find((m) => m.isMain)?.id ?? null);
@@ -175,15 +182,19 @@ export function ProductForm({ dict, initial }: Props) {
       }
       const uploaded = await uploadLocal(p);
       if (uploaded) p = await api<Product>(`/supplier/products/${p.id}`, payload(p.variants, uploaded.list, uploaded.main), 'PUT');
+      // Фото меняли ещё где-то: в соседней вкладке, у коллеги, в фиде. Ничего не пропало, но список в форме сейчас сменится
+      const mine = (uploaded?.list ?? media).map((m) => m.id);
+      const moved = p.media.length !== mine.length || p.media.some((m) => !mine.includes(m.id));
       if (thenSubmit) p = await api<Product>(`/supplier/products/${p.id}/submit`, {});
       if (isNew) {
         if (alive.current) router.replace(`/supplier/products/${p.id}?${thenSubmit ? 'submitted' : 'created'}=1`);
         return;
       }
       apply(p);
+      const said = thenSubmit ? 'Отправлено на модерацию — обычно до 24 часов' : p.revision?.status === 'pending' ? 'Сохранено. Цены и остатки уже обновлены, правки текста и медиа — на модерации.' : 'Сохранено';
       setMessage({
         tone: 'success',
-        text: thenSubmit ? 'Отправлено на модерацию — обычно до 24 часов' : p.revision?.status === 'pending' ? 'Сохранено. Цены и остатки уже обновлены, правки текста и медиа — на модерации.' : 'Сохранено',
+        text: moved ? `${said.replace(/\.$/, '')}. Пока карточка была открыта, её фото или видео изменились — проверьте список.` : said,
       });
     });
 
@@ -196,12 +207,16 @@ export function ProductForm({ dict, initial }: Props) {
     for (const [n, m] of queue.entries()) {
       const file = files.current.get(m.id)!;
       setProgress(`Загружаем ${m.type === 'video' ? 'видео' : 'фото'}: ${n + 1} из ${queue.length}`);
-      const [added] = unseen(await sendFile(p.id, file, 'уберите или замените этот файл и сохраните ещё раз.'));
-      if (!added) continue;
-      files.current.delete(m.id);
-      URL.revokeObjectURL(m.id.slice('local-'.length));
-      list = list.map((x) => (x.id === m.id ? { ...added, colorId: x.colorId } : x));
-      if (main === m.id) main = added.id;
+      const fresh = unseen(await sendFile(p.id, file, 'уберите или замените этот файл и сохраните ещё раз.'));
+      // Только что загруженное — последнее; остальное пришло из соседней вкладки, и без него в списке сервер счёл бы его убранным
+      const added = fresh.filter((x) => x.type === m.type).at(-1);
+      list = [...list, ...fresh.filter((x) => x !== added)];
+      if (added) {
+        files.current.delete(m.id);
+        URL.revokeObjectURL(m.id.slice('local-'.length));
+        list = list.map((x) => (x.id === m.id ? { ...added, colorId: x.colorId } : x));
+        if (main === m.id) main = added.id;
+      }
       setMedia(list);
       setMainId(main);
     }

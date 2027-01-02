@@ -170,6 +170,17 @@ export const MAX_VIDEOS = 2;
 export const productMediaOrderSchema = z.object({
   order: z.array(z.string().uuid()).max(MAX_PHOTOS + MAX_VIDEOS),
   mainId: z.string().uuid().nullable(),
+  /**
+   * Что форма получила от сервера: список и главное фото — при открытии, uploaded — с ответами на загрузки. По нему видно, что убрали
+   * в этой форме, а что загрузили в соседней вкладке: чего форма не видела, остаётся, чего в ней не меняли — не меняется
+   */
+  was: z
+    .object({
+      order: z.array(z.string().uuid()).max(500),
+      mainId: z.string().uuid().nullable(),
+      uploaded: z.array(z.string().uuid()).max(500).default([]),
+    })
+    .optional(),
 });
 
 export const productSaveSchema = productTextSchema.extend({

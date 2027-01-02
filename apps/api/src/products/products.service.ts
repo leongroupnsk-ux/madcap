@@ -24,6 +24,8 @@ export type RevisionData = TextFields & {
   media: { order: string[]; mainId: string | null; removed: string[] };
 };
 
+type MediaState = RevisionData['media'];
+
 type FullProduct = Product & {
   variants: ProductVariant[];
   media: ProductMedia[];
@@ -151,16 +153,10 @@ export class ProductsService {
   /** Для поставщика: если есть ревизия на модерации — показываем его правки поверх живой версии. У товара не с витрины правится сама карточка. */
   view(p: FullProduct) {
     const revision = isLive(p) ? p.revisions[0] : undefined;
-    const rev = revision?.status === 'pending' ? (revision.data as unknown as RevisionData) : null;
+    const rev = pendingData(p);
     const text: TextFields = rev ? pickText(rev) : pickText(p);
     const specialtyIds = rev ? rev.specialtyIds : p.specialties.map((s) => s.specialtyId);
-    const removed = new Set(rev?.media.removed ?? []);
-    let media = p.media.filter((m) => !removed.has(m.id));
-    if (rev) {
-      const order = new Map(rev.media.order.map((id, i) => [id, i]));
-      media = [...media].sort((a, b) => (order.get(a.id) ?? 999 + a.position) - (order.get(b.id) ?? 999 + b.position));
-    }
-    const mainId = rev ? rev.media.mainId : (p.media.find((m) => m.isMain)?.id ?? null);
+    const { media, mainId } = mediaNow(p);
     return {
       id: p.id,
       slug: p.slug,
@@ -251,11 +247,6 @@ export class ProductsService {
   async save(supplier: Supplier, id: string, input: ProductSaveInput, actor: User) {
     const was = await this.load(supplier.id, id);
     await this.checkRefs(input);
-    // Фото, которые видела форма: скачанное из фида, пока она сохранялась, не трогаем
-    const known = new Set(was.media.map((m) => m.id));
-    const order = input.media.order.filter((m) => known.has(m));
-    const mainId = input.media.mainId && order.includes(input.media.mainId) ? input.media.mainId : (order[0] ?? null);
-
     await this.syncVariants(id, input);
 
     const files = await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
@@ -263,14 +254,18 @@ export class ProductsService {
       // на витрину без проверки или пропала. Что с ней делать, решаем по нынешнему статусу
       await tx.$queryRaw`SELECT id FROM products WHERE id = ${id}::uuid FOR NO KEY UPDATE`;
       const p = await tx.product.findUniqueOrThrow({ where: { id }, include });
-      const removed = p.media.filter((m) => known.has(m.id) && !order.includes(m.id));
+      const { order, mainId, removed: gone } = mergeMedia(p, input.media, was.media.map((m) => m.id));
+      const removed = p.media.filter((m) => gone.includes(m.id));
       await tx.productRevision.deleteMany({ where: { productId: id, status: { in: ['pending', 'rejected'] } } });
 
       if (!isLive(p)) {
         await tx.product.update({ where: { id }, data: { ...textData(input), manualOverride: p.source !== 'manual' ? true : p.manualOverride } });
         await tx.productSpecialty.deleteMany({ where: { productId: id } });
         await tx.productSpecialty.createMany({ data: input.specialtyIds.map((specialtyId) => ({ productId: id, specialtyId })) });
-        for (const [i, mid] of order.entries()) await tx.productMedia.updateMany({ where: { id: mid }, data: { position: i, isMain: mid === mainId } });
+        // Фото не меняли — не меняем и места: фото из фида, которые ещё скачиваются, встанут между нынешними
+        const now = mediaNow(p);
+        const same = input.media.was && mainId === now.mainId && order.join() === now.media.map((m) => m.id).join();
+        if (!same) for (const [i, mid] of order.entries()) await tx.productMedia.updateMany({ where: { id: mid }, data: { position: i, isMain: mid === mainId } });
         await tx.productMedia.deleteMany({ where: { id: { in: removed.map((m) => m.id) } } });
         return removed;
       }
@@ -282,7 +277,7 @@ export class ProductsService {
       const next: RevisionData = {
         ...pickText(textData(input)),
         specialtyIds: [...input.specialtyIds].sort(),
-        media: { order, mainId, removed: removed.map((m) => m.id) },
+        media: { order, mainId, removed: gone },
       };
       const changed =
         TEXT_FIELDS.some((f) => (live[f] ?? '') !== (next[f] ?? '')) ||
@@ -295,10 +290,9 @@ export class ProductsService {
         await tx.productRevision.create({ data: { productId: id, data: next as unknown as Prisma.InputJsonValue } });
         return [];
       }
-      // Правки отменены: неодобренные медиа, которых нет в живой версии, удаляем.
-      const extra = p.media.filter((m) => known.has(m.id) && !m.approved);
-      await tx.productMedia.deleteMany({ where: { id: { in: extra.map((m) => m.id) } } });
-      return extra;
+      // Правки отменены: осталось ровно одобренное, а убранное — то, чего на витрине не было. Загруженное в соседней вкладке сюда не входит
+      await tx.productMedia.deleteMany({ where: { id: { in: gone } } });
+      return removed;
     }));
     await this.media.deleteFilesOf(files);
     await this.audit.log(actor.id, 'product.save', 'product', id);
@@ -524,6 +518,47 @@ function notReady(p: Pick<Product, 'moderationStatus' | 'description'> & { media
   const photos = photosIn(p.media);
   const gaps = gapsOf({ photos, variants: p.variants, description: p.description });
   return gaps.length ? `Нельзя отправить на модерацию: ${gaps.map((g) => GAP_ADVICE[g](photos)).join('; ')}` : null;
+}
+
+/** Правка опубликованного товара, которая ждёт модератора */
+function pendingData(p: FullProduct): RevisionData | null {
+  const rev = isLive(p) ? p.revisions[0] : undefined;
+  return rev?.status === 'pending' ? (rev.data as unknown as RevisionData) : null;
+}
+
+/** Фото и видео, как их видит поставщик: с правкой, которая ждёт модератора. Ещё не сохранённые — в конце */
+function mediaNow(p: FullProduct) {
+  const rev = pendingData(p);
+  if (!rev) return { media: p.media, mainId: p.media.find((m) => m.isMain)?.id ?? null };
+  const order = new Map(rev.media.order.map((id, i) => [id, i]));
+  const place = (m: ProductMedia) => order.get(m.id) ?? 999 + m.position;
+  return { media: p.media.filter((m) => !rev.media.removed.includes(m.id)).sort((a, b) => place(a) - place(b)), mainId: rev.media.mainId };
+}
+
+/**
+ * Список медиа после сохранения: изменённое в форме — поверх того, что на сервере сейчас. Карточка бывает открыта в двух вкладках, и фото
+ * приходят из фида, пока её правят, поэтому убираем только то, что форма видела и чего в ней не стало.
+ * before — медиа до начала сохранения: форма без was (вкладка открыта до обновления сайта) их не перечисляет, считаем, что видела все
+ */
+function mergeMedia(p: FullProduct, { order: sent, mainId: sentMain, was }: ProductSaveInput['media'], before: string[]): MediaState {
+  const now = mediaNow(p);
+  const here = now.media.map((m) => m.id);
+  const seen = new Set(was ? [...was.order, ...was.uploaded] : before);
+  // Сохранено в соседней вкладке или скачано из фида. Загруженное там, но не сохранённое, не трогаем: судьбу файла решит его вкладка
+  const saved = new Set([...(isLive(p) ? p.media.filter((m) => m.approved).map((m) => m.id) : here), ...(pendingData(p)?.media.order ?? [])]);
+  const theirs = here.filter((id) => saved.has(id) && !seen.has(id));
+  // Убранное в соседней вкладке эта форма вернуть не просит: она о нём не знает
+  const present = new Set(was ? here : p.media.map((m) => m.id));
+  const own = sent.filter((id) => present.has(id));
+
+  const sameOrder = was && sent.join() === was.order.join();
+  const order = sameOrder ? here.filter((id) => own.includes(id) || theirs.includes(id)) : [...own, ...theirs];
+  const main = was && sentMain === was.mainId ? [now.mainId] : [sentMain, was ? now.mainId : null];
+  return {
+    order,
+    mainId: main.find((id) => id && order.includes(id)) ?? order[0] ?? null,
+    removed: p.media.map((m) => m.id).filter((id) => !order.includes(id) && (seen.has(id) || !here.includes(id))),
+  };
 }
 
 export function pickText(src: TextFields): TextFields {
