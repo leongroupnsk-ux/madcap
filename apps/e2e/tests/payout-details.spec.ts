@@ -110,7 +110,7 @@ test('с кодом: заявка ждёт проверки, владелец п
     // Общий демо-кабинет остаётся без заявки и без кода: иначе в него не войдут другие сценарии
     const { request } = (await (await seller.ctx.request.get('/api/supplier/payouts')).json()) as { request: { id: string } | null };
     if (request) await seller.post(`/supplier/payouts/requests/${request.id}/withdraw`);
-    await seller.post('/auth/totp/disable', { password, code: phoneCode(secret) });
+    expect((await seller.post('/auth/totp/disable', { code: phoneCode(secret) })).ok(), 'код у демо-кабинета выключен').toBe(true);
     await seller.ctx.close();
     await owner.ctx.close();
   }

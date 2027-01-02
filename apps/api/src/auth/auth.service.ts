@@ -277,6 +277,7 @@ export class AuthService {
     if (!user.totpSecret || !verifyTotp(user.totpSecret, code)) {
       throw new BadRequestException({ message: 'Неверный код', errors: { code: 'Неверный код' } });
     }
+    await this.limits.reset('totp', user.id);
     // Включаем именно тот ключ, по которому проверили код: в другой вкладке его могли заменить, и войти стало бы нельзя
     const { count } = await this.prisma.user.updateMany({ where: { id: user.id, totpSecret: user.totpSecret, totpEnabledAt: null }, data: { totpEnabledAt: new Date() } });
     if (!count) throw new ConflictException({ message: 'Вход с кодом уже включён, или ключ поменялся в другой вкладке. Обновите страницу.' });
@@ -292,6 +293,7 @@ export class AuthService {
     if (!user.totpSecret || !user.totpEnabledAt || !verifyTotp(user.totpSecret, code)) {
       throw new BadRequestException({ message: 'Неверный код', errors: { code: 'Неверный код' } });
     }
+    await this.limits.reset('totp', user.id);
     const { count } = await this.prisma.user.updateMany({ where: { id: user.id, totpSecret: user.totpSecret }, data: { totpEnabledAt: null, totpSecret: null } });
     if (!count) throw new ConflictException({ message: 'Вход с кодом уже выключен. Обновите страницу.' });
     if (user.role === 'admin') await this.audit.log(user.id, 'auth.2fa.disable', 'user', user.id);

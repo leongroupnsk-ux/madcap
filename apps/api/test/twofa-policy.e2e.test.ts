@@ -184,6 +184,15 @@ describe('код входа сотрудников: кому обязателе�
     await signIn('owner@example.ru', totpCode(secret)).expect(200);
   });
 
+  it('попытки считаем только неверные: включать и выключать код можно сколько нужно', async () => {
+    const { agent: sup } = await makeSupplier(app, await makeUser(app, 'owner@example.ru', 'admin'), 'owner@sup.ru', '7707083893');
+    const off = (code: string) => sup.post('/api/auth/totp/disable').set('Origin', ORIGIN).send({ code });
+    for (let i = 0; i < 4; i++) await off(totpCode((await enableCode(sup)).secret)).expect(200);
+    const { secret } = await enableCode(sup);
+    for (let i = 0; i < 5; i++) await off('000000').expect(400);
+    await off(totpCode(secret)).expect(429);
+  });
+
   it('о включении и выключении — письмо на почту аккаунта', async () => {
     const { agent: sup } = await makeSupplier(app, await makeUser(app, 'owner@example.ru', 'admin'), 'owner@sup.ru', '7707083893');
     const { secret } = await enableCode(sup);

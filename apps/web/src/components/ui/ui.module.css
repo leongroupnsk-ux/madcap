@@ -131,9 +131,11 @@
 .chip {
   display: inline-flex;
   align-items: center;
-  height: 36px;
-  padding: 0 16px;
-  border-radius: var(--r-pill);
+  justify-content: center;
+  /* Длинная подпись на телефоне переносится — кнопка растёт вместе с ней */
+  min-height: 36px;
+  padding: 6px 16px;
+  border-radius: 18px;
   border: 1px solid var(--c-border-strong);
   background: var(--c-surface);
   color: var(--c-text);
