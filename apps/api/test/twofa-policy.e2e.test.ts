@@ -295,6 +295,28 @@ describe('код входа сотрудников: кому обязателе�
       expect(letters('support@example.ru')).toHaveLength(1);
     });
 
+    it('сброс, включение и удаление в тот же миг, когда человек работает: никто не получает ошибку базы', async () => {
+      const owner = await makeUser(app, 'boss@example.ru', 'admin');
+      for (const way of ['сброс', 'удаление', 'включение'] as const) {
+        for (let i = 0; i < 5; i++) {
+          const email = `p${i}-${randomUUID()}@example.ru`;
+          const person = await makeUser(app, email, 'buyer', { twofa: way === 'сброс' });
+          const id = await idOf(email);
+          const key = way === 'включение' ? (await person.post('/api/auth/totp/setup').set('Origin', ORIGIN).send({ password: PASSWORD }).expect(201)).body.secret : null;
+          // Отметка «был на сайте» пишется не чаще раза в 10 минут — здесь она нужна каждому запросу
+          await prisma.session.updateMany({ where: { userId: id }, data: { lastSeenAt: new Date(0) } });
+          const act = key
+            ? person.post('/api/auth/totp/enable').set('Origin', ORIGIN).send({ code: totpCode(key) })
+            : way === 'сброс' ? resetStaff(owner, id) : owner.post(`/api/admin/users/${id}/delete`).set('Origin', ORIGIN).send({});
+          const me = () => person.get('/api/auth/me');
+          const res = await Promise.all([me(), act, me(), me()]);
+          expect(res[1].status, way).toBe(200);
+          // 401 — вход уже закрыт
+          expect(res.map((r) => r.status).filter((st) => st !== 200 && st !== 401), way).toEqual([]);
+        }
+      }
+    });
+
     it('сотруднику поставщика — из карточки поставщика, и это видно в её истории', async () => {
       const owner = await makeUser(app, 'boss@example.ru', 'admin');
       const a = await makeSupplier(app, owner, 'a@sup.ru', '7707083893');
