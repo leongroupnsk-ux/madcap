@@ -2,10 +2,10 @@
 
 import { dateTimeRu } from '@aesculap/shared/format';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert } from '@/components/ui';
-import { api, errorText } from '@/lib/api';
+import { useList, useSettled } from '@/lib/useList';
 
 type Row = { query: string; count: number; firstAt: string; lastAt: string };
 type Data = { since: string; total: number; items: Row[] };
@@ -26,21 +26,8 @@ const date = (d: string) => dateTimeRu(d);
 export function EmptySearches() {
   const [days, setDays] = useState(30);
   const [q, setQ] = useState('');
-  const [data, setData] = useState<Data | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [again, setAgain] = useState(0);
-
-  useEffect(() => {
-    const t = setTimeout(() => {
-      api<Data>(`/admin/search/empty?days=${days}&limit=200${q.trim() ? `&q=${encodeURIComponent(q.trim())}` : ''}`)
-        .then((d) => {
-          setData(d);
-          setError(null);
-        })
-        .catch((e) => (setData(null), setError(errorText(e))));
-    }, 250);
-    return () => clearTimeout(t);
-  }, [days, q, again]);
+  const search = useSettled(q.trim());
+  const { data, error, load } = useList<Data>(`/admin/search/empty?days=${days}&limit=200${search && `&q=${encodeURIComponent(search)}`}`);
 
   return (
     <>
@@ -67,7 +54,7 @@ export function EmptySearches() {
           <input className={s.input} type="search" value={q} maxLength={100} onChange={(e) => setQ(e.target.value)} placeholder="например, пижама" />
         </label>
       </div>
-      {error && <Alert tone="error" onRetry={() => (setError(null), setAgain((n) => n + 1))}>{error}</Alert>}
+      {error && <Alert tone="error" onRetry={load}>{error}</Alert>}
       <section className={s.panel}>
         <p className={s.muted} aria-live="polite" style={{ marginTop: 0 }}>
           {data ? `Запросов: ${data.total}${data.total > data.items.length ? ` (показаны первые ${data.items.length})` : ''} · с ${date(data.since)}` : !error && 'Загружаем…'}

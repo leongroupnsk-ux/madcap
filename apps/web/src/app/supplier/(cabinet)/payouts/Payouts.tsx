@@ -2,10 +2,11 @@
 
 import { commissionRu, dateRu, formatRub, mskInput, mskParts, percentRu, timeRu } from '@aesculap/shared';
 import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert } from '@/components/ui';
-import { api, errorText } from '@/lib/api';
+import { api } from '@/lib/api';
+import { useList } from '@/lib/useList';
 import { PayoutDetails, PayoutNotice, type PayoutState } from './PayoutDetails';
 
 type Data = PayoutState & {
@@ -35,29 +36,13 @@ const iso = (d: Date) => mskInput(d).slice(0, 10);
 
 /** Выплаты поставщика (ТЗ §7.8): статус онбординга ЮKassa, перечисления по сплиту, отчёт агента, реквизиты. */
 export function Payouts() {
-  /** Статус, комиссия и реквизиты: от периода не зависят */
-  const [data, setData] = useState<Data | null>(null);
-  /** Что пришло за период: строки или отказ. Под другими датами ни то ни другое не показываем */
-  const [got, setGot] = useState<{ period: string; items?: Data['items']; error?: string } | null>(null);
   const [from, setFrom] = useState(iso(new Date(Date.now() - 30 * 86400000)));
   const [to, setTo] = useState(iso(new Date()));
   const [month, setMonth] = useState(mskInput(new Date()).slice(0, 7));
 
-  const period = `from=${from}&to=${to}`;
-  const asked = useRef(period);
-  const load = useCallback(async () => {
-    asked.current = period;
-    try {
-      const d = await api<Data>(`/supplier/payouts?${period}`);
-      // Даты успели сменить: этот ответ уже не нужен и не должен лечь поверх нового
-      if (asked.current !== period) return;
-      setData(d);
-      setGot({ period, items: d.items });
-    } catch (e) {
-      if (asked.current === period) setGot({ period, error: errorText(e) });
-    }
-  }, [period]);
-  useEffect(() => void load(), [load]);
+  // Строки — за выбранный период, а статус, комиссия и реквизиты (data) от него не зависят и остаются на экране при любых датах
+  const { data: got, error: failed, last: data, setLast: setData, load } = useList<Data>(`/supplier/payouts?from=${from}&to=${to}`);
+  const items = got?.items;
   const [promo, setPromo] = useState<RunningPromo | null>(null);
   useEffect(() => {
     api<RunningPromo[]>('/supplier/promotions')
@@ -65,7 +50,6 @@ export function Payouts() {
       .catch(() => undefined);
   }, []);
 
-  const { items, error: failed } = got?.period === period ? got : {};
   if (!data) return failed ? <Alert tone="error" onRetry={load}>{failed}</Alert> : null;
   const sum = (k: 'amountGoods' | 'commission' | 'transferred') => (items ?? []).reduce((acc, p) => acc + p[k], 0);
 

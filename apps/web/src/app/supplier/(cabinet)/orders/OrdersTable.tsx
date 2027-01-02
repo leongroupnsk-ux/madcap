@@ -2,11 +2,12 @@
 
 import { SHIPMENT_STATUS_LABEL, dateRu, formatRub } from '@aesculap/shared';
 import Link from 'next/link';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert, Button } from '@/components/ui';
-import { api, errorText, isApiError } from '@/lib/api';
+import { api, isApiError } from '@/lib/api';
+import { useList } from '@/lib/useList';
+import { useListParams } from '@/lib/useListParams';
 
 export type OrderRow = {
   id: string; number: string; createdAt: string; paidAt: string | null; status: string; overdue: boolean; shipBy: string | null; returnAction: boolean;
@@ -31,26 +32,18 @@ export function StatusBadge({ status, overdue, returnAction }: { status: string;
 
 /** Отправления поставщика (ТЗ §7.5): поиск, фильтр статуса, следующее действие в строке. */
 export function OrdersTable() {
-  const router = useRouter();
-  const path = usePathname();
-  const params = useSearchParams();
+  const { params, setParam, q, setQ } = useListParams();
   const status = params.get('status') ?? 'action';
-  const [rows, setRows] = useState<OrderRow[] | null>(null);
-  const [q, setQ] = useState(params.get('q') ?? '');
+  const query = `status=${status}&q=${encodeURIComponent(params.get('q') ?? '')}`;
+  const { data, error: failed, load } = useList<{ items: OrderRow[] }>(`/supplier/orders?${query}`);
+  const rows = data?.items;
+  /** Отказ в действии или печати. Список не загрузился — failed */
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [printing, setPrinting] = useState<string | null>(null);
 
-  const load = useCallback(
-    () =>
-      api<{ items: OrderRow[] }>(`/supplier/orders?status=${status}&q=${encodeURIComponent(params.get('q') ?? '')}`)
-        .then((r) => (setRows(r.items), setError(null)))
-        // Прежние строки — не про этот фильтр
-        .catch((e) => (setRows(null), setError(errorText(e)))),
-    [status, params],
-  );
-  useEffect(() => void load(), [load]);
+  useEffect(() => setError(null), [query]);
   // Выбор — только среди видимых строк с накладной
   const printable = (rows ?? []).filter((r) => r.hasWaybill);
   const selected = printable.filter((r) => picked.has(r.id));
@@ -94,24 +87,12 @@ export function OrdersTable() {
     }
   };
 
-  const setParam = (key: string, value: string) => {
-    const next = new URLSearchParams(params);
-    if (value) next.set(key, value);
-    else next.delete(key);
-    router.replace(`${path}?${next}`);
-  };
-  useEffect(() => {
-    const t = setTimeout(() => (q !== (params.get('q') ?? '') ? setParam('q', q) : undefined), 350);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q]);
-
   const act = async (row: OrderRow, action: string) => {
     setBusy(row.id);
     setError(null);
     try {
       await api(`/supplier/orders/${row.id}/${action}`, {});
-      load();
+      void load();
     } catch (e) {
       setError(isApiError(e) ? e.message : 'Нет связи с сервером');
     } finally {
@@ -138,7 +119,8 @@ export function OrdersTable() {
           ))}
         </select>
       </div>
-      {error && <Alert tone="error" onRetry={rows ? undefined : load}>{error}</Alert>}
+      {error && <Alert tone="error">{error}</Alert>}
+      {failed && <Alert tone="error" onRetry={load}>{failed}</Alert>}
       {/* Массовая печать: накладные/этикетки СДЭК одним PDF и акт приёма-передачи для курьера */}
       <div className={s.printBar} role="group" aria-label="Массовая печать">
         <label className={s.printAll}>
@@ -256,6 +238,11 @@ export function OrdersTable() {
             })}
           </tbody>
         </table>
+        {!rows && !failed && (
+          <p className={s.muted} style={{ padding: 24 }}>
+            Загружаем…
+          </p>
+        )}
         {rows?.length === 0 && (
           <p className={s.muted} style={{ padding: 24 }}>
             {status === 'action' ? 'Сейчас нет заказов, которые ждут действий.' : 'Заказов с таким статусом нет.'}

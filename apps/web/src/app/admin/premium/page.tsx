@@ -2,10 +2,10 @@
 
 import { PREMIUM_CONTACTS, PREMIUM_LEAD_STATUSES, formatRub, type PremiumLeadStatus, dateTimeRu } from '@aesculap/shared';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Chip } from '@/components/ui';
-import { api, errorText } from '@/lib/api';
+import { useList } from '@/lib/useList';
 import t from './thread.module.css';
 
 type Row = { id: string; no: number; unread: number; telegramLinked: boolean; name: string; phone: string; contact: keyof typeof PREMIUM_CONTACTS; status: PremiumLeadStatus; title: string; total: number; count: number; createdAt: string };
@@ -14,21 +14,12 @@ const date = (d: string) => dateTimeRu(d);
 type Filter = PremiumLeadStatus | 'waiting' | 'all';
 const FILTERS: Filter[] = ['waiting', 'new', 'in_progress', 'done', 'cancelled', 'all'];
 const LABEL: Record<Filter, string> = { ...PREMIUM_LEAD_STATUSES, waiting: 'Ждут ответа', all: 'Все' };
-type Counts = Partial<Record<PremiumLeadStatus | 'waiting', number>>;
+type List = { items: Row[]; counts: Partial<Record<PremiumLeadStatus | 'waiting', number>>; unreadTotal: number };
 
 /** Заявки из премиум-капсулы: менеджер перезванивает и ведёт заявку по статусам */
 export default function AdminPremiumPage() {
   const [status, setStatus] = useState<Filter>('waiting');
-  const [data, setData] = useState<{ items: Row[]; counts: Counts; unreadTotal: number } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [again, setAgain] = useState(0);
-  useEffect(() => {
-    setData(null);
-    setError(null);
-    api<{ items: Row[]; counts: Counts; unreadTotal: number }>(`/admin/premium${status === 'all' ? '' : `?status=${status}`}`)
-      .then(setData)
-      .catch((e) => setError(errorText(e)));
-  }, [status, again]);
+  const { data, error, last, load } = useList<List>(`/admin/premium${status === 'all' ? '' : `?status=${status}`}`);
   return (
     <>
       <div className={s.head}>
@@ -41,15 +32,15 @@ export default function AdminPremiumPage() {
         {FILTERS.map((f) => (
           <Chip key={f} active={status === f} onClick={() => setStatus(f)}>
             {LABEL[f]}
-            {f !== 'all' && data?.counts[f] ? ` · ${data.counts[f]}` : ''}
+            {f !== 'all' && last?.counts[f] ? ` · ${last.counts[f]}` : ''}
           </Chip>
         ))}
       </div>
       <p className={s.muted} style={{ margin: '8px 0 16px' }}>
         Покупатель собрал премиум-капсулу и оставил контакты. Онлайн-оплаты нет: менеджер связывается удобным способом и подтверждает состав.
-        {data?.unreadTotal ? <b> Непрочитанных сообщений клиентов: {data.unreadTotal}.</b> : null}
+        {last?.unreadTotal ? <b> Непрочитанных сообщений клиентов: {last.unreadTotal}.</b> : null}
       </p>
-      {error && <Alert tone="error" onRetry={() => setAgain((n) => n + 1)}>{error}</Alert>}
+      {error && <Alert tone="error" onRetry={load}>{error}</Alert>}
       <section className={s.tableCard}>
         <table className={s.table}>
           <thead>
@@ -96,6 +87,7 @@ export default function AdminPremiumPage() {
             ))}
           </tbody>
         </table>
+        {!data && !error && <p className={s.empty}>Загружаем…</p>}
         {data?.items.length === 0 && <p className={s.empty}>Заявок нет.</p>}
       </section>
     </>

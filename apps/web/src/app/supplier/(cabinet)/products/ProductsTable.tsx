@@ -2,12 +2,13 @@
 
 import { formatRub } from '@aesculap/shared/format';
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BatchOutcome, type BatchResult } from '@/components/BatchOutcome';
 import { Badge } from '@/components/supplier/Badge';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert, Button, ButtonLink } from '@/components/ui';
-import { api, errorText, isApiError } from '@/lib/api';
+import { api, errorText } from '@/lib/api';
+import { useList } from '@/lib/useList';
 import { useListParams } from '@/lib/useListParams';
 
 type Row = {
@@ -24,21 +25,19 @@ const STATUSES = [
 
 export function ProductsTable() {
   const { params, setParam, q, setQ } = useListParams();
-  const [data, setData] = useState<ListResponse | null>(null);
+  const { data, error: failed, load } = useList<ListResponse>(`/supplier/products?${params.toString()}`);
+  /** Отказ в действии. Список не загрузился — failed */
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [outcome, setOutcome] = useState<(BatchResult & { verb: string }) | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(
-    () =>
-      api<ListResponse>(`/supplier/products?${params.toString()}`)
-        .then((d) => (setData(d), setError(null)))
-        // Прежние строки — не про этот фильтр
-        .catch((e) => (setData(null), setError(errorText(e)))),
-    [params],
-  );
-  useEffect(() => void load(), [load]);
+  // Действие касается всех отмеченных, и невидимых тоже: под другим фильтром выбор начинается заново, по страницам одного — копится
+  const filter = JSON.stringify([params.get('status'), params.get('q')]);
+  useEffect(() => {
+    setSelected(new Set());
+    setError(null);
+  }, [filter]);
 
   const bulk = async (run: (ids: string[]) => Promise<typeof outcome>) => {
     setBusy(true);
@@ -47,7 +46,7 @@ export function ProductsTable() {
     try {
       setOutcome(await run([...selected]));
       setSelected(new Set());
-      load();
+      void load();
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -111,7 +110,8 @@ export function ProductsTable() {
         )}
       </div>
 
-      {error && <Alert tone="error" onRetry={data ? undefined : load}>{error}</Alert>}
+      {error && <Alert tone="error">{error}</Alert>}
+      {failed && <Alert tone="error" onRetry={load}>{failed}</Alert>}
       {outcome && (
         <div style={{ marginBottom: 16 }}>
           <BatchOutcome {...outcome} />
@@ -168,6 +168,13 @@ export function ProductsTable() {
                 </td>
               </tr>
             ))}
+            {!data && !failed && (
+              <tr>
+                <td colSpan={9} style={{ padding: 32, textAlign: 'center' }} className={s.muted}>
+                  Загружаем…
+                </td>
+              </tr>
+            )}
             {data && data.items.length === 0 && (
               <tr>
                 <td colSpan={9} style={{ padding: 32, textAlign: 'center' }} className={s.muted}>
