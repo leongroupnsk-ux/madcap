@@ -3,9 +3,9 @@
 import { formatRub, plural } from '@aesculap/shared/format';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { useCities, type City } from '@/lib/useCities';
 import p from './product.module.css';
 
-type City = { code: number; city: string; region?: string };
 type Option = { price: number; periodMin: number; periodMax: number } | null;
 type Estimate = {
   city: { code: number; name: string; source: 'picked' | 'address' | 'stored' | 'default' };
@@ -123,14 +123,9 @@ export function DeliveryEstimate({ slug, variantId, sellerCity }: { slug: string
 /** Выбор города по подсказкам СДЭК (как поле «Город» при оформлении) */
 function CityPicker({ onPick, onClose }: { onPick: (c: City) => void; onClose: () => void }) {
   const [q, setQ] = useState('');
-  const [list, setList] = useState<City[]>([]);
+  const { data: list } = useCities(q);
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => ref.current?.focus(), []);
-  useEffect(() => {
-    if (q.trim().length < 2) return setList([]);
-    const t = setTimeout(() => api<City[]>(`/delivery/cities?q=${encodeURIComponent(q.trim())}`).then(setList).catch(() => setList([])), 250);
-    return () => clearTimeout(t);
-  }, [q]);
   return (
     <span className={p.cityPicker}>
       <input
@@ -140,7 +135,7 @@ function CityPicker({ onPick, onClose }: { onPick: (c: City) => void; onClose: (
         onChange={(e) => setQ(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Escape') onClose();
-          if (e.key === 'Enter' && list[0]) onPick(list[0]);
+          if (e.key === 'Enter' && list?.[0]) onPick(list[0]);
         }}
         onBlur={(e) => {
           // Клик по подсказке не должен закрывать список раньше выбора
@@ -150,7 +145,7 @@ function CityPicker({ onPick, onClose }: { onPick: (c: City) => void; onClose: (
         aria-label="Город доставки"
         autoComplete="address-level2"
       />
-      {list.length > 0 && (
+      {list && list.length > 0 && (
         <span className={p.citySuggest} role="listbox" aria-label="Города">
           {list.map((x) => (
             <button key={x.code} type="button" role="option" aria-selected={false} onClick={() => onPick(x)}>

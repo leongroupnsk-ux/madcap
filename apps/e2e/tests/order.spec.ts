@@ -1,4 +1,5 @@
-import { audit, expect, newPassword, register, test, uniqueEmail } from './fixtures';
+import type { Page } from '@playwright/test';
+import { audit, expect, newPassword, register, signIn, test, uniqueEmail } from './fixtures';
 
 /** Товар второго поставщика (демо: «МедТекс», Москва — кабинет demo.msk@example.ru) */
 const MSK_PRODUCT = '/product/kostyum-hirurg-1';
@@ -153,4 +154,71 @@ test('сохранённый адрес больше не подходит: от
   await drawer.getByRole('button', { name: 'Привезти сюда' }).click();
   await expect(drawer).toBeHidden();
   await expect(page.getByRole('button', { name: /^Курьер СДЭК доставка/ })).toBeVisible();
+});
+
+/** Форма нового адреса курьеру у покупателя с одной вещью в корзине. saves — что ушло на сохранение */
+async function courierForm(page: Page) {
+  await signIn(page);
+  await page.goto(MSK_PRODUCT);
+  await page.getByRole('button', { name: 'Добавить в корзину' }).click();
+  await expect(page.getByRole('link', { name: /Добавлено в корзину/ })).toBeVisible();
+  await page.goto('/checkout');
+  await page.getByRole('button', { name: /^Курьер СДЭК · \d/ }).click();
+  const drawer = page.getByRole('dialog', { name: 'Адрес доставки' });
+  const saves: { city: string; cityCode: number; street: string }[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().endsWith('/api/me/addresses')) saves.push(r.postDataJSON());
+  });
+  return { drawer, saves, city: drawer.getByLabel('Город', { exact: true }), street: drawer.getByLabel('Улица и дом'), save: drawer.getByRole('button', { name: 'Сохранить' }), refused: drawer.getByText('Выберите город из подсказок') };
+}
+
+test('адрес курьеру: город набрали, но не выбрали из подсказок — с прежним городом он не сохраняется', async ({ page }) => {
+  const { drawer, saves, city, street, save, refused } = await courierForm(page);
+  await expect(city).toHaveValue('Москва');
+  await city.fill('Казань');
+  await street.fill('ул. Баумана, д. 1');
+  await save.click();
+  await expect(refused).toBeVisible();
+  await audit(page);
+  expect(saves).toEqual([]);
+
+  await drawer.getByRole('option', { name: /^Казань/ }).click();
+  await expect(refused).toHaveCount(0);
+  await save.click();
+  await expect(drawer.getByRole('radio', { checked: true })).toContainText(/ул\. Баумана, д\. 1\s*Казань/);
+  expect(saves).toMatchObject([{ city: 'Казань', cityCode: 424 }]);
+
+  // Передумали и вернули прежнее название — выбирать тот же город заново не нужно
+  await drawer.getByRole('button', { name: '+ Добавить новый адрес' }).click();
+  const was = await city.inputValue();
+  await city.fill('Сам');
+  await city.fill(was);
+  await street.fill('ул. Тверская, д. 2');
+  await save.click();
+  await expect(drawer.getByRole('radio', { checked: true })).toContainText(new RegExp(`ул\\. Тверская, д\\. 2\\s*${was}`));
+});
+
+test('адрес курьеру: подсказка улицы в другом городе меняет и город, а без кода СДЭК его просят выбрать', async ({ page }) => {
+  const { addressSuggest } = (await (await page.request.get('/api/delivery/config')).json()) as { addressSuggest: boolean };
+  test.skip(!addressSuggest, 'Подсказки улиц выключены: нет ключа DADATA_API_KEY');
+  await page.route(/\/api\/delivery\/address-suggest\?/, (r) => {
+    const coded = new URL(r.request().url()).searchParams.get('q') === 'Баумана';
+    const name = coded ? 'ул Баумана, д 1' : 'ул Ленина, д 1';
+    return r.fulfill({ json: [{ value: `г Казань, ${name}`, street: name, house: 'д 1', city: 'Казань', region: 'Респ Татарстан', postalCode: null, cityCode: coded ? 424 : null }] });
+  });
+  const { drawer, saves, city, street, save, refused } = await courierForm(page);
+  await expect(city).toHaveValue('Москва');
+  await street.fill('Ленина');
+  await drawer.getByRole('option', { name: /^ул Ленина/ }).click();
+  await expect(city).toHaveValue('Казань');
+  await save.click();
+  await expect(refused).toBeVisible();
+  expect(saves).toEqual([]);
+
+  await street.fill('Баумана');
+  await drawer.getByRole('option', { name: /^ул Баумана/ }).click();
+  await expect(refused).toHaveCount(0);
+  await save.click();
+  await expect(drawer.getByRole('radio', { checked: true })).toContainText(/ул Баумана, д 1\s*Казань/);
+  expect(saves).toMatchObject([{ city: 'Казань', cityCode: 424, street: 'ул Баумана, д 1' }]);
 });
