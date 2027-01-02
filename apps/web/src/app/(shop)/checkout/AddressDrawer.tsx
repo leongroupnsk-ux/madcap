@@ -4,12 +4,12 @@ import { COURIER_COMMENT_MAX, addressSchema, dateRu, formatRub, mskParts, type A
 import { useEffect, useMemo, useState } from 'react';
 import { useEscape } from '@/components/ui';
 import { api } from '@/lib/api';
+import { useCities, type City } from '@/lib/useCities';
 import c from '@/components/shop/checkout.module.css';
 import { PvzMap } from './PvzMap';
 
 export type SavedAddress = AddressInput & { id: string };
 export type Quote = { type: 'pvz' | 'courier'; tariffCode: number; price: number; periodMin: number; periodMax: number };
-type City = { code: number; city: string; region?: string };
 type Point = { code: string; name: string; address: string; workTime: string; lat: number; lon: number };
 /** Что включено ключами в API: карта ПВЗ (ключ Яндекс Карт) и подсказки адреса курьера (DaData) */
 export type DeliveryFeatures = { mapKey: string | null; addressSuggest: boolean };
@@ -45,23 +45,7 @@ const addressErrors = (a: AddressInput): Record<string, string> => {
 /** Поле «Город» с подсказками СДЭК: код города нужен для тарифа и ПВЗ. */
 function CityInput({ value, onPick, autoFocus }: { value: City | null; onPick: (c: City) => void; autoFocus?: boolean }) {
   const [q, setQ] = useState(value?.city ?? '');
-  const [list, setList] = useState<City[]>([]);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    setFailed(false);
-    if (q.trim().length < 2 || q === value?.city) return setList([]);
-    const t = setTimeout(
-      () =>
-        api<City[]>(`/delivery/cities?q=${encodeURIComponent(q.trim())}`)
-          .then(setList)
-          .catch(() => {
-            setList([]);
-            setFailed(true);
-          }),
-      250,
-    );
-    return () => clearTimeout(t);
-  }, [q, value?.city]);
+  const { data: list, error: failed } = useCities(q, value?.city);
   return (
     <>
       <input className={c.formInput} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Начните вводить: Казань" aria-label="Город" autoComplete="address-level2" autoFocus={autoFocus} />
@@ -70,7 +54,7 @@ function CityInput({ value, onPick, autoFocus }: { value: City | null; onPick: (
           СДЭК не ответил — измените запрос или попробуйте через минуту
         </span>
       )}
-      {list.length > 0 && (
+      {list && list.length > 0 && (
         <div className={c.suggest} role="listbox">
           {list.map((x) => (
             <button
@@ -81,7 +65,6 @@ function CityInput({ value, onPick, autoFocus }: { value: City | null; onPick: (
               onClick={() => {
                 onPick(x);
                 setQ(x.city);
-                setList([]);
               }}
             >
               {x.city}

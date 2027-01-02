@@ -1,11 +1,11 @@
 import { randomInt } from 'node:crypto';
-import type { Browser, BrowserContext, Page, Request } from '@playwright/test';
-import { expect, test } from './fixtures';
+import type { Browser, BrowserContext, Locator, Page, Request } from '@playwright/test';
+import { expect, signIn, test } from './fixtures';
 
 /**
  * Списки кабинета и админки, когда фильтр меняют быстрее, чем отвечает сервер. Под выбранным фильтром — только его строки и его отказ:
  * ни опоздавший ответ на прежний фильтр, ни прежние строки, ни отмеченное в них сюда не попадают. То же — с городом и составом нового
- * заказа по премиум-заявке. Отказы без спешки — section-errors.spec.ts.
+ * заказа по премиум-заявке и с подсказками города у покупателя. Отказы без спешки — section-errors.spec.ts.
  */
 
 type Who = 'admin' | 'supplier';
@@ -326,12 +326,40 @@ for (const [name, list] of Object.entries(LISTS)) {
   });
 }
 
-/** Карточка премиум-заявки с открытой формой «Новый заказ»: в капсуле две вещи одного поставщика */
+/** Ответы API на запросы, у каждого из которых есть название: любой можно придержать или заменить отказом */
+async function answering(page: Page, url: RegExp, nameOf: (q: Request) => string, answer: (name: string) => unknown) {
+  const asks: string[] = [];
+  const held = new Map<string, Promise<void>>();
+  const broken = new Set<string>();
+  await page.route(url, async (r) => {
+    const name = nameOf(r.request());
+    asks.push(name);
+    await held.get(name);
+    await r.fulfill(broken.has(name) ? { status: 500, json: { statusCode: 500, message: BROKEN } } : { json: answer(name) });
+  });
+  const sent = (name: string) => page.waitForRequest((q) => url.test(q.url()) && nameOf(q) === name);
+  /** Отпускает возвращённая функция: она ждёт, пока страница получит ответ и перерисуется */
+  const hold = (name: string) => {
+    let go = () => {};
+    held.set(name, new Promise((done) => (go = done)));
+    return async () => {
+      const answered = page.waitForResponse((a) => url.test(a.url()) && nameOf(a.request()) === name);
+      held.delete(name);
+      go();
+      await (await answered).finished();
+      await painted(page);
+    };
+  };
+  return { asks, broken, sent, hold };
+}
+
 const CITY = { Москва: { code: 44, city: 'Москва', region: 'Москва', point: 'Арбат, 1' }, Казань: { code: 424, city: 'Казань', region: 'Татарстан', point: 'Баумана, 2' } };
 type City = keyof typeof CITY;
 /** Тариф разный для каждого города и числа вещей: по цене видно, на какой запрос этот ответ */
 const fare = (city: City, things: number) => (city === 'Москва' ? 300 : 500) + things;
+const citiesFrom = (start: string) => Object.values(CITY).filter((c) => c.city.startsWith(start));
 
+/** Карточка премиум-заявки с открытой формой «Новый заказ»: в капсуле две вещи одного поставщика */
 async function openOrder(page: Page) {
   const thing = (variantId: string, title: string) => ({ slotLabel: 'Верх', variantId, title, brand: 'Бренд', color: 'Белый', size: 'M', snapshotPrice: 100_000, price: 100_000, available: true, stock: 5, supplier: { id: ID.start, name: 'ООО', city: 'Москва' } });
   const lead = {
@@ -343,9 +371,6 @@ async function openOrder(page: Page) {
   const cityOf = (code: unknown) => (Object.keys(CITY) as City[]).find((c) => CITY[c].code === Number(code))!;
 
   /** Запрос узнаём по названию: «тарифы Казань 2», «пункты Казань», «города Каз» */
-  const asks: string[] = [];
-  const held = new Map<string, Promise<void>>();
-  const broken = new Set<string>();
   const nameOf = (q: Request) => {
     const url = new URL(q.url());
     if (url.pathname.endsWith('/quote')) return `тарифы ${cityOf(q.postDataJSON().cityCode)} ${q.postDataJSON().variantIds.length}`;
@@ -356,41 +381,23 @@ async function openOrder(page: Page) {
     const [what, city, things] = name.split(' ') as [string, City, string];
     if (what === 'тарифы') return [{ supplierId: ID.start, options: [{ type: 'pvz', tariffCode: 1, price: fare(city, Number(things)) * 100, periodMin: 2, periodMax: 3 }] }];
     if (what === 'пункты') return [{ code: `${CITY[city].code}-1`, name: 'Пункт', address: CITY[city].point }];
-    return Object.values(CITY).filter((c) => c.city.startsWith(city));
+    return citiesFrom(city);
   };
-  const delivery = /\/api\/(admin\/premium\/[^/]+\/quote|delivery\/(points|cities)\?)/;
+  const { asks, broken, sent, hold } = await answering(page, /\/api\/(admin\/premium\/[^/]+\/quote|delivery\/(points|cities)\?)/, nameOf, answers);
   await page.route(`**/api/admin/premium/${ID.start}`, (r) => r.fulfill({ json: lead }));
   await page.route('**/order-draft', (r) => r.fulfill({ json: draft }));
-  await page.route(delivery, async (r) => {
-    const name = nameOf(r.request());
-    asks.push(name);
-    await held.get(name);
-    await r.fulfill(broken.has(name) ? { status: 500, json: { statusCode: 500, message: BROKEN } } : { json: answers(name) });
-  });
   await page.context().addCookies(sessions.admin!);
   await page.goto(`/admin/premium/${ID.start}`);
   await page.getByRole('button', { name: 'Создать заказ' }).click();
   const form = page.getByRole('region', { name: 'Новый заказ по заявке' });
   await expect(form.getByLabel('Город доставки')).toBeVisible();
 
-  const sent = (name: string) => page.waitForRequest((q) => delivery.test(q.url()) && nameOf(q) === name);
   const cities = form.getByRole('list', { name: 'Подходящие города' });
   /** Набрать три буквы города и выбрать его из подсказок */
   const choose = async (city: City) => {
     await form.getByLabel('Город доставки').fill(city.slice(0, 3));
     await cities.getByRole('button', { name: city }).click();
     await expect(form.getByText(`Код СДЭК ${CITY[city].code}`)).toBeVisible();
-  };
-  const hold = (name: string) => {
-    let go = () => {};
-    held.set(name, new Promise((done) => (go = done)));
-    return async () => {
-      const answered = page.waitForResponse((a) => delivery.test(a.url()) && nameOf(a.request()) === name);
-      held.delete(name);
-      go();
-      await (await answered).finished();
-      await painted(page);
-    };
   };
   const price = (city: City, things: number) => form.getByRole('radio', { name: `Пункт выдачи СДЭК · ${fare(city, things)} ₽` });
   /** Список пунктов выдачи — единственный в форме */
@@ -524,3 +531,84 @@ test.describe('новый заказ по премиум-заявке', () => {
     await expect(point('Казань')).toHaveCount(1);
   });
 });
+
+/** Поля города у покупателя: как до них дойти и что видно, когда город выбран */
+const PRODUCT = '/product/kostyum-hirurg-1';
+const CITY_FIELDS: Record<string, { open: (page: Page) => Promise<Locator>; list: string; picked: (page: Page) => Promise<unknown> }> = {
+  'на странице товара': {
+    open: async (page) => {
+      await page.goto(PRODUCT);
+      await page.getByRole('button', { name: /^Город доставки: / }).click();
+      return page.getByLabel('Город доставки', { exact: true });
+    },
+    list: 'Города',
+    picked: (page) => expect(page.getByRole('button', { name: 'Город доставки: Казань. Изменить' })).toBeVisible(),
+  },
+  'при оформлении': {
+    open: async (page) => {
+      await signIn(page);
+      await page.goto(PRODUCT);
+      await page.getByRole('button', { name: 'Добавить в корзину' }).click();
+      await expect(page.getByRole('link', { name: /Добавлено в корзину/ })).toBeVisible();
+      await page.goto('/checkout');
+      await page.getByRole('button', { name: /^Курьер СДЭК · \d/ }).click();
+      return page.getByRole('dialog', { name: 'Адрес доставки' }).getByLabel('Город', { exact: true });
+    },
+    list: '',
+    picked: (page) => expect(page.getByRole('dialog', { name: 'Адрес доставки' }).getByLabel('Город', { exact: true })).toHaveValue('Казань'),
+  },
+};
+
+for (const [name, place] of Object.entries(CITY_FIELDS))
+  test.describe(`подсказки города ${name}`, () => {
+    const start = async (page: Page) => {
+      const cities = await answering(page, /\/api\/delivery\/cities\?/, (q) => new URL(q.url()).searchParams.get('q')!, citiesFrom);
+      const field = await place.open(page);
+      const type = async (text: string) => {
+        const asked = cities.sent(text);
+        await field.fill(text);
+        await asked;
+      };
+      return { ...cities, field, type, options: page.getByRole('listbox', { name: place.list }).getByRole('option') };
+    };
+
+    for (const late of ['ответ', 'отказ'] as const)
+      test(`опоздавший ${late} на прежние буквы не заменяет нужные подсказки`, async ({ page }) => {
+        const { type, hold, broken, options } = await start(page);
+        if (late === 'отказ') broken.add('Мос');
+        const release = hold('Мос');
+        await type('Мос');
+        await type('Каз');
+        await expect(options).toHaveText([/Казань/]);
+        await release();
+        await expect(options).toHaveText([/Казань/]);
+        await expect(page.getByText('СДЭК не ответил')).toHaveCount(0);
+      });
+
+    test('город выбран — опоздавший ответ подсказки не открывает', async ({ page }) => {
+      const { type, hold, options } = await start(page);
+      const release = hold('Мос');
+      await type('Мос');
+      await type('Каз');
+      await options.click();
+      await place.picked(page);
+      await release();
+      await expect(options).toHaveCount(0);
+      await place.picked(page);
+    });
+
+    test('набирают новый город — прежних подсказок под ним нет, и Enter их не выбирает', async ({ page }) => {
+      const { field, type, hold, options } = await start(page);
+      await type('Мос');
+      await expect(options).toHaveText([/Москва/]);
+      const release = hold('Каз');
+      await type('Каз');
+      await expect(options).toHaveCount(0);
+      await field.press('Enter');
+      await expect(field).toHaveValue('Каз');
+      await release();
+      await expect(options).toHaveText([/Казань/]);
+      await options.click();
+      await place.picked(page);
+    });
+  });
