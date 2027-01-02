@@ -2,12 +2,12 @@
 
 import { SHIPMENT_STATUS_LABEL, dateRu, formatRub } from '@aesculap/shared';
 import Link from 'next/link';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import s from '@/components/supplier/cabinet.module.css';
 import { Alert, Button } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 import { useList } from '@/lib/useList';
+import { useListParams } from '@/lib/useListParams';
 
 export type OrderRow = {
   id: string; number: string; createdAt: string; paidAt: string | null; status: string; overdue: boolean; shipBy: string | null; returnAction: boolean;
@@ -32,14 +32,11 @@ export function StatusBadge({ status, overdue, returnAction }: { status: string;
 
 /** Отправления поставщика (ТЗ §7.5): поиск, фильтр статуса, следующее действие в строке. */
 export function OrdersTable() {
-  const router = useRouter();
-  const path = usePathname();
-  const params = useSearchParams();
+  const { params, setParam, q, setQ } = useListParams();
   const status = params.get('status') ?? 'action';
   const query = `status=${status}&q=${encodeURIComponent(params.get('q') ?? '')}`;
   const { data, error: failed, load } = useList<{ items: OrderRow[] }>(`/supplier/orders?${query}`);
   const rows = data?.items;
-  const [q, setQ] = useState(params.get('q') ?? '');
   /** Отказ в действии или печати. Список не загрузился — failed */
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -89,18 +86,6 @@ export function OrdersTable() {
       setPrinting(null);
     }
   };
-
-  const setParam = (key: string, value: string) => {
-    const next = new URLSearchParams(params);
-    if (value) next.set(key, value);
-    else next.delete(key);
-    router.replace(`${path}?${next}`);
-  };
-  useEffect(() => {
-    const t = setTimeout(() => (q !== (params.get('q') ?? '') ? setParam('q', q) : undefined), 350);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q]);
 
   const act = async (row: OrderRow, action: string) => {
     setBusy(row.id);

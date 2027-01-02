@@ -3,11 +3,11 @@
 import { SUPPLIER_STATUS_LABEL, percentRu, vatLabel, type SupplierStatusId } from '@aesculap/shared';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useState } from 'react';
 import { Badge } from '@/components/admin/Badge';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Chip } from '@/components/ui';
-import { api, errorText } from '@/lib/api';
+import { useList, useSettled } from '@/lib/useList';
 import { PAYOUT_LABEL, type Counters, type PayoutStatus } from './types';
 
 type Row = Counters & { id: string; legalName: string; inn: string; status: SupplierStatusId; payoutStatus: PayoutStatus; commissionBp: number; vatCode: number };
@@ -28,23 +28,8 @@ function Suppliers() {
   const asked = useSearchParams().get('filter');
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState<string>(FILTERS.find(([v]) => v === asked)?.[0] ?? '');
-  const [data, setData] = useState<{ items: Row[]; more: boolean } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [again, setAgain] = useState(0);
-
-  useEffect(() => {
-    // Ответ на прежний запрос не должен лечь поверх нового
-    let stale = false;
-    const t = setTimeout(() => {
-      api<{ items: Row[]; more: boolean }>(`/admin/suppliers?q=${encodeURIComponent(q)}&filter=${filter}`)
-        .then((r) => !stale && (setData(r), setError(null)))
-        .catch((e) => !stale && (setData(null), setError(errorText(e))));
-    }, 300);
-    return () => {
-      stale = true;
-      clearTimeout(t);
-    };
-  }, [q, filter, again]);
+  const search = useSettled(q);
+  const { data, error, load } = useList<{ items: Row[]; more: boolean }>(`/admin/suppliers?q=${encodeURIComponent(search)}&filter=${filter}`);
 
   return (
     <>
@@ -64,7 +49,7 @@ function Suppliers() {
       <div className={s.filters}>
         <input className={s.input} style={{ flex: '1 1 300px', maxWidth: 420 }} placeholder="Название, ИНН, email или телефон" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Поиск" />
       </div>
-      {error && <Alert tone="error" onRetry={() => (setError(null), setAgain((n) => n + 1))}>{error}</Alert>}
+      {error && <Alert tone="error" onRetry={load}>{error}</Alert>}
       <div className={s.tableCard}>
         <table className={s.table}>
           <thead>
@@ -109,6 +94,7 @@ function Suppliers() {
             ))}
           </tbody>
         </table>
+        {!data && !error && <p className={s.empty}>Загружаем…</p>}
         {data?.items.length === 0 && <p className={s.empty}>Поставщиков не найдено.</p>}
       </div>
       {data?.more && <p className={s.muted}>Показаны первые 200. Остальных найдёте по названию или ИНН.</p>}
