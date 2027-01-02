@@ -292,7 +292,7 @@ export function Profile(props: { email: string; emailVerified: boolean; loginCod
           {/* Код включают в кабинете или админке. У того, кто там больше не работает, он остаётся — выключить его можно здесь */}
           {withCode && (
             <div className={p.card}>
-              <h2>Вход с кодом</h2>
+              <h2 style={{ marginBottom: 12 }}>Вход с кодом</h2>
               <LoginCode enabled lost={<SupportText>Если телефон потеряется, напишите в поддержку: мы убедимся, что это вы, и сбросим код.</SupportText>} />
             </div>
           )}

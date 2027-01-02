@@ -16,7 +16,7 @@ const LogData = ({ text }: { text: string }) =>
   ) : (
     <details>
       <summary style={{ cursor: 'pointer' }}>{text.slice(0, 200)}…</summary>
-      {text}
+      …{text.slice(200)}
     </details>
   );
 
