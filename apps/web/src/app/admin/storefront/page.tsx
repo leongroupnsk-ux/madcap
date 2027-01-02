@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
 import { api, errorText, isApiError } from '@/lib/api';
+import { useList, useSettled } from '@/lib/useList';
 
 type P = { id: string; title: string; brand: string; image: string | null; visible: boolean };
 type Section = { slug: string; filled: boolean };
@@ -13,12 +14,10 @@ type Data = { settings: StorefrontSettings; hits: P[]; capsule: P[]; sections: S
 /** Список товаров с поиском, порядком и удалением — для хитов и «Капсулы недели» */
 function Picker({ items, max, onChange }: { items: P[]; max: number; onChange: (items: P[]) => void }) {
   const [q, setQ] = useState('');
-  const [found, setFound] = useState<P[]>([]);
-  useEffect(() => {
-    if (!q.trim()) return setFound([]);
-    const t = setTimeout(() => api<P[]>(`/admin/storefront/products?q=${encodeURIComponent(q)}`).then(setFound).catch(() => setFound([])), 250);
-    return () => clearTimeout(t);
-  }, [q]);
+  const text = q.trim();
+  const search = useSettled(text);
+  // Товар добавили — поиск очищен: найденное по прежнему слову не показываем, даже если новое ещё набирают
+  const { data: found, error, load } = useList<P[]>(text && text === search ? `/admin/storefront/products?q=${encodeURIComponent(text)}` : null);
   const move = (i: number, d: number) => {
     const next = [...items];
     [next[i], next[i + d]] = [next[i + d], next[i]];
@@ -50,8 +49,11 @@ function Picker({ items, max, onChange }: { items: P[]; max: number; onChange: (
       {items.length < max && (
         <div>
           <input className={s.input} style={{ width: '100%' }} placeholder="Найти товар по названию или бренду" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Поиск товара" />
+          {error && <Alert tone="error" onRetry={load}>{error}</Alert>}
+          {text && !found && !error && <p className={s.muted}>Загружаем…</p>}
+          {found?.length === 0 && <p className={s.muted}>Товаров не найдено.</p>}
           {found
-            .filter((f) => !items.some((x) => x.id === f.id))
+            ?.filter((f) => !items.some((x) => x.id === f.id))
             .slice(0, 8)
             .map((f) => (
               <button

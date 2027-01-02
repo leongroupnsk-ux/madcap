@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip, Field } from '@/components/ui';
 import { api, errorText, isApiError } from '@/lib/api';
+import { useList, useSettled } from '@/lib/useList';
 import { SupportSettings } from './SupportSettings';
 
 type Staff = { id: string; email: string; staffRole: StaffRoleId; activated: boolean; lastActiveAt: string; blocked: boolean; twoFactor: boolean };
@@ -25,16 +26,17 @@ export default function AdminSystemPage() {
   const [tab, setTab] = useState<Tab>('staff');
   const [staff, setStaff] = useState<Staff[] | null>(null);
   const [invite, setInvite] = useState<{ email: string; staffRole: StaffRoleId }>({ email: '', staffRole: 'support' });
-  const [log, setLog] = useState<Log[] | null>(null);
   const [filter, setFilter] = useState({ action: '', actor: '' });
+  const logUrl = useSettled(`/admin/system/audit?action=${encodeURIComponent(filter.action)}&actor=${encodeURIComponent(filter.actor)}`);
+  const { data: log, error: logFailed, load: loadLog } = useList<Log[]>(tab === 'audit' ? logUrl : null);
   const [settings, setSettings] = useState<Record<keyof PlatformSettings, string> | null>(null);
   const [security, setSecurity] = useState<StaffRoleId[] | null>(null);
   // Владельцу 2FA обязательна; на демо-стенде правило может быть выключено (список пуст) — тогда предупреждаем
   const [ownerExempt, setOwnerExempt] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
-  /** Не загрузилось: страница — для всех вкладок, журнал — только для своей */
-  const [failed, setFailed] = useState<{ page?: string; log?: string }>({});
+  /** Не загрузилась страница — это про все вкладки, кроме журнала: у него свой отказ, logFailed */
+  const [failed, setFailed] = useState<string | null>(null);
 
   const run = async <T,>(fn: () => Promise<T>, ok?: string) => {
     setMsg(null);
@@ -60,32 +62,13 @@ export default function AdminSystemPage() {
           setOwnerExempt(!sec.require2faRoles.includes('owner'));
           setSecurity([...new Set<StaffRoleId>(['owner', ...sec.require2faRoles])]);
           setSettings({ defaultCommissionPct: String(v.defaultCommissionPct), confirmHours: String(v.confirmHours), payMinutes: String(v.payMinutes) });
-          setFailed((f) => ({ ...f, page: undefined }));
+          setFailed(null);
         },
-        (e) => setFailed((f) => ({ ...f, page: errorText(e) })),
+        (e) => setFailed(errorText(e)),
       ),
     [],
   );
   useEffect(() => void load(), [load]);
-  const loadLog = useCallback(
-    () =>
-      api<Log[]>(`/admin/system/audit?action=${encodeURIComponent(filter.action)}&actor=${encodeURIComponent(filter.actor)}`).then(
-        (rows) => {
-          setLog(rows);
-          setFailed((f) => ({ ...f, log: undefined }));
-        },
-        (e) => {
-          setLog(null);
-          setFailed((f) => ({ ...f, log: errorText(e) }));
-        },
-      ),
-    [filter],
-  );
-  useEffect(() => {
-    if (tab !== 'audit') return;
-    const t = setTimeout(() => void loadLog(), 300);
-    return () => clearTimeout(t);
-  }, [tab, loadLog]);
 
   return (
     <>
@@ -112,8 +95,8 @@ export default function AdminSystemPage() {
         ))}
       </div>
       {msg && <Alert tone={msg.tone}>{msg.text}</Alert>}
-      {tab !== 'audit' && failed.page && <Alert tone="error" onRetry={load}>{failed.page}</Alert>}
-      {tab === 'audit' && failed.log && <Alert tone="error" onRetry={loadLog}>{failed.log}</Alert>}
+      {tab !== 'audit' && failed && <Alert tone="error" onRetry={load}>{failed}</Alert>}
+      {logFailed && <Alert tone="error" onRetry={loadLog}>{logFailed}</Alert>}
 
       {tab === 'staff' && (
         <>
@@ -244,6 +227,7 @@ export default function AdminSystemPage() {
                 ))}
               </tbody>
             </table>
+            {!log && !logFailed && <p className={s.empty}>Загружаем…</p>}
             {log?.length === 0 && <p className={s.empty}>Записей не найдено.</p>}
           </section>
         </>

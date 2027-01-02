@@ -2,12 +2,13 @@
 
 import { dateTimeRu } from '@aesculap/shared/format';
 import { REVIEW_FIT_LABEL } from '@aesculap/shared/reviews-labels';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { Stars } from '@/components/shop/Stars';
 import { Badge } from '@/components/admin/Badge';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip, Field, Modal } from '@/components/ui';
-import { api, errorText, isApiError } from '@/lib/api';
+import { api, isApiError } from '@/lib/api';
+import { useList } from '@/lib/useList';
 
 type Status = 'pending' | 'approved' | 'rejected';
 type Item = {
@@ -26,42 +27,19 @@ const when = (d: string) => dateTimeRu(d, { day: 'numeric', month: 'short', hour
 /** Отзывы в разделе модерации: одобрение публикует отзыв и сбрасывает кэш каталога, отказ — с причиной (уходит покупателю письмом) */
 export function AdminReviews() {
   const [tab, setTab] = useState<Status>('pending');
-  const [items, setItems] = useState<Item[] | null>(null);
-  /** Счётчики от вкладки не зависят и при сбое списка остаются. null — ещё не загрузились: «· 0» было бы неправдой */
-  const [counts, setCounts] = useState<Queue['counts'] | null>(null);
-  /** Список не загрузился. Отказ в действии — отдельно: он остаётся на экране, даже если вкладку успели сменить */
-  const [failed, setFailed] = useState<string | null>(null);
+  const { data, error: failed, last, load } = useList<Queue>(`/admin/reviews?status=${tab}`);
+  const items = data?.items;
+  /** Счётчики от вкладки не зависят и при сбое списка остаются. Ещё не загрузились — их нет: «· 0» было бы неправдой */
+  const counts = last?.counts;
+  /** Отказ в действии — отдельно от failed: он остаётся на экране, даже если вкладку успели сменить */
   const [error, setError] = useState<string | null>(null);
   const [reject, setReject] = useState<{ id: string; reason: string } | null>(null);
 
-  // Открытая сейчас вкладка: после действия обновляем её, даже если её сменили, пока действие выполнялось
-  const current = useRef(tab);
-  // Нужен ответ только на последний запрос: список прежней вкладки или снятый до публикации не должен лечь поверх нового
-  const last = useRef(0);
-  const load = useCallback(async () => {
-    const ask = ++last.current;
-    try {
-      const r = await api<Queue>(`/admin/reviews?status=${current.current}`);
-      if (last.current !== ask) return;
-      setCounts(r.counts);
-      setItems(r.items);
-      setFailed(null);
-    } catch (e) {
-      if (last.current !== ask) return;
-      setItems(null);
-      setFailed(errorText(e));
-    }
-  }, []);
   const open = (next: Status) => {
     if (next === tab) return;
-    current.current = next;
     setTab(next);
-    setItems(null);
-    setFailed(null);
     setError(null);
-    void load();
   };
-  useEffect(() => void load(), [load]);
 
   const run = async (fn: () => Promise<unknown>) => {
     setError(null);

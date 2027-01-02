@@ -7,6 +7,7 @@ import { Suspense, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Chip } from '@/components/ui';
 import { ADMIN_MENU, api, errorText } from '@/lib/api';
+import { useList, useSettled } from '@/lib/useList';
 
 type Row = { number: string; createdAt: string; status: string; paymentStatus: string; total: number; customer: string; email: string; shipments: { no: number; status: string; supplierId: string; supplier: string; problem: string | null }[] };
 type Rec = { checked: number; ok: number; mismatches: { number: string; problem: string }[] };
@@ -30,9 +31,11 @@ function Orders() {
   const supplier = params.get('supplier') ?? '';
   const router = useRouter();
   const [q, setQ] = useState('');
-  const [again, setAgain] = useState(0);
-  const [rows, setRows] = useState<Row[] | null>(null);
+  const search = useSettled(q);
+  const query = `q=${encodeURIComponent(search)}&status=${status}${supplier && `&supplier=${encodeURIComponent(supplier)}`}`;
+  const { data: rows, error: failed, last, load } = useList<Row[]>(`/admin/orders?${query}`);
   const [rec, setRec] = useState<Rec | null>(null);
+  /** Не удалась сверка. Список не загрузился — failed */
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -40,30 +43,17 @@ function Orders() {
   useEffect(() => {
     const all = () => {
       setQ('');
-      setAgain((n) => n + 1);
+      void load();
     };
     window.addEventListener(ADMIN_MENU, all);
     return () => window.removeEventListener(ADMIN_MENU, all);
-  }, []);
+  }, [load]);
   const pick = (v: string) => {
     const next = new URLSearchParams({ ...(v && { status: v }), ...(supplier && { supplier }) }).toString();
     router.replace(next ? `/admin/orders?${next}` : '/admin/orders', { scroll: false });
   };
 
-  useEffect(() => {
-    // Ответ на прежний фильтр мог задержаться: показываем только последний
-    let last = true;
-    const t = setTimeout(() => {
-      api<Row[]>(`/admin/orders?q=${encodeURIComponent(q)}&status=${status}${supplier && `&supplier=${encodeURIComponent(supplier)}`}`)
-        .then((r) => last && (setRows(r), setError(null)))
-        // Прежние строки — не про этот фильтр, а «Заказов не найдено» было бы неправдой
-        .catch((e) => last && (setRows(null), setError(errorText(e))));
-    }, 300);
-    return () => {
-      last = false;
-      clearTimeout(t);
-    };
-  }, [q, status, supplier, again]);
+  useEffect(() => setError(null), [query]);
 
   return (
     <>
@@ -77,6 +67,7 @@ function Orders() {
           disabled={busy}
           onClick={async () => {
             setBusy(true);
+            setError(null);
             try {
               setRec(await api<Rec>('/admin/orders/reconcile'));
             } catch (e) {
@@ -89,7 +80,8 @@ function Orders() {
           {busy ? 'Сверяем…' : 'Сверка с ЮKassa за 2 дня'}
         </Button>
       </div>
-      {error && <Alert tone="error" onRetry={rows ? undefined : () => setAgain((n) => n + 1)}>{error}</Alert>}
+      {error && <Alert tone="error">{error}</Alert>}
+      {failed && <Alert tone="error" onRetry={load}>{failed}</Alert>}
       {rec && (
         <Alert tone={rec.mismatches.length ? 'error' : 'success'}>
           Проверено платежей: {rec.checked}, совпадают: {rec.ok}.
@@ -108,7 +100,7 @@ function Orders() {
         ))}
         {supplier && (
           <Chip active title="Показать заказы всех поставщиков" onClick={() => router.replace(status ? `/admin/orders?status=${status}` : '/admin/orders', { scroll: false })}>
-            Поставщик: {rows?.flatMap((o) => o.shipments).find((sh) => sh.supplierId === supplier)?.supplier ?? 'выбранный'} <span aria-hidden>×</span>
+            Поставщик: {last?.flatMap((o) => o.shipments).find((sh) => sh.supplierId === supplier)?.supplier ?? 'выбранный'} <span aria-hidden>×</span>
           </Chip>
         )}
       </div>
@@ -157,6 +149,7 @@ function Orders() {
             ))}
           </tbody>
         </table>
+        {!rows && !failed && <p className={s.empty}>Загружаем…</p>}
         {rows?.length === 0 && <p className={s.empty}>Заказов не найдено.</p>}
       </div>
     </>
