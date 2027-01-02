@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Проверка восстановления (ТЗ §11, ежеквартально; ТЗ §13 — критерий приёмки этапа 6).
 # Разворачивает последний дамп во временную базу рядом, сверяет контрольную сумму, схему миграций и
-# число строк в ключевых таблицах с рабочей базой, затем удаляет временную базу.
+# число строк в ключевых таблицах с рабочей базой, затем удаляет временную базу. Последний архив файлов читает до конца и
+# проверяет, что фото покупателей в нём зашифрованы (ключ для этого не нужен).
 #
 #   DATABASE_URL=postgresql://…/aesculap  ADMIN_URL=postgresql://…/postgres  BACKUP_DIR=…  ops/restore-check.sh [файл.dump]
 #
@@ -60,5 +61,22 @@ done
 # Деньги сходятся внутри копии: сумма перечислений = сумма товаров − комиссия
 bad=$(psql "$TMP_URL" -Atc "SELECT count(*) FROM payouts WHERE transferred <> \"amountGoods\" - commission")
 [[ "$bad" -eq 0 ]] && echo "✓ выплаты согласованы" || { echo "✗ несогласованных выплат: $bad"; fail=1; }
+
+# Фото покупателей: сохраняются они только в WebP, и его метка в зашифрованном файле не встречается
+FILES="$(ls -1t "$BACKUP_DIR"/files-*.tar.gz 2>/dev/null | head -1 || true)"
+if [[ -z "$FILES" ]]; then
+  echo "! архива файлов в $BACKUP_DIR нет"
+elif ! names="$(tar -tzf "$FILES")"; then
+  echo "✗ архив файлов не читается: $FILES"; fail=1
+else
+  photos=$(grep -c '^\./private/profiles/.*\.webp' <<<"$names" || true)
+  open=0
+  (( photos == 0 )) || open=$(tar -xzOf "$FILES" ./private/profiles | { LC_ALL=C grep -aoF WEBPVP8 || true; } | wc -l | tr -d ' ')
+  if [[ "$open" -eq 0 ]]; then
+    echo "✓ фото покупателей в архиве: $photos, открытых нет"
+  else
+    echo "✗ открытых фото покупателей в $FILES: $open из $photos — архив старше шифрования или фото не зашифрованы (журнал API), docs/DEPLOY.md, «Фото покупателей»"; fail=1
+  fi
+fi
 
 [[ $fail -eq 0 ]] && echo "Восстановление проверено." || { echo "Проверка восстановления не пройдена" >&2; exit 1; }

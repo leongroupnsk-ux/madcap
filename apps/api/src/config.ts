@@ -1,10 +1,22 @@
 import 'dotenv/config';
 import { BRAND, supportEnv } from '@aesculap/shared';
+import { createHash } from 'node:crypto';
+import { parsePhotoKeys, type PhotoKey } from './common/photo-crypto';
 
 function required(name: string): string {
   const v = process.env[name];
   if (!v) throw new Error(`Не задана переменная окружения ${name}`);
   return v;
+}
+
+/**
+ * Ключи, которыми зашифрованы фото покупателей. На своей машине и в тестах — общий ключ разработки; в продакшене его нет:
+ * без PHOTO_KEYS список пуст, и фото не принимаются (common/storage.service.ts). Опечатка в ключе — API не стартует.
+ */
+export function photoKeysFrom(env: NodeJS.ProcessEnv): PhotoKey[] {
+  const value = env.PHOTO_KEYS?.trim();
+  if (value) return parsePhotoKeys(value);
+  return env.NODE_ENV === 'production' ? [] : [{ id: 'dev', secret: createHash('sha256').update('dev-only-photo-key').digest() }];
 }
 
 /** «Имя <адрес>» или просто адрес */
@@ -63,6 +75,7 @@ export const config = {
     pauseMs: Number(process.env.NEWSLETTER_PAUSE_MS ?? 2000),
   },
   tokens: { emailVerifyHours: 48, passwordResetMinutes: 60 },
+  photoKeys: photoKeysFrom(process.env),
   /**
    * Яндекс SmartCaptcha после превышения порога попыток (вход, регистрация, сброс пароля, заявка поставщика).
    * Включается, только когда заданы оба ключа; без них лимиты отвечают 429, как раньше.
@@ -107,6 +120,7 @@ export function assertProductionConfig() {
     !config.storefrontRequirePayouts && 'STOREFRONT_REQUIRE_PAYOUTS нельзя выключать',
     Boolean(config.captcha.serverKey) !== Boolean(config.captcha.clientKey) && 'SMARTCAPTCHA_SERVER_KEY и SMARTCAPTCHA_CLIENT_KEY задаются парой',
     !process.env.UNSUBSCRIBE_SECRET && 'нужен UNSUBSCRIBE_SECRET (подпись ссылок отписки от рассылки)',
+    !config.photoKeys.length && 'нужен PHOTO_KEYS (фото покупателей хранятся зашифрованными, docs/DEPLOY.md — «Фото покупателей»)',
     !config.webOrigin.startsWith('https://') && 'WEB_ORIGIN должен быть https://',
     !config.support.email && 'нужен SUPPORT_EMAIL или OPERATOR_EMAIL: на сайте и в письмах просим написать в поддержку',
   ].filter(Boolean);
