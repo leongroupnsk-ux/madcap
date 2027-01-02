@@ -8,7 +8,7 @@ import { useEscape } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 import { imgSet } from '@/lib/image';
 import type { PremiumCapsule } from './CapsuleView';
-import { GOALS, reachGoal } from '@/lib/metrika';
+import { GOALS, PRIVATE_LINK, reachGoal } from '@/lib/metrika';
 
 /** Маска телефона: +7 (999) 123-45-67 */
 function maskPhone(v: string) {
@@ -115,7 +115,7 @@ export function LeadModal({ cap, answers, overrides, onClose }: { cap: PremiumCa
               {telegramUrl && (
                 <>
                   <p>Откройте чат с нашим ботом и нажмите «Запустить» — так менеджер сможет написать вам в Telegram.</p>
-                  <a className={s.tgLink} href={telegramUrl} target="_blank" rel="noreferrer">
+                  <a className={`${s.tgLink} ${PRIVATE_LINK}`} href={telegramUrl} target="_blank" rel="noreferrer">
                     Открыть Telegram
                   </a>
                   <p className={s.tgNote}>Ссылка одноразовая и действует {PREMIUM_TELEGRAM_LINK_DAYS} дней. Если вы вошли в аккаунт, мы продублировали её на почту.</p>

@@ -1,37 +1,38 @@
 'use client';
 
 import { usePathname, useSearchParams } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect } from 'react';
 import { CONSENT_EVENT, analyticsAllowed } from '@/lib/consent';
-import { metrikaHit, startMetrika } from '@/lib/metrika';
+import { metrikaHit, startMetrika, stopMetrika } from '@/lib/metrika';
+import { counted } from '@/lib/page-address';
 
 /**
  * Счётчик Метрики на клиенте: ждёт согласия на аналитические cookie (уже данного или из баннера в этой вкладке),
- * затем грузит tag.js и шлёт хиты на каждый переход. Без согласия — ни скрипта, ни запросов.
+ * затем грузит tag.js и шлёт хиты на каждый переход. Без согласия — ни скрипта, ни запросов. На страницах заказа и при
+ * переходе в кабинет, где счётчика нет, останавливается.
  */
 export function MetrikaCounter({ id }: { id: number }) {
-  const [ready, setReady] = useState(false);
   const pathname = usePathname();
-  const search = useSearchParams().toString();
-  const prev = useRef<string | null>(null);
+  const params = useSearchParams();
+  const search = params.toString();
+  const on = counted(pathname, params.get('next'));
 
   useEffect(() => {
+    if (!on) return;
+    let here = true;
     const start = () => {
-      if (!analyticsAllowed()) return;
-      startMetrika(id).then(() => setReady(true));
+      if (analyticsAllowed()) void startMetrika(id, () => here);
     };
     start();
     window.addEventListener(CONSENT_EVENT, start);
-    return () => window.removeEventListener(CONSENT_EVENT, start);
-  }, [id]);
+    return () => {
+      here = false;
+      window.removeEventListener(CONSENT_EVENT, start);
+      stopMetrika();
+    };
+  }, [id, on]);
 
-  useEffect(() => {
-    if (!ready) return;
-    const url = window.location.href;
-    if (prev.current === url) return;
-    metrikaHit(url, prev.current ?? document.referrer);
-    prev.current = url;
-  }, [ready, pathname, search]);
+  useEffect(metrikaHit, [pathname, search]);
 
   return null;
 }

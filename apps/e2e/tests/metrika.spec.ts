@@ -7,13 +7,14 @@ import { expect, test } from './fixtures';
 test.use({ acceptCookies: false });
 
 test('без METRIKA_ID и с согласием «Разрешить все» — запросов к Метрике нет', async ({ page }) => {
+  const { metrikaId } = await (await page.request.get('/api/public-config')).json();
+  test.skip(metrikaId !== null, 'у стенда есть номер счётчика — его проверяет metrika-addresses.spec');
   const metrika: string[] = [];
   page.on('request', (r) => {
     if (/mc\.yandex\.(ru|com)|metrika|tag\.js/.test(r.url())) metrika.push(r.url());
   });
   const res = await page.goto('/');
   expect(res?.headers()['content-security-policy']).toContain('https://mc.yandex.ru');
-  expect((await page.request.get('/api/public-config')).ok()).toBe(true);
   await page.getByRole('button', { name: 'Разрешить все' }).click();
   await expect(page.getByRole('region', { name: 'Cookies' })).toBeHidden();
   // Переход внутри сайта и страница товара — счётчик так и не появляется

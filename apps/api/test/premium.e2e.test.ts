@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/common/prisma.service';
+import { RateLimitService } from '../src/common/rate-limit.service';
 import { ORIGIN, agent, bootApp, dictionaries, mails, makeSupplier, makeUser, resetDb, type Agent } from './helpers';
 
 describe('премиум: анкета, капсула, заявка, админка', () => {
@@ -92,6 +93,29 @@ describe('премиум: анкета, капсула, заявка, админ
     // Без обязательных ответов — понятная ошибка
     const empty = await guest.post('/api/premium/capsule').set('Origin', ORIGIN).send({ answers: { gender: 'female' } });
     expect(empty.status).toBe(400);
+  });
+
+  it('расчёт капсулы: 120 за 10 минут с адреса, дальше — отказ со сроком; соседям и заявке он не мешает', async () => {
+    await catalog();
+    const ask = (ip: string) => agent(app).post('/api/premium/capsule').set('Origin', ORIGIN).set('X-Forwarded-For', ip).send({ answers: answers() });
+    /** Сколько расчётов адрес уже сделал: сами расчёты здесь не нужны */
+    const spend = async (who: string, n: number) => {
+      for (let i = 0; i < n; i++) await app.get(RateLimitService).count(`rl:premium-capsule:${who}`, 600);
+    };
+    await spend('203.0.113.7', 119);
+    expect((await ask('203.0.113.7')).status).toBe(200);
+    const over = await ask('203.0.113.7');
+    expect(over.status).toBe(429);
+    expect(over.body.message).toMatch(/^Слишком много .*через 10 мин\./);
+    expect((await ask('203.0.113.8')).status).toBe(200);
+    // Капсула уже на экране — заявку по ней оставить можно
+    const lead = { name: 'Анна', phone: '+79991234567', contact: 'phone', consent: true, answers: answers() };
+    expect((await agent(app).post('/api/premium/leads').set('Origin', ORIGIN).set('X-Forwarded-For', '203.0.113.7').send(lead)).status).toBe(201);
+
+    // IPv6: новый адрес из той же сети — тот же посетитель
+    await spend('2001:db8:1:2::/64', 120);
+    expect((await ask('2001:db8:1:2:aaaa::1')).status).toBe(429);
+    expect((await ask('2001:db8:1:3::1')).status).toBe(200);
   });
 
   it('заявка: валидация телефона и согласия, снимок капсулы, письмо и аудит, лимит частоты по IP', async () => {

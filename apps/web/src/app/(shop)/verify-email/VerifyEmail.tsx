@@ -9,12 +9,12 @@ import { api, isApiError } from '@/lib/api';
 
 /** Подтверждение email — в макете не нарисовано, оформлено в стиле кадров .Auth. */
 export function VerifyEmail({ token }: { token: string }) {
-  const [state, setState] = useState<'pending' | 'ok' | 'error'>('pending');
-  const [message, setMessage] = useState('');
+  const [state, setState] = useState<'pending' | 'ok' | 'error'>(token ? 'pending' : 'error');
+  const [message, setMessage] = useState(token ? '' : 'Откройте ссылку из письма ещё раз.');
   const sent = useRef(false);
 
   useEffect(() => {
-    if (sent.current) return; // ссылка одноразовая: не отправлять дважды в StrictMode
+    if (!token || sent.current) return; // ссылка одноразовая: не отправлять дважды в StrictMode
     sent.current = true;
     api('/auth/verify-email', { token })
       .then(() => setState('ok'))

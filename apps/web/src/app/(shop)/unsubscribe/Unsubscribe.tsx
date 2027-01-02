@@ -16,7 +16,7 @@ type Result = { ok: true; alreadyRevoked: boolean; email: string | null };
 export function Unsubscribe({ token }: { token: string }) {
   const [state, setState] = useState<'pending' | 'ok' | 'error'>(token ? 'pending' : 'error');
   const [result, setResult] = useState<Result | null>(null);
-  const [message, setMessage] = useState(token ? '' : 'В ссылке нет кода отписки.');
+  const [message, setMessage] = useState(token ? '' : 'Откройте ссылку из письма ещё раз.');
   const sent = useRef(false);
 
   useEffect(() => {
