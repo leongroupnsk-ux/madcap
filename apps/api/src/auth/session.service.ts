@@ -1,5 +1,5 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
-import type { User } from '@prisma/client';
+import type { Prisma, User } from '@prisma/client';
 import type { Request, Response } from 'express';
 import { PrismaService } from '../common/prisma.service';
 import { newToken, sha256 } from '../common/crypto';
@@ -12,14 +12,14 @@ const DAY_MS = 86_400_000;
 export class SessionService {
   constructor(private readonly prisma: PrismaService) {}
 
-  /** user — каким его прочитали, проверяя пароль */
+  /** user — каким его прочитали, проверяя пароль и код */
   async create(user: User, req: Request, res: Response): Promise<void> {
     const token = newToken();
     const expiresAt = new Date(Date.now() + config.session.ttlDays * DAY_MS);
     await this.prisma.$transaction(async (tx) => {
-      // Пока проверяли прежний пароль, его могли сменить и закрыть все входы: этот появился бы уже после и остался
-      const { count } = await tx.user.updateMany({ where: { id: user.id, passwordHash: user.passwordHash }, data: { lastActiveAt: new Date() } });
-      if (!count) throw new UnauthorizedException({ message: 'Пароль только что изменили. Войдите с новым.' });
+      // Пока проверяли прежний пароль, его могли сменить или включить код и закрыть остальные входы: этот появился бы уже после и остался
+      const { count } = await tx.user.updateMany({ where: { id: user.id, passwordHash: user.passwordHash, totpEnabledAt: user.totpEnabledAt }, data: { lastActiveAt: new Date() } });
+      if (!count) throw new UnauthorizedException({ message: 'Пароль или вход с кодом только что изменили. Войдите ещё раз.' });
       await tx.session.create({
         data: {
           userId: user.id,
@@ -70,6 +70,11 @@ export class SessionService {
     const token = this.token(req);
     if (token) await this.prisma.session.deleteMany({ where: { tokenHash: sha256(token) } });
     res.clearCookie(config.session.cookieName, { path: '/' });
+  }
+
+  /** Закрыть все входы, кроме того, из которого пришёл запрос */
+  async destroyOthers(tx: Prisma.TransactionClient, userId: string, req: Request): Promise<void> {
+    await tx.session.deleteMany({ where: { userId, tokenHash: { not: sha256(this.token(req) ?? '') } } });
   }
 
   async destroyAllForUser(userId: string): Promise<void> {

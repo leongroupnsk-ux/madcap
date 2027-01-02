@@ -83,15 +83,6 @@ export class SystemController {
     return this.staff(admin);
   }
 
-  /** Сотрудник потерял телефон: код выключается, сессии закрываются. Дальше — вход с паролем и новая настройка кода */
-  @Post('staff/:id/reset-code')
-  @HttpCode(200)
-  async resetCode(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() admin: User) {
-    if (!(await this.prisma.user.count({ where: { id, role: 'admin' } }))) throw new NotFoundException({ message: 'Сотрудник не найден' });
-    await this.auth.resetTwofa(id, admin);
-    return this.staff(admin);
-  }
-
   /** Журнал действий (ТЗ §8): фильтры по действию, сущности, сотруднику и дате */
   @Get('audit')
   async auditLog(@Query('action') action?: string, @Query('actor') actor?: string, @Query('entityId') entityId?: string, @Query('before') before?: string) {

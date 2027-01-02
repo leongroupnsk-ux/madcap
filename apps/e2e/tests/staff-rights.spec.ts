@@ -1,6 +1,5 @@
-import { createHmac } from 'node:crypto';
 import type { APIRequestContext, Browser } from '@playwright/test';
-import { audit, expect, expectNoHorizontalScroll, newPassword, test, uniqueEmail } from './fixtures';
+import { appCode, audit, expect, expectNoHorizontalScroll, newPassword, test, uniqueEmail } from './fixtures';
 
 const ADMIN = 'demo.admin@example.ru';
 const PHONE = { width: 360, height: 780 };
@@ -24,23 +23,13 @@ const owner = async (browser: Browser, baseURL: string, viewport = DESKTOP) => {
   return ctx;
 };
 
-/** То, что показало бы приложение на телефоне: шесть цифр по ключу и времени (RFC 6238) */
-function appCode(secret: string) {
-  const bits = [...secret].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
-  const key = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)));
-  const time = Buffer.alloc(8);
-  time.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
-  const mac = createHmac('sha1', key).update(time).digest();
-  return String((mac.readUInt32BE(mac.at(-1)! & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0');
-}
-
 // Войти поддержкой на стенде нельзя: пароль ей приходит письмом. Какие строки ей закрыты, решает сервер
 // (staff-rights.e2e.test.ts в API), а здесь — что экран слушается его ответа
 test('«Пользователи» у поддержки: у владельца кабинета и сотрудника площадки нет кнопок, есть причина', async ({ browser, baseURL }) => {
   const ctx = await owner(browser, baseURL!);
   const page = await ctx.newPage();
   const row = (email: string, role: string, allowed: boolean, self = false) => ({
-    id: crypto.randomUUID(), email, role, phone: null, orders: 0, lastActiveAt: new Date().toISOString(), createdAt: new Date().toISOString(), blockedAt: null, blockReason: null, suppliers: [], self, can: { export: allowed, block: allowed, remove: allowed },
+    id: crypto.randomUUID(), email, role, phone: null, orders: 0, lastActiveAt: new Date().toISOString(), createdAt: new Date().toISOString(), blockedAt: null, blockReason: null, suppliers: [], self, can: { export: allowed, block: allowed, remove: allowed, resetCode: false },
   });
   await page.route('**/api/admin/users?*', (route) =>
     route.fulfill({ json: [row('pokupatel@example.ru', 'buyer', true), row('vladelec@example.ru', 'supplier_staff', false), row('sotrudnik@example.ru', 'admin', false), row('ya@example.ru', 'admin', false, true)] }),
@@ -98,6 +87,55 @@ test('владелец площадки сбрасывает код входа �
     await ctx.close();
     await person.close();
   }
+});
+
+test('код остался у покупателя: выключает его в профиле сам, а без телефона — владелец площадки в «Пользователях»', async ({ browser, baseURL }) => {
+  const email = uniqueEmail();
+  const password = newPassword();
+  const person = await visitor(browser, baseURL!, PHONE);
+  await post(person.request, baseURL!, '/auth/register', { email, password, passwordRepeat: password, acceptTerms: true });
+  const mine = await person.newPage();
+  await mine.goto('/account');
+  await expect(mine.getByRole('heading', { name: 'Аккаунт' })).toBeVisible();
+  await expect(mine.getByRole('heading', { name: 'Вход с кодом' })).toHaveCount(0);
+  // Включают код в кабинете или админке; здесь — так, будто человек там раньше работал
+  const turnOn = async () => {
+    const { secret } = await post(person.request, baseURL!, '/auth/totp/setup', { password });
+    await post(person.request, baseURL!, '/auth/totp/enable', { code: appCode(secret) });
+    return secret as string;
+  };
+  const secret = await turnOn();
+  await mine.reload();
+  await expect(mine.getByRole('heading', { name: 'Вход с кодом' })).toBeVisible();
+  await expect(mine.getByText('Если телефон потеряется, напишите в поддержку')).toBeVisible();
+  await expectNoHorizontalScroll(mine);
+  await audit(mine);
+  await mine.getByRole('button', { name: 'Выключить вход с кодом' }).click();
+  await mine.getByLabel('Код из приложения').fill(appCode(secret));
+  await mine.keyboard.press('Enter');
+  await expect(mine.getByText('Вход с кодом выключен.').first()).toBeVisible();
+
+  await turnOn();
+  const ctx = await owner(browser, baseURL!, PHONE);
+  const page = await ctx.newPage();
+  await page.goto('/admin/users');
+  await page.getByLabel('Поиск').fill(email);
+  await page.keyboard.press('Enter');
+  const reset = page.getByRole('row').filter({ hasText: email }).getByRole('button', { name: 'Сбросить код входа' });
+  await reset.click();
+  const dialog = page.getByRole('dialog', { name: 'Сбросить код входа?' });
+  await expect(dialog).toContainText(email);
+  await expectNoHorizontalScroll(page);
+  await audit(page);
+  await dialog.getByRole('button', { name: 'Сбросить код' }).click();
+  await expect(page.getByText(`Код входа сброшен: ${email}`)).toBeVisible();
+  await expect(reset).toHaveCount(0);
+  await audit(page);
+  // Прежние входы закрыты, новый — по паролю
+  expect((await person.request.get('/api/auth/me', { failOnStatusCode: false })).status()).toBe(401);
+  await post(person.request, baseURL!, '/auth/login', { email, password });
+  await ctx.close();
+  await person.close();
 });
 
 test('«Безопасность»: денежным ролям код обязателен, галочку не снять, и сказано почему', async ({ browser, baseURL }) => {

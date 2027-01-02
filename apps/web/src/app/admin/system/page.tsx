@@ -323,12 +323,12 @@ export default function AdminSystemPage() {
         </section>
       )}
       {reset && (
-        <ResetCodeModal<Staff[]>
-          path={`/admin/system/staff/${reset.id}/reset-code`}
+        <ResetCodeModal
+          path={`/admin/users/${reset.id}/reset-code`}
           email={reset.email}
           onClose={() => setReset(null)}
-          onDone={(rows) => {
-            setStaff(rows);
+          onDone={() => {
+            setStaff((was) => was?.map((u) => (u.id === reset.id ? { ...u, twoFactor: false, canResetCode: false } : u)) ?? null);
             setReset(null);
             setErrors({});
             setMsg({ tone: 'success', text: `Код входа сброшен: ${reset.email}` });

@@ -2,7 +2,7 @@
  * Старые размеры и ростовки товаров — в написании справочника (docs/IMPORT.md). Один раз после обновления
  * с миграцией 20261230150000_stock_and_import; повторный запуск безопасен.
  *   pnpm --filter @aesculap/api sizes:backfill [--dry-run]
- *   docker compose -f docker-compose.prod.yml exec api npx tsx scripts/sizes-backfill.ts
+ *   docker compose -f docker-compose.prod.yml --env-file .env.production exec api npx tsx scripts/sizes-backfill.ts
  */
 import { PrismaClient } from '@prisma/client';
 import { backfillSizes } from '../src/products/sizes-backfill';

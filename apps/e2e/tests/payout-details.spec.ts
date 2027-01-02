@@ -1,6 +1,6 @@
-import { createHmac, randomInt } from 'node:crypto';
+import { randomInt } from 'node:crypto';
 import type { Browser } from '@playwright/test';
-import { audit, expect, expectNoHorizontalScroll, test } from './fixtures';
+import { appCode, audit, expect, expectNoHorizontalScroll, test } from './fixtures';
 
 /** Реквизиты выплат: новые отправляют с паролем и кодом, до проверки они ждут рядом с действующими (И4). */
 
@@ -19,28 +19,18 @@ async function signedIn(browser: Browser, baseURL: string, email: string) {
   return { ctx, post };
 }
 
-/** Код, который показало бы приложение на телефоне */
-function phoneCode(secret: string) {
-  const bits = [...secret].map((ch) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(ch).toString(2).padStart(5, '0')).join('');
-  const key = Buffer.from(bits.match(/.{8}/g)!.map((byte) => parseInt(byte, 2)));
-  const step = Buffer.alloc(8);
-  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
-  const mac = createHmac('sha1', key).update(step).digest();
-  return String((mac.readUInt32BE(mac[19]! & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0');
-}
-
-test('вход по коду выключен: окно реквизитов ведёт в настройки, а оттуда — обратно к выплатам', async ({ browser, baseURL }) => {
+test('вход с кодом выключен: окно реквизитов ведёт в настройки, а оттуда — обратно к выплатам', async ({ browser, baseURL }) => {
   const seller = await signedIn(browser, baseURL!, SELLER);
   const page = await seller.ctx.newPage();
   await page.goto('/supplier/payouts');
   await page.getByRole('button', { name: CHANGE }).click();
   const dialog = page.getByRole('dialog', { name: 'Реквизиты получателя' });
-  await expect(dialog.getByText(/Вход по коду у вас пока выключен/)).toBeVisible();
+  await expect(dialog.getByText(/Вход с кодом у вас пока выключен/)).toBeVisible();
   await expect(dialog.getByLabel('Расчётный счёт')).toHaveCount(0);
   await expectNoHorizontalScroll(page);
   await audit(page);
 
-  await dialog.getByRole('link', { name: 'Включить вход по коду' }).click();
+  await dialog.getByRole('link', { name: 'Включить вход с кодом' }).click();
   await expect(page).toHaveURL(/\/supplier\/settings\?from=payouts$/);
   await expect(page.getByRole('heading', { name: 'Безопасность' })).toBeVisible();
   await expectNoHorizontalScroll(page);
@@ -56,7 +46,7 @@ test('с кодом: заявка ждёт проверки, владелец п
   const setup = await seller.post('/auth/totp/setup', { password });
   expect(setup.ok(), `ключ: ${setup.status()}`).toBe(true);
   const { secret } = (await setup.json()) as { secret: string };
-  expect((await seller.post('/auth/totp/enable', { code: phoneCode(secret) })).ok()).toBe(true);
+  expect((await seller.post('/auth/totp/enable', { code: appCode(secret) })).ok()).toBe(true);
   try {
     const page = await seller.ctx.newPage();
     await page.goto('/supplier/payouts');
@@ -70,12 +60,12 @@ test('с кодом: заявка ждёт проверки, владелец п
     await audit(page);
 
     await dialog.getByLabel('Пароль', { exact: true }).fill('ne-tot-parol');
-    await dialog.getByLabel('Код из приложения').fill(phoneCode(secret));
+    await dialog.getByLabel('Код из приложения').fill(appCode(secret));
     await dialog.getByRole('button', { name: 'Отправить на проверку' }).click();
     await expect(dialog.getByRole('alert').filter({ hasText: 'Пароль или код не подошли' })).toBeVisible();
 
     await dialog.getByLabel('Пароль', { exact: true }).fill(password);
-    await dialog.getByLabel('Код из приложения').fill(phoneCode(secret));
+    await dialog.getByLabel('Код из приложения').fill(appCode(secret));
     await page.keyboard.press('Enter');
     await expect(dialog).toHaveCount(0);
     await expect(page.getByText('Новые реквизиты на проверке: счёт •••• 0002.')).toBeVisible();
@@ -110,7 +100,8 @@ test('с кодом: заявка ждёт проверки, владелец п
     // Общий демо-кабинет остаётся без заявки и без кода: иначе в него не войдут другие сценарии
     const { request } = (await (await seller.ctx.request.get('/api/supplier/payouts')).json()) as { request: { id: string } | null };
     if (request) await seller.post(`/supplier/payouts/requests/${request.id}/withdraw`);
-    expect((await seller.post('/auth/totp/disable', { code: phoneCode(secret) })).ok(), 'код у демо-кабинета выключен').toBe(true);
+    // Код, с которым ушла заявка, второй раз не подойдёт
+    expect((await seller.post('/auth/totp/disable', { code: appCode(secret, 1) })).ok(), 'код у демо-кабинета выключен').toBe(true);
     await seller.ctx.close();
     await owner.ctx.close();
   }

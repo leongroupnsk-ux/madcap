@@ -41,7 +41,7 @@ export default async function CabinetLayout({ children }: { children: React.Reac
             </span>
           ) : (
             <Link href="/supplier/payouts" className={`${s.pay} ${s.payWarn}`}>
-              <span>{pay === 'in_review' ? 'Реквизиты на проверке ЮKassa — товары скрыты с витрины' : 'Выплаты не подключены — товары не появятся на витрине'}</span>
+              <span>{pay === 'in_review' ? 'Реквизиты на проверке — товары скрыты с витрины' : 'Выплаты не подключены — товары не появятся на витрине'}</span>
             </Link>
           )}
           <div className={s.tools}>

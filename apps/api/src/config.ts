@@ -11,7 +11,7 @@ function required(name: string): string {
 
 /**
  * Ключи, которыми зашифрованы фото покупателей. На своей машине и в тестах — общий ключ разработки; в продакшене его нет:
- * без PHOTO_KEYS список пуст, и фото не принимаются (common/storage.service.ts). Опечатка в ключе — API не стартует.
+ * без PHOTO_KEYS список пуст, и фото не принимаются (common/storage.service.ts). Ключ неверного вида — API не стартует.
  */
 export function photoKeysFrom(env: NodeJS.ProcessEnv): PhotoKey[] {
   const value = env.PHOTO_KEYS?.trim();

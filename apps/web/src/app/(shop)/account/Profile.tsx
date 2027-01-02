@@ -1,11 +1,13 @@
 'use client';
 
 import { dateRu, formatRub, mskParts, plural } from '@aesculap/shared/format';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
 import { EmptyArt } from '@/components/EmptyArt';
 import { dressText } from '@/components/quiz/labels';
+import { SupportText } from '@/components/support/Support';
 import { Alert, Button, Field, Modal } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
 import { resetCart } from '@/lib/cart';
@@ -17,6 +19,9 @@ import { orderLabel } from './orders/[number]/OrderView';
 import p from './profile.module.css';
 import { ReviewInvitesToggle } from '@/components/account/ReviewInvitesToggle';
 import { Stylist } from './Stylist';
+
+/** Есть у единиц — остальным в страницу не грузим */
+const LoginCode = dynamic(() => import('@/components/auth/LoginCode').then((m) => m.LoginCode));
 
 export type ProfileData = {
   gender: string | null; name: string | null; age: number | null; heightCm: number | null; weightKg: number | null;
@@ -43,13 +48,15 @@ function when(d: string) {
 export type OrderRow = { number: string; createdAt: string; status: string; total: number; shipments: number; delivery: string; shipmentStatuses: string[] };
 
 /** Профиль покупателя (ТЗ §6.5). */
-export function Profile(props: { email: string; emailVerified: boolean; welcome: boolean; profile: ProfileData; specialties: string[]; consents: Record<string, boolean>; capsule: { count: number; total: number } | null; orders: OrderRow[] }) {
+export function Profile(props: { email: string; emailVerified: boolean; loginCode: boolean; welcome: boolean; profile: ProfileData; specialties: string[]; consents: Record<string, boolean>; capsule: { count: number; total: number } | null; orders: OrderRow[] }) {
   const router = useRouter();
   const [profile, setProfile] = useState(props.profile);
   const [consents, setConsents] = useState(props.consents);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [resent, setResent] = useState(false);
+  // Запоминаем: выключил код — блок остаётся и говорит, что вышло
+  const [withCode] = useState(props.loginCode);
   const [resendError, setResendError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [password, setPassword] = useState('');
@@ -281,6 +288,14 @@ export function Profile(props: { email: string; emailVerified: boolean; welcome:
               </button>
             </div>
           </div>
+
+          {/* Код включают в кабинете или админке. У того, кто там больше не работает, он остаётся — выключить его можно здесь */}
+          {withCode && (
+            <div className={p.card}>
+              <h2>Вход с кодом</h2>
+              <LoginCode enabled lost={<SupportText>Если телефон потеряется, напишите в поддержку: мы убедимся, что это вы, и сбросим код.</SupportText>} />
+            </div>
+          )}
         </div>
       </div>
 

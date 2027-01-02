@@ -30,7 +30,7 @@ export function Settings({ me, initialMembers, fromPayouts }: { me: SupplierMe; 
           <p className={s.lead}>Выберите события и каналы, по которым хотите получать уведомления, и проверьте данные склада.</p>
         </div>
       </div>
-      {/* Сюда прислали «Выплаты» включить вход по коду: этот блок — первым, и рядом дорога обратно */}
+      {/* Сюда прислали «Выплаты» включить вход с кодом: этот блок — первым, и рядом дорога обратно */}
       {fromPayouts && (
         <div style={{ display: 'grid', gap: 12, marginBottom: 24 }}>
           {security}

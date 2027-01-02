@@ -11,7 +11,7 @@ const TOKEN = 'Zb3-k_9xQw7TtR2LmN5vYc8PdF1hJ6sG4aEoUi0BqKM';
 
 describe('адрес для аналитики', () => {
   it('остаются запрос, фильтры каталога и метки рекламы', () => {
-    for (const same of ['/', '/catalog/halaty?size=M&color=1&color=2&sort=price_asc&page=2', '/search?q=%D0%BA%D0%BE%D1%81%D1%82%D1%8E%D0%BC', '/?utm_source=ya&utm_campaign=spring&yclid=12&ysclid=ab&gclid=c', '/suppliers'])
+    for (const same of ['/', '/catalog/halaty?size=M&color=1&color=2&sort=price_asc&page=2', '/search?q=%D0%BA%D0%BE%D1%81%D1%82%D1%8E%D0%BC', '/?utm_source=ya&utm_campaign=spring&yclid=12&ysclid=ab&gclid=c', '/?ymclid=1&yzclid=2&yqrid=3', '/suppliers'])
       expect(pageAddress(SITE + same)).toBe(SITE + same);
   });
 

@@ -1,7 +1,7 @@
 /**
  * Копии фото по ширине (320/640/1200, WebP) для загруженных до их появления фото товаров и обложек журнала.
  *   pnpm --filter @aesculap/api thumbs:backfill
- *   docker compose -f docker-compose.prod.yml exec api npx tsx scripts/thumbs-backfill.ts
+ *   docker compose -f docker-compose.prod.yml --env-file .env.production exec api npx tsx scripts/thumbs-backfill.ts
  * Повторный запуск безопасен: готовые копии пропускаются. Без бэкфилла копии тоже появятся — лениво, при первом запросе.
  */
 import { PrismaClient } from '@prisma/client';

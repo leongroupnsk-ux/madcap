@@ -129,7 +129,8 @@ export class PrivacyService implements OnApplicationBootstrap {
       if (!opts.password || !(await argon2.verify(user.passwordHash, opts.password).catch(() => false))) {
         throw new UnauthorizedException({ message: 'Неверный пароль', errors: { password: 'Неверный пароль' } });
       }
-      if (user.role !== 'buyer') throw new ForbiddenException({ message: 'Аккаунт сотрудника поставщика удаляется через владельца кабинета или поддержку' });
+      // Владелец кабинета бывает и с ролью покупателя: без него кабинет остался бы ничьим
+      if (user.role !== 'buyer' || (await this.prisma.supplierMember.count({ where: { userId: user.id } }))) throw new ForbiddenException({ message: 'Аккаунт сотрудника поставщика удаляется через владельца кабинета или поддержку' });
     }
     const active = await this.prisma.shipment.count({
       where: {
@@ -164,14 +165,15 @@ export class PrivacyService implements OnApplicationBootstrap {
       this.prisma.notification.deleteMany({ where: { userId: user.id } }),
       this.prisma.notificationSetting.deleteMany({ where: { userId: user.id } }),
       this.prisma.staffNotificationSetting.deleteMany({ where: { userId: user.id } }),
-      this.prisma.session.deleteMany({ where: { userId: user.id } }),
-      this.prisma.authToken.deleteMany({ where: { userId: user.id } }),
       this.prisma.supplierMember.deleteMany({ where: { userId: user.id } }),
       this.prisma.consent.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: now } }),
       this.prisma.user.update({
         where: { id: user.id },
         data: { email: `deleted-${user.id}@deleted.invalid`, passwordHash: `!${randomUUID()}`, phone: null, totpSecret: null, totpEnabledAt: null, deletedAt: now },
       }),
+      // После аккаунта: в том же порядке эти строки занимает обычный запрос (SessionService.resolve)
+      this.prisma.session.deleteMany({ where: { userId: user.id } }),
+      this.prisma.authToken.deleteMany({ where: { userId: user.id } }),
     ]);
     // Неоплаченные заказы отменит таймер оплаты и вернёт резерв; файлы фото удаляем сразу.
     for (const ph of photos) await this.storage.remove(ph.storageKey).catch(() => undefined);

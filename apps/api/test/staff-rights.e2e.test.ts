@@ -22,7 +22,7 @@ const RIGHTS: [StaffRoleId[], string[]][] = [
   [[], [
     'POST admin/payouts/:supplierId/activate', 'POST admin/payouts/requests/:id/approve', 'POST admin/payouts/requests/:id/reject', 'POST admin/payouts/requests/:id/reveal',
     'PUT admin/suppliers/:id/requisites', 'PUT admin/suppliers/:id/terms', 'POST admin/suppliers/:id/members/:userId/reset-code',
-    'GET admin/system/staff', 'POST admin/system/staff', 'PUT admin/system/staff/:id', 'POST admin/system/staff/:id/revoke', 'POST admin/system/staff/:id/reset-code', 'GET admin/system/audit',
+    'GET admin/system/staff', 'POST admin/system/staff', 'PUT admin/system/staff/:id', 'POST admin/system/staff/:id/revoke', 'POST admin/users/:id/reset-code', 'GET admin/system/audit',
     'GET admin/system/settings', 'PUT admin/system/settings', 'GET admin/system/settings/security', 'PUT admin/system/settings/security', 'GET admin/system/settings/support', 'PUT admin/system/settings/support',
     'GET admin/system/mail-templates', 'GET admin/system/mail-templates/:key', 'PUT admin/system/mail-templates/:key', 'DELETE admin/system/mail-templates/:key',
     'POST admin/system/mail-templates/:key/preview', 'POST admin/system/mail-templates/:key/test',
@@ -144,8 +144,8 @@ describe('права сотрудников площадки', () => {
     });
     const act = (a: Agent, id: string, action: 'block' | 'unblock' | 'delete') => a.post(`/api/admin/users/${id}/${action}`).set('Origin', ORIGIN).send(action === 'block' ? { reason: 'Жалобы покупателей' } : {});
     const rows = async (a: Agent) => Object.fromEntries(((await a.get('/api/admin/users').expect(200)).body as { email: string; self: boolean; can: object }[]).map((u) => [u.email, u]));
-    const ALL = { export: true, block: true, remove: true };
-    const NONE = { export: false, block: false, remove: false };
+    const ALL = { export: true, block: true, remove: true, resetCode: false };
+    const NONE = { export: false, block: false, remove: false, resetCode: false };
 
     /** Поставщик с владельцем и рядовым сотрудником, покупатель и модератор площадки */
     const company = async () => {
@@ -195,8 +195,8 @@ describe('права сотрудников площадки', () => {
     it('владелец площадки распоряжается всеми, кроме себя', async () => {
       await company();
       const list = await rows(owner);
-      for (const email of ['buyer@example.ru', 'sklad@sup.ru', 'owner@sup.ru', 'moderator@staff.ru', 'support@staff.ru']) expect(list[email]!.can, email).toEqual(ALL);
-      expect(list['owner@staff.ru']).toMatchObject({ self: true, can: { export: true, block: false, remove: false } });
+      for (const email of ['buyer@example.ru', 'sklad@sup.ru', 'owner@sup.ru', 'moderator@staff.ru', 'support@staff.ru']) expect(list[email]!.can, email).toEqual({ ...ALL, resetCode: email.endsWith('@staff.ru') });
+      expect(list['owner@staff.ru']).toMatchObject({ self: true, can: { export: true, block: false, remove: false, resetCode: false } });
       const me = await idOf('owner@staff.ru');
       expect((await act(owner, me, 'block')).body.message).toBe('Нельзя заблокировать себя');
       expect((await act(owner, me, 'delete')).body.message).toBe('Нельзя удалить себя');

@@ -5,13 +5,14 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Fragment, Suspense, useCallback, useEffect, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
+import { ResetCodeModal } from '@/components/admin/ResetCodeModal';
 import { Alert, Button, Field, Modal } from '@/components/ui';
 import { api, errorText, isApiError } from '@/lib/api';
 
 type Row = {
   id: string; email: string; phone: string | null; role: string; createdAt: string; lastActiveAt: string; orders: number;
   blockedAt: string | null; blockReason: string | null; suppliers: { id: string; legalName: string }[];
-  self: boolean; can: { export: boolean; block: boolean; remove: boolean };
+  self: boolean; can: { export: boolean; block: boolean; remove: boolean; /** Код включён, и сбросить его вправе тот, кто смотрит */ resetCode: boolean };
 };
 const ROLE: Record<string, string> = { buyer: 'Покупатель', supplier_staff: 'Поставщик', admin: 'Админ' };
 /** Почему у строки нет кнопок */
@@ -33,6 +34,8 @@ function Users() {
   const [error, setError] = useState<string | null>(null);
   const [block, setBlock] = useState<{ id: string; email: string; reason: string } | null>(null);
   const [remove, setRemove] = useState<Row | null>(null);
+  const [reset, setReset] = useState<Row | null>(null);
+  const [done, setDone] = useState<string | null>(null);
 
   const load = useCallback(
     () =>
@@ -73,6 +76,7 @@ function Users() {
         <input className={s.input} style={{ flex: '1 1 260px', maxWidth: 360 }} placeholder="Email или телефон" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Поиск" />
       </div>
       {error && <Alert tone="error" onRetry={rows ? undefined : load}>{error}</Alert>}
+      {done && <Alert tone="success">{done}</Alert>}
       <div className={s.tableCard}>
         <table className={s.table}>
           <thead>
@@ -133,6 +137,11 @@ function Users() {
                         Заблокировать
                       </Button>
                     )}
+                    {u.can.resetCode && (
+                      <Button variant="ghost" onClick={() => (setDone(null), setReset(u))}>
+                        Сбросить код входа
+                      </Button>
+                    )}
                     {u.can.remove && (
                       <Button variant="ghost" onClick={() => setRemove(u)}>
                         Удалить
@@ -156,6 +165,18 @@ function Users() {
             </Button>
           </div>
         </Modal>
+      )}
+      {reset && (
+        <ResetCodeModal
+          path={`/admin/users/${reset.id}/reset-code`}
+          email={reset.email}
+          onClose={() => setReset(null)}
+          onDone={() => {
+            setDone(`Код входа сброшен: ${reset.email}`);
+            setReset(null);
+            void load();
+          }}
+        />
       )}
       {remove && (
         <Modal eyebrow={remove.email} title="Удалить по запросу?" onClose={() => setRemove(null)}>

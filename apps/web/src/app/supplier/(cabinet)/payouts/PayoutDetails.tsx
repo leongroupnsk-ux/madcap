@@ -15,7 +15,7 @@ export type PayoutState = {
   /** Новые реквизиты ждут проверки */
   request: (Bank & { id: string; sentAt: string; author: string | null }) | null;
   rejected: { account: string; at: string; reason: string } | null;
-  /** У вошедшего включён вход по коду */
+  /** У вошедшего включён вход с кодом */
   codeOn: boolean;
 };
 type Props<T> = { data: T; onChange: (next: T) => void };
@@ -181,9 +181,9 @@ export function PayoutDetails<T extends PayoutState>({ data, onChange }: Props<T
           ) : (
             <>
               <p style={{ margin: '0 0 20px' }}>
-                От реквизитов зависит, куда уйдут деньги, поэтому их отправляют с паролем и кодом из приложения на телефоне. Вход по коду у вас пока выключен. Включите его в настройках и вернитесь сюда.
+                От реквизитов зависит, куда уйдут деньги, поэтому их отправляют с паролем и кодом из приложения на телефоне. Вход с кодом у вас пока выключен. Включите его в настройках и вернитесь сюда.
               </p>
-              <ButtonLink href="/supplier/settings?from=payouts">Включить вход по коду</ButtonLink>
+              <ButtonLink href="/supplier/settings?from=payouts">Включить вход с кодом</ButtonLink>
             </>
           )}
         </Modal>

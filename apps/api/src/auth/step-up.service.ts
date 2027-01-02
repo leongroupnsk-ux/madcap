@@ -3,7 +3,7 @@ import type { StepUpInput } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { RateLimitService } from '../common/rate-limit.service';
-import { verifyTotp } from './totp';
+import { codeProblem } from './code-check';
 
 /**
  * Действие, от которого зависит, куда уйдут деньги: мало быть вошедшим, нужны ещё пароль и код из приложения. Они приходят
@@ -15,12 +15,12 @@ export class StepUpService {
 
   async check(user: User, { password, code }: StepUpInput): Promise<void> {
     if (!user.totpEnabledAt || !user.totpSecret) {
-      throw new ForbiddenException({ message: 'Для этого действия нужен вход по коду. Включите его в настройках, в блоке «Безопасность».', code: 'twofa_needed' });
+      throw new ForbiddenException({ message: 'Для этого действия нужен вход с кодом. Включите его в настройках, в блоке «Безопасность».', code: 'twofa_needed' });
     }
     await this.limits.hit('step-up', user.id, 5, 900);
     const known = await argon2.verify(user.passwordHash, password).catch(() => false);
     // Ответ один, что бы из двух ни не подошло
-    if (!known || !verifyTotp(user.totpSecret, code)) {
+    if (!known || (await codeProblem(this.limits, user, code))) {
       throw new BadRequestException({ message: 'Пароль или код не подошли. Проверьте пароль и введите новый код: он меняется каждые 30 секунд.', code: 'step_up_failed' });
     }
     await this.limits.reset('step-up', user.id);

@@ -89,8 +89,19 @@ export async function makeUser(app: INestApplication, email: string, role: 'buye
   const a = agent(app);
   const res = await a.post('/api/auth/login').set('Origin', ORIGIN).send({ email, password: PASSWORD, ...(totpSecret ? { totp: totpCode(totpSecret) } : {}) });
   if (res.status !== 200) throw new Error(`login ${email}: ${res.status}`);
+  if (totpSecret) await forgetCodes(app);
   return a;
 }
+
+/** Принятый код второй раз не подойдёт, а ждать следующего 30 секунд тест не может: сайт забывает, какие коды принял */
+export async function forgetCodes(app: INestApplication) {
+  const { client } = app.get(RedisService);
+  const used = await client.keys('code-used:*');
+  if (used.length) await client.del(...used);
+}
+
+/** Код, который телефон покажет следующим: сайт принимает его уже сейчас */
+export const nextCode = (secret: string) => totpCode(secret, Date.now() + 30_000);
 
 /** Включить код входа так же, как это делает страница «Профиль и безопасность»: пароль, ключ, код из приложения */
 export async function enableCode(a: Agent, password = PASSWORD) {
@@ -99,11 +110,18 @@ export async function enableCode(a: Agent, password = PASSWORD) {
   return { secret, user };
 }
 
-/** Включить код входа тому, кто уже вошёл. Возвращает пароль и код — то, чем подтверждают смену реквизитов */
+/**
+ * Включить код входа тому, кто уже вошёл. Возвращает пароль и код — то, чем подтверждают смену реквизитов. Каждый раз — будто код
+ * новый: команды одного соединения Redis выполняет по порядку, и запрос с этим кодом придёт уже после удаления отметки.
+ */
 export async function withCode(app: INestApplication, email: string) {
   const totpSecret = newTotpSecret();
-  await app.get(PrismaService).user.update({ where: { email }, data: { totpSecret, totpEnabledAt: new Date() } });
-  return () => ({ password: PASSWORD, code: totpCode(totpSecret) });
+  const { id } = await app.get(PrismaService).user.update({ where: { email }, data: { totpSecret, totpEnabledAt: new Date() } });
+  return () => {
+    const code = totpCode(totpSecret);
+    void app.get(RedisService).client.del(`code-used:${id}:${code}`);
+    return { password: PASSWORD, code };
+  };
 }
 
 export const tokenFrom = (text: string) => /token=([\w-]+)/.exec(text)?.[1] ?? '';

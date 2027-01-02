@@ -4,7 +4,7 @@ import { AuthService } from '../src/auth/auth.service';
 import { totpCode } from '../src/auth/totp';
 import { PrismaService } from '../src/common/prisma.service';
 import { RedisService } from '../src/common/redis.service';
-import { ORIGIN, PASSWORD, agent, bootApp, mails, makeUser, resetDb, tokenFrom, type Agent } from './helpers';
+import { ORIGIN, PASSWORD, agent, bootApp, mails, makeUser, nextCode, resetDb, tokenFrom, type Agent } from './helpers';
 
 /** Новый пароль по ссылке из письма: код входа он не отменяет */
 describe('новый пароль и код входа', () => {
@@ -55,7 +55,8 @@ describe('новый пароль и код входа', () => {
     // Вход с новым паролем по-прежнему с кодом
     const login = (totp?: string) => post('/api/auth/login', { email: EMAIL, password: NEW, totp });
     expect((await login()).body.code).toBe('totp_required');
-    await login(await code()).expect(200);
+    expect((await login(await code())).body.message).toContain('Этот код уже использован');
+    await login(nextCode((await user()).totpSecret!)).expect(200);
   });
 
   it('пять неверных кодов — пауза для этой формы: ссылка цела, вход с прежним паролем не закрыт', async () => {

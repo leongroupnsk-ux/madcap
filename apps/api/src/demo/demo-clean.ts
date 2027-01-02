@@ -75,7 +75,7 @@ export async function demoBlockers(db: Db, s: DemoScan, opts: { withTestOrders: 
   const owner = await db.user.count({
     where: { role: 'admin', deletedAt: null, blockedAt: null, ...ACCESS_OPEN, totpEnabledAt: { not: null }, email: { notIn: DEMO_EMAILS }, OR: [{ staffRole: null }, { staffRole: 'owner' }] },
   });
-  if (!owner) out.push('Нет настоящего владельца с кодом входа: без демо-администратора в админку никто не попадёт. Создайте его (npx tsx scripts/create-admin.ts почта@домен), войдите и включите вход по коду.');
+  if (!owner) out.push('Нет настоящего владельца с кодом входа: без демо-администратора в админку никто не попадёт. Создайте его (npx tsx scripts/create-admin.ts почта@домен), войдите и включите вход с кодом.');
   const paid = s.orders.filter(realMoney);
   if (paid.length) out.push(`Заказы с настоящей оплатой: № ${paid.map((o) => o.number).join(', ')}. Это бухгалтерские документы, удалять их нельзя. Сначала решите с бухгалтером, что делать с этими заказами.`);
   const others = s.orders.filter((o) => !realMoney(o) && !s.userIds.includes(o.userId));

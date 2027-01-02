@@ -201,9 +201,31 @@ describe('поставщики, товары, модерация', () => {
     await wh.put('/api/supplier/notifications/settings').set('Origin', ORIGIN).send({ email: false, mutedEvents: [] }).expect(200);
     expect((await owner.agent.delete(`/api/supplier/members/${whId}`).set('Origin', ORIGIN)).body).toHaveLength(1);
     expect((await wh.get('/api/supplier/me')).status).toBe(403);
-    // Добавили снова — настройки уведомлений начинаются заново
-    await owner.agent.post('/api/supplier/members').set('Origin', ORIGIN).send({ email: 'wh@sup.ru', role: 'warehouse' }).expect(201);
+    // Добавили снова — настройки уведомлений начинаются заново, а кабинет откроет новый пароль: рабочая почта могла перейти другому
+    const back = await owner.agent.post('/api/supplier/members').set('Origin', ORIGIN).send({ email: 'wh@sup.ru', role: 'warehouse' }).expect(201);
+    expect(back.body.find((m: { email: string }) => m.email === 'wh@sup.ru').activated).toBe(false);
     expect(await prisma.notificationSetting.count({ where: { userId: whId } })).toBe(0);
+    expect((await wh.get('/api/supplier/me')).body.code).toBe('email_unverified');
+    const next = agent(app);
+    const letter = mails(app).filter((m) => m.to === 'wh@sup.ru').at(-1)!;
+    await next.post('/api/auth/accept-invite').set('Origin', ORIGIN).send({ token: tokenFrom(letter.text), password: `${PASSWORD}-2`, passwordRepeat: `${PASSWORD}-2` }).expect(200);
+    expect((await next.get('/api/supplier/me')).body.role).toBe('warehouse');
+    expect((await wh.get('/api/auth/me')).status).toBe(401);
+  });
+
+  it('бывший сотрудник подал заявку поставщика: кабинет тоже откроет только новый пароль, а действующему сотруднику вход не закрываем', async () => {
+    const a = await makeSupplier(app, admin, 'a@sup.ru', '7707083893');
+    const b = await makeSupplier(app, admin, 'b@sup.ru', '500100732259');
+    const { id } = await prisma.user.findUniqueOrThrow({ where: { email: 'b@sup.ru' } });
+    const open = async (email: string, inn: string) => {
+      const applied = await agent(app).post('/api/supplier-applications').set('Origin', ORIGIN).send({ company: 'ООО Новое', inn, contactName: 'Ирина', phone: '+79991234567', email, assortment: 'топы', acceptPdn: true }).expect(201);
+      await admin.post(`/api/admin/applications/${applied.body.id}/approve`).set('Origin', ORIGIN).expect(200);
+    };
+    await prisma.supplierMember.deleteMany({ where: { userId: id } });
+    await open('b@sup.ru', '7736050003');
+    expect((await b.agent.get('/api/supplier/me')).body.code).toBe('email_unverified');
+    await open('a@sup.ru', '7728168971');
+    await a.agent.get('/api/supplier/me').expect(200);
   });
 
   it('товар: черновик → проверка требований → модерация → публикация', async () => {

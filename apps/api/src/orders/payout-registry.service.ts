@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { UNDELIVERED_SHIPMENT, formatRub } from '@aesculap/shared';
+import { UNDELIVERED_SHIPMENT, formatRub, maskAccount } from '@aesculap/shared';
 import type { PayoutRegistry, Prisma, ShipmentStatus, Supplier, User } from '@prisma/client';
 import { AlertService } from '../common/alert.service';
 import { AuditService } from '../common/audit.service';
@@ -174,8 +174,9 @@ export class PayoutRegistryService {
       ),
     ];
     await this.prisma.payoutRegistry.updateMany({ where: { id, paidAt: null }, data: { sentTo: to } });
-    // Выгрузка содержит полные номера счетов — фиксируем, кто скачал
-    await this.audit.log(admin.id, 'payouts.registry.export', 'payout_registry', r.id, { number: r.number });
+    // Выгрузка содержит полные номера счетов — фиксируем, кто скачал и на какие счета был файл: между двумя файлами счёт могли сменить
+    const accounts = Object.fromEntries(Object.values(to).map((x) => [`${x.legalName}, ИНН ${x.inn}`, maskAccount(x.account)]));
+    await this.audit.log(admin.id, 'payouts.registry.export', 'payout_registry', r.id, { number: r.number, accounts });
     return { csv: `﻿${lines.join('\r\n')}\r\n`, name: `reestr-vyplat-${r.number}.csv` };
   }
 

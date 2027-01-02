@@ -67,6 +67,14 @@ test('страницы ссылок из писем: кода нет ни в о�
   }
 });
 
+test('адрес страницы из письма открыли в другом браузере: понятно, что делать, и метки в аналитике нет', async ({ page, baseURL }) => {
+  const calls = await record(page);
+  await page.goto('/reset-password?link=000000000000');
+  await expect(page.getByRole('heading', { level: 1, name: 'Восстановление пароля' })).toBeVisible();
+  await expect(page.getByText('Откройте ссылку из письма ещё раз или введите email — пришлём новую.')).toBeVisible();
+  await expect.poll(() => hits(calls)).toEqual([[`${baseURL}/reset-password`, undefined]]);
+});
+
 test('ссылка открыта в новой вкладке со страницы из письма: источник — без кода', async ({ page, context, baseURL }) => {
   await page.goto(`/reset-password?token=${TOKEN}`);
   await expect(page.getByRole('heading', { level: 1, name: 'Новый пароль' })).toBeVisible();

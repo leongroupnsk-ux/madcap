@@ -352,7 +352,7 @@ function Members({ card, run, done, said }: { card: Card; run: Run; done: (text:
               )}
               <div className={s.muted}>
                 {MEMBER_ROLE_LABEL[m.role]}
-                {m.invite ? ` · ${INVITE[m.invite]}` : ` · вход по коду ${m.twoFactor ? 'включён' : 'выключен'}`}
+                {m.invite ? ` · ${INVITE[m.invite]}` : ` · вход с кодом ${m.twoFactor ? 'включён' : 'выключен'}`}
                 {m.lastActiveAt && ` · был(а) ${day(m.lastActiveAt)}`}
               </div>
               {m.blocked && <div className={s.neg}>Заблокирован на площадке{m.blockReason ? `: ${m.blockReason}` : ''}</div>}

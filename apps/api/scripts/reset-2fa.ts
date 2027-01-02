@@ -1,6 +1,6 @@
 /**
  * Сброс кода входа, если сотрудник (в том числе владелец) потерял телефон с приложением:
- *   docker compose -f docker-compose.prod.yml exec api npx tsx scripts/reset-2fa.ts владелец@домен
+ *   docker compose -f docker-compose.prod.yml --env-file .env.production exec api npx tsx scripts/reset-2fa.ts владелец@домен
  * Выключает вход с кодом, закрывает все сессии пользователя, пишет запись auth.2fa.reset в журнал действий и письмо хозяину аккаунта.
  * После входа с паролем сотрудник, которому код обязателен, сразу попадёт на страницу его повторной настройки.
  */

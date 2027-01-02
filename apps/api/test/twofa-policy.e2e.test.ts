@@ -1,10 +1,14 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
 import type { INestApplication } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { MONEY_ROLES, STAFF_AREAS, STAFF_ROLES, canAccess, type StaffArea, type StaffRoleId } from '@aesculap/shared';
 import * as argon2 from 'argon2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AuthService } from '../src/auth/auth.service';
+import { SessionService } from '../src/auth/session.service';
 import { resetTwoFactor } from '../src/auth/reset-2fa';
 import { newTotpSecret, totpCode } from '../src/auth/totp';
 import { PrismaService } from '../src/common/prisma.service';
@@ -175,13 +179,36 @@ describe('код входа сотрудников: кому обязателе�
     const stale = await load();
     // В другой вкладке взяли новый ключ: код от старого уже ничего не включит
     await a.post('/api/auth/totp/setup').set('Origin', ORIGIN).send({ password: PASSWORD }).expect(201);
-    await expect(auth.totpEnable(stale, totpCode(old))).rejects.toMatchObject({ status: 409 });
+    await expect(auth.totpEnable(stale, totpCode(old), {} as Request)).rejects.toMatchObject({ status: 409 });
     expect((await load()).totpEnabledAt).toBeNull();
     const { secret } = await enableCode(a);
     // Запрос ключа, который начался раньше включения, работающий ключ не трогает
     await expect(auth.totpSetup(before, PASSWORD)).rejects.toMatchObject({ status: 400 });
     expect((await load()).totpSecret).toBe(secret);
     await signIn('owner@example.ru', totpCode(secret)).expect(200);
+  });
+
+  it('включили код — остальные входы закрыты: они открыты по одному паролю; браузер, где включали, работает дальше', async () => {
+    const { agent: sup } = await makeSupplier(app, await makeUser(app, 'owner@example.ru', 'admin'), 'owner@sup.ru', '7707083893');
+    const other = agent(app);
+    await other.post('/api/auth/login').set('Origin', ORIGIN).send({ email: 'owner@sup.ru', password: PASSWORD }).expect(200);
+    const buyer = await makeUser(app, 'buyer@example.ru');
+    // Вход, который проверил пароль раньше, чем включили код, закончится уже после
+    const stale = await prisma.user.findUniqueOrThrow({ where: { email: 'owner@sup.ru' } });
+    await enableCode(sup);
+    await sup.get('/api/supplier/me').expect(200);
+    expect((await other.get('/api/supplier/me')).status).toBe(401);
+    await buyer.get('/api/auth/me').expect(200);
+    await expect(app.get(SessionService).create(stale, {} as Request, {} as Response)).rejects.toMatchObject({ status: 401 });
+    expect(await prisma.session.count({ where: { userId: stale.id } })).toBe(1);
+  });
+
+  it('обновление закрывает входы, открытые раньше, чем включили код', async () => {
+    const [early, late] = [await makeUser(app, 'a@example.ru', 'admin'), await makeUser(app, 'b@example.ru', 'admin')];
+    const buyer = await makeUser(app, 'buyer@example.ru');
+    await prisma.user.update({ where: { email: 'a@example.ru' }, data: { totpEnabledAt: new Date(Date.now() + 1000) } });
+    await prisma.$executeRawUnsafe(readFileSync(resolve(__dirname, '../prisma/migrations/20270104110000_logins_before_code/migration.sql'), 'utf8'));
+    expect([(await early.get('/api/auth/me')).status, (await late.get('/api/auth/me')).status, (await buyer.get('/api/auth/me')).status]).toEqual([401, 200, 200]);
   });
 
   it('попытки считаем только неверные: включать и выключать код можно сколько нужно', async () => {
@@ -208,18 +235,18 @@ describe('код входа сотрудников: кому обязателе�
 
   describe('телефон потерян: код сбрасывает владелец площадки', () => {
     const idOf = async (email: string) => (await prisma.user.findUniqueOrThrow({ where: { email } })).id;
-    const resetStaff = (a: Agent, id: string) => a.post(`/api/admin/system/staff/${id}/reset-code`).set('Origin', ORIGIN).send({});
+    const resetStaff = (a: Agent, id: string) => a.post(`/api/admin/users/${id}/reset-code`).set('Origin', ORIGIN).send({});
 
     it('сотруднику: код выключен, сессии закрыты, запись в журнале, письмо; дальше — пароль и новая настройка', async () => {
       const owner = await makeUser(app, 'boss@example.ru', 'admin');
       const support = await hire('support', { twofa: true });
       await support.get('/api/admin/orders').expect(200);
       const id = await idOf('support@example.ru');
-      const list = (await owner.get('/api/admin/system/staff').expect(200)).body as { email: string; canResetCode: boolean }[];
-      expect(Object.fromEntries(list.map((u) => [u.email, u.canResetCode]))).toEqual({ 'boss@example.ru': false, 'support@example.ru': true });
+      const list = async () => Object.fromEntries(((await owner.get('/api/admin/system/staff').expect(200)).body as { email: string; twoFactor: boolean; canResetCode: boolean }[]).map((u) => [u.email, [u.twoFactor, u.canResetCode]]));
+      expect(await list()).toEqual({ 'boss@example.ru': [true, false], 'support@example.ru': [true, true] });
 
-      const fresh = (await resetStaff(owner, id).expect(200)).body as { id: string }[];
-      expect(fresh.find((u) => u.id === id)).toMatchObject({ twoFactor: false, canResetCode: false });
+      await resetStaff(owner, id).expect(200);
+      expect(await list()).toEqual({ 'boss@example.ru': [true, false], 'support@example.ru': [false, false] });
       expect(await prisma.user.findUniqueOrThrow({ where: { id } })).toMatchObject({ totpEnabledAt: null, totpSecret: null });
       expect((await support.get('/api/auth/me')).status).toBe(401);
       expect(await prisma.auditLog.findMany({ where: { action: 'auth.2fa.reset' } })).toMatchObject([{ actorId: await idOf('boss@example.ru'), entity: 'user', entityId: id, data: { email: 'support@example.ru' } }]);
@@ -232,14 +259,27 @@ describe('код входа сотрудников: кому обязателе�
       await again.get('/api/admin/orders').expect(200);
     });
 
-    it('не себе, не тому, у кого код выключен, и не тому, кто не сотрудник', async () => {
+    it('бывшему сотруднику — в «Пользователях»: код остаётся и без работы, а снять его может только владелец площадки', async () => {
+      const owner = await makeUser(app, 'boss@example.ru', 'admin');
+      const support = await hire('support', { twofa: true });
+      await makeUser(app, 'byvshij@example.ru', 'buyer', { twofa: true });
+      const row = async (a: Agent) => ((await a.get('/api/admin/users?q=byvshij').expect(200)).body as { id: string; can: { resetCode: boolean } }[])[0]!;
+      const { id, can } = await row(owner);
+      expect([can.resetCode, (await row(support)).can.resetCode]).toEqual([true, false]);
+      expect((await resetStaff(support, id)).status).toBe(403);
+      await resetStaff(owner, id).expect(200);
+      expect((await row(owner)).can.resetCode).toBe(false);
+      expect(letters('byvshij@example.ru')).toHaveLength(1);
+      await signIn('byvshij@example.ru').expect(200);
+    });
+
+    it('не себе, не тому, у кого код выключен, и не тому, кого нет', async () => {
       const owner = await makeUser(app, 'boss@example.ru', 'admin');
       await hire('support');
-      await makeUser(app, 'buyer@example.ru', 'buyer', { twofa: true });
       const self = await resetStaff(owner, await idOf('boss@example.ru'));
       expect([self.status, self.body.message]).toEqual([400, expect.stringMatching(/^Себе код входа не сбросить: попросите другого владельца/)]);
       expect((await resetStaff(owner, await idOf('support@example.ru'))).status).toBe(409);
-      expect((await resetStaff(owner, await idOf('buyer@example.ru'))).status).toBe(404);
+      expect((await resetStaff(owner, randomUUID())).status).toBe(404);
       await owner.get('/api/admin/orders').expect(200);
       expect(await prisma.auditLog.count({ where: { action: 'auth.2fa.reset' } })).toBe(0);
       expect(letters('boss@example.ru')).toEqual([]);

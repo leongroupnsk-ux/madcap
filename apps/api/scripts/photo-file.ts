@@ -1,7 +1,7 @@
 /**
  * Фото покупателя, который попросил свои файлы (на диске они зашифрованы). Этим же проверяют ключ после восстановления из копии.
- *   docker compose -f docker-compose.prod.yml exec -T api npx tsx scripts/photo-file.ts почта@покупателя                  список фото
- *   docker compose -f docker-compose.prod.yml exec -T api npx tsx scripts/photo-file.ts почта@покупателя 1 > foto-1.webp   само фото
+ *   docker compose -f docker-compose.prod.yml --env-file .env.production exec -T api npx tsx scripts/photo-file.ts почта@покупателя                  список фото
+ *   docker compose -f docker-compose.prod.yml --env-file .env.production exec -T api npx tsx scripts/photo-file.ts почта@покупателя 1 > foto-1.webp   само фото
  * В контейнере открытой копии не остаётся. Выдача записывается в журнал действий (user.photo.export).
  */
 import { PrismaClient } from '@prisma/client';

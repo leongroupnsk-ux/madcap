@@ -120,7 +120,7 @@ export class AuthController {
   @HttpCode(200)
   @UseGuards(AuthGuard)
   async totpEnable(@CurrentUser() user: User, @Body(new ZodPipe(totpCodeSchema)) body: { code: string }, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const updated = await this.auth.totpEnable(user, body.code);
+    const updated = await this.auth.totpEnable(user, body.code, req);
     // С новым кодом прежняя отметка не подходит, а этот браузер код только что ввёл
     rememberBrowser(req, res, updated);
     return { user: { ...publicUser(updated), twofaSetupRequired: await this.auth.twofaSetupRequired(updated) } };

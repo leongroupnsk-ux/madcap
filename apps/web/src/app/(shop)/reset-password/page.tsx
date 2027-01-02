@@ -7,5 +7,6 @@ export const metadata: Metadata = { title: 'Восстановление пар�
 
 export default async function ResetPasswordPage({ searchParams }: { searchParams: SearchParams }) {
   const token = await letterToken(searchParams);
-  return token ? <NewPasswordForm token={token} /> : <ForgotFlow />;
+  // Ссылку из письма открыли в другом браузере или больше суток назад: код остался там
+  return token ? <NewPasswordForm token={token} /> : <ForgotFlow lost={Boolean((await searchParams).link)} />;
 }

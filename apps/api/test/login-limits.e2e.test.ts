@@ -5,7 +5,7 @@ import { totpCode } from '../src/auth/totp';
 import { PrismaService } from '../src/common/prisma.service';
 import { ipNet } from '../src/common/rate-limit.service';
 import { RedisService } from '../src/common/redis.service';
-import { ORIGIN, PASSWORD, agent, bootApp, mails, makeUser, resetDb, tokenFrom, type Agent } from './helpers';
+import { ORIGIN, PASSWORD, agent, bootApp, mails, makeUser, nextCode, resetDb, tokenFrom, type Agent } from './helpers';
 
 /** Лимиты входа и писем: подбор останавливаем, но чужие попытки не закрывают вход владельцу аккаунта */
 describe('лимиты входа', () => {
@@ -148,6 +148,16 @@ describe('лимиты входа', () => {
       await login(owner, PASSWORD, EMAIL, await code()).expect(200);
       for (let i = 0; i < 5; i++) expect((await login(owner, PASSWORD, EMAIL, await bad())).status).toBe(401);
       expect((await login(owner, PASSWORD, EMAIL, await code())).status).toBe(429);
+    });
+
+    it('код подходит один раз: подсмотренный уже не пустит, следующий — пустит', async () => {
+      await makeUser(app, EMAIL, 'buyer', { twofa: true });
+      const first = await code();
+      await login(stranger(), PASSWORD, EMAIL, first).expect(200);
+      const again = await login(stranger(), PASSWORD, EMAIL, first);
+      const text = 'Этот код уже использован. Дождитесь следующего: он меняется каждые 30 секунд.';
+      expect([again.status, again.body.code, again.body.message, again.body.errors]).toEqual([401, 'totp_required', text, { totp: text }]);
+      await login(stranger(), PASSWORD, EMAIL, nextCode((await prisma.user.findUniqueOrThrow({ where: { email: EMAIL } })).totpSecret!)).expect(200);
     });
 
     it('включили код: знакомым остаётся только браузер, где его ввели', async () => {

@@ -5,6 +5,7 @@ import type { Request, Response } from 'express';
 import { SHOE_SIZES, canAccess, profileUpdateSchema, type ProfileUpdate } from '@aesculap/shared';
 import { z } from 'zod';
 import { AuthGuard, CurrentUser } from '../auth/auth.guard';
+import { AuthService } from '../auth/auth.service';
 import { ZodPipe } from '../common/zod.pipe';
 import { keepingOwner } from '../auth/platform-owner';
 import { Area, Roles } from '../auth/roles.guard';
@@ -168,6 +169,7 @@ export class AdminUsersController {
     private readonly privacy: PrivacyService,
     private readonly sessions: SessionService,
     private readonly audit: AuditService,
+    private readonly auth: AuthService,
   ) {}
 
   @Get()
@@ -183,7 +185,7 @@ export class AdminUsersController {
     return rows.map((u) => ({
       id: u.id, email: u.email, phone: u.phone, role: u.role, createdAt: u.createdAt, lastActiveAt: u.lastActiveAt, orders: u._count.orders,
       blockedAt: u.blockedAt, blockReason: u.blockReason, suppliers: u.supplierMembers.map((m) => m.supplier),
-      self: u.id === admin.id, can: { export: mine.has(u.id), block: mine.has(u.id) && u.id !== admin.id, remove: mine.has(u.id) && u.id !== admin.id },
+      self: u.id === admin.id, can: { export: mine.has(u.id), block: mine.has(u.id) && u.id !== admin.id, remove: mine.has(u.id) && u.id !== admin.id, resetCode: Boolean(u.totpEnabledAt) && u.id !== admin.id && canAccess(admin.staffRole, 'system') },
     }));
   }
 
@@ -215,6 +217,18 @@ export class AdminUsersController {
     const { count } = await this.prisma.user.updateMany({ where: { id, blockedAt: { not: null }, ...within(admin) }, data: { blockedAt: null, blockReason: null } });
     if (!count) throw new ConflictException({ message: 'Пользователь уже разблокирован. Обновите страницу.' });
     await this.audit.log(admin.id, 'user.unblock', 'user', id);
+    return { ok: true };
+  }
+
+  /**
+   * Потерян телефон: код выключается, сессии закрываются, дальше — вход с паролем. Кому угодно, а не только сотрудникам: у того,
+   * кто раньше работал на площадке или у поставщика, код остаётся, и без телефона он не войдёт и за своими заказами.
+   */
+  @Post(':id/reset-code')
+  @Area('system')
+  @HttpCode(200)
+  async resetCode(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() admin: User) {
+    await this.auth.resetTwofa(id, admin);
     return { ok: true };
   }
 

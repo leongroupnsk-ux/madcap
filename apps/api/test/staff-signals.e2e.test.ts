@@ -385,7 +385,7 @@ describe('сигналы сотрудникам', () => {
       stylist: ['stylist'],
     };
 
-    it('каждой роли — только свои разделы; покупателю 403, гостю 401, владельцу без обязательного входа по коду — тоже нет', async () => {
+    it('каждой роли — только свои разделы; покупателю 403, гостю 401, владельцу без обязательного входа с кодом — тоже нет', async () => {
       for (const role of Object.keys(KEYS) as StaffRole[]) {
         const { body } = await (await signIn(role)).get('/api/admin/badges').expect(200);
         expect(Object.keys(body).sort(), role).toEqual([...KEYS[role]].sort());

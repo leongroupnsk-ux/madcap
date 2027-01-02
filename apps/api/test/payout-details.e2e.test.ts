@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { Prisma } from '@prisma/client';
 import { AuditService } from '../src/common/audit.service';
 import { RedisService } from '../src/common/redis.service';
-import { ORIGIN, PASSWORD, agent, bootApp, makeUser, mails, withCode, type Agent } from './helpers';
+import { ORIGIN, PASSWORD, agent, bootApp, makeUser, mails, nextCode, withCode, type Agent } from './helpers';
 import { makeShop } from './shop';
 
 /** Смена реквизитов выплат (И4): пароль и код, заявка вместо замены, платим только на проверенный счёт. */
@@ -100,6 +100,17 @@ describe('приёмка', () => {
     expect(await csv(reg)).toContain(OLD.account);
     expect((await overview()).registries[0]).toMatchObject({ problem: null, notes: [] });
   });
+
+  it('журнал помнит, на какой счёт был каждый скачанный файл', async () => {
+    await registry();
+    const reg = await formed();
+    await csv(reg);
+    await approve(await sent(NEW)).expect(200);
+    await csv(reg);
+    const log = await t.prisma.auditLog.findMany({ where: { action: 'payouts.registry.export' }, orderBy: { at: 'asc' } });
+    const number = (await overview()).registries[0].number;
+    expect(log.map((l) => l.data)).toEqual(['•••• 1111', '•••• 2222'].map((account) => ({ number, accounts: { 'ООО Тест, ИНН 7707083893': account } })));
+  });
 });
 
 describe('пароль и код', () => {
@@ -123,6 +134,21 @@ describe('пароль и код', () => {
     expect(await actions()).toEqual([]);
     const { password, code } = proof();
     await save(NEW, { password, code: `${code.slice(0, 3)} ${code.slice(3)}` }).expect(200);
+  });
+
+  it('код принимаем один раз: тот, что ввели при входе или с прошлой заявкой, счёт не меняет', async () => {
+    const { password, code } = proof();
+    await call(agent(app), 'post', '/auth/login', { email: 'a@sup.ru', password, totp: code }).expect(200);
+    const res = await save(NEW, { password, code });
+    expect([res.status, res.body.code]).toEqual([400, 'step_up_failed']);
+    expect(await requests()).toEqual([]);
+    const fresh = proof();
+    await save(NEW, fresh).expect(200);
+    expect((await save(THIRD, fresh)).status).toBe(400);
+    // Неверный пароль код не тратит
+    const last = proof();
+    expect((await save(THIRD, { ...last, password: 'x' })).status).toBe(400);
+    await save(THIRD, last).expect(200);
   });
 
   it('попытки ограничены: после пяти неверных не подходит и правильный код, а удачная обнуляет счёт', async () => {
@@ -163,6 +189,17 @@ describe('пароль и код', () => {
 });
 
 describe('заявка', () => {
+  it('даты совпали с прежней, отклонённой: в кабинете видна та, что ждёт', async () => {
+    const createdAt = new Date();
+    const pending = { ...NEW, supplierId: A, createdAt };
+    const rejected = { ...THIRD, supplierId: A, createdAt, status: 'rejected' as const, decidedAt: createdAt, reason: 'Другая организация' };
+    for (const pair of [[pending, rejected], [rejected, pending]]) {
+      await t.prisma.payoutRequest.deleteMany();
+      for (const data of pair) await t.prisma.payoutRequest.create({ data });
+      expect(await cabinet()).toMatchObject({ request: { account: '•••• 2222' }, rejected: null });
+    }
+  });
+
   it('ничего не изменилось — заявки и писем нет; новая заявка сменяет прежнюю, отзыв оставляет всё как было', async () => {
     const from = mails(app).length;
     expect((await save(OLD)).body.message).toBe('Ничего не изменилось: эти реквизиты уже действуют.');
@@ -235,7 +272,7 @@ describe('заявка', () => {
 
 describe('решение владельца площадки', () => {
   it('две заявки сразу: ждёт одна, вторая отозвана', async () => {
-    const both = await Promise.all([save(NEW), save(THIRD)]);
+    const both = await Promise.all([save(NEW), save(THIRD, { password: PASSWORD, code: nextCode((await t.prisma.user.findUniqueOrThrow({ where: { email: 'a@sup.ru' } })).totpSecret!) })]);
     expect(both.map((r) => r.status)).toEqual([200, 200]);
     expect((await requests()).map((r) => r[1]).sort()).toEqual(['pending', 'withdrawn']);
   });

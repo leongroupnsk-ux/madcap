@@ -1,7 +1,7 @@
 import { CATALOG_PARAMS } from './catalog-params';
 
 /** Что в адресе полезно аналитике: запрос и фильтры каталога, метки рекламы. Остальное (ссылки из писем, адрес возврата после входа) остаётся у нас */
-const KEPT = new Set([...CATALOG_PARAMS, 'yclid', 'ysclid', 'gclid', '_openstat']);
+const KEPT = new Set([...CATALOG_PARAMS, 'yclid', 'ysclid', 'ymclid', 'yzclid', 'yqrid', 'gclid', '_openstat']);
 const kept = (name: string) => KEPT.has(name) || name.startsWith('utm_');
 
 /** Разделы, где в самом пути номер заказа или запись сотрудника. «/suppliers» — витрина, она сюда не входит */

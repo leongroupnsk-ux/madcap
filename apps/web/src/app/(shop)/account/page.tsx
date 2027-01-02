@@ -25,6 +25,7 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
     <Profile
       email={user.email}
       emailVerified={user.emailVerified}
+      loginCode={Boolean(user.totpEnabled) && !user.twofaRequired}
       welcome={welcome === '1'}
       profile={profile}
       specialties={names}

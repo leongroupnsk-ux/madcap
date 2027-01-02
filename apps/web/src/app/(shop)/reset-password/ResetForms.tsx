@@ -16,7 +16,7 @@ import { api, isApiError } from '@/lib/api';
 const LINKS_WORK = 'Если письмо уже пришло, откройте ссылку из него: она действует час.';
 
 /** Шаг 1 (кадр .Auth-Forget-password-1) и шаг 2 «Проверьте почту» (.Auth-Forget-password-2). */
-export function ForgotFlow() {
+export function ForgotFlow({ lost }: { lost: boolean }) {
   const [sentTo, setSentTo] = useState<string | null>(null);
   const { errors, formError, limited, pending, submit, captcha } = useForm(forgotPasswordSchema, async (data, { headers }) => {
     await api('/auth/forgot-password', data, undefined, headers);
@@ -26,7 +26,7 @@ export function ForgotFlow() {
   if (sentTo) return <SentCard email={sentTo} />;
 
   return (
-    <AuthCard title="Восстановление пароля" lead="Введите email, указанный при регистрации.">
+    <AuthCard title="Восстановление пароля" lead={lost ? 'Откройте ссылку из письма ещё раз или введите email — пришлём новую.' : 'Введите email, указанный при регистрации.'}>
       <form
         className={s.form}
         noValidate

@@ -50,7 +50,7 @@ export const MONEY_ROLES = (Object.keys(STAFF_ROLES) as StaffRoleId[]).filter((r
  */
 export const STAFF_EVENTS = {
   application: { label: 'Новая заявка поставщика', area: 'suppliers' },
-  requisites: { label: 'Поставщик сменил реквизиты', area: 'payouts' },
+  requisites: { label: 'Поставщик прислал реквизиты', area: 'payouts' },
   moderation: { label: 'Товары на модерации', area: 'moderation' },
   content: { label: 'Статьи и подборки на модерации', area: 'moderation' },
   review: { label: 'Отзывы на модерации', area: 'moderation' },

@@ -181,7 +181,8 @@ export class SupplierOrdersService {
     const to = q.to ? new Date(day(q.to).getTime() + 86400000) : new Date(now.getTime() + 60000);
     const [supplier, last, rows, month] = await Promise.all([
       this.prisma.supplier.findUniqueOrThrow({ where: { id: supplierId } }),
-      this.prisma.payoutRequest.findFirst({ where: { supplierId }, include: { createdBy: { select: { email: true } } }, orderBy: { createdAt: 'desc' } }),
+      // Даты совпадают у заявок, которые перенесло обновление после отката: нерешённая — первой
+      this.prisma.payoutRequest.findFirst({ where: { supplierId }, include: { createdBy: { select: { email: true } } }, orderBy: [{ createdAt: 'desc' }, { decidedAt: { sort: 'desc', nulls: 'first' } }] }),
       this.prisma.payout.findMany({ where: { supplierId, createdAt: { gte: from, lt: to } }, include: { shipment: { include: { order: true } }, registry: true }, orderBy: { createdAt: 'desc' }, take: 500 }),
       this.prisma.payout.aggregate({ where: { supplierId, createdAt: { gte: monthStart } }, _sum: { transferred: true } }),
     ]);
