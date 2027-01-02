@@ -5,14 +5,14 @@ import { useEffect, useId, useState } from 'react';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
 import { api, errorText, isApiError } from '@/lib/api';
-import { useList, useSettled } from '@/lib/useList';
+import { useCities, type City } from '@/lib/useCities';
+import { useList } from '@/lib/useList';
 
 type DraftItem = {
   slotLabel: string; variantId: string; title: string; brand: string; color: string; size: string; heightRange?: string | null; notes?: string[];
   snapshotPrice: number; price: number | null; available: boolean; stock: number; supplier: { id: string; name: string; city: string | null } | null;
 };
 type Draft = { recipient: { name: string; phone: string; email: string }; account: { email: string } | null; items: DraftItem[]; payHours: number };
-type City = { code: number; city: string; region: string };
 type Point = { code: string; name: string; address: string };
 type Option = { type: 'pvz' | 'courier'; tariffCode: number; price: number; periodMin: number; periodMax: number };
 /** failed — СДЭК не ответил: это не «не доставляет» */
@@ -50,10 +50,7 @@ export function CreateOrder({ leadId, onCreated }: { leadId: string; onCreated: 
       .catch((e) => setMsg({ tone: 'error', text: errorText(e) }));
   useEffect(() => void load(), [leadId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Подсказки города — как в оформлении, справочник СДЭК. Город выбран — подсказывать нечего
-  const typed = cityQ.trim();
-  const settled = useSettled(typed, 250);
-  const { data: cities } = useList<City[]>(!city && typed.length >= 2 && typed === settled ? `/delivery/cities?q=${encodeURIComponent(typed)}` : null);
+  const { data: cities } = useCities(cityQ, city?.city);
 
   // Тарифы — про эти город и состав, пункты выдачи — про этот город: пока новые не пришли, прежних на экране нет и заказ не создать
   const { data: quoted, error: unquoted, load: requote } = useList<Quote[]>(city && picked.length ? `/admin/premium/${leadId}/quote` : null, { cityCode: city?.code, variantIds: picked });
