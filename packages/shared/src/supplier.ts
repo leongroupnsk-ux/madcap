@@ -127,6 +127,8 @@ const rubles = z.coerce.number().nonnegative('Цена не может быть 
 export const variantSchema = z
   .object({
     id: z.string().uuid().optional(),
+    /** Номер нового варианта, который придумала форма: по нему узнаём его, если ответ на прошлое сохранение потерялся */
+    key: z.string().uuid().optional(),
     sku: z.string().trim().min(1, 'SKU обязателен').max(64),
     /** Как удобно поставщику: «48», «L», «48-50 / 170-176» — к справочнику приводит normalizeVariant */
     size: z.string().trim().min(1, 'Размер обязателен').max(60),
@@ -192,7 +194,7 @@ export const productMediaOrderSchema = z.object({
   order: z.array(z.string().uuid()).max(MAX_PHOTOS + MAX_VIDEOS),
   mainId: z.string().uuid().nullable(),
   /**
-   * Что форма получила от сервера: список и главное фото — при открытии, uploaded — с ответами на загрузки. По нему видно, что убрали
+   * Что форма знает: список и главное фото — при открытии, uploaded — что с тех пор загружала сама. По нему видно, что убрали
    * в этой форме, а что загрузили в соседней вкладке: чего форма не видела, остаётся, чего в ней не меняли — не меняется
    */
   was: z

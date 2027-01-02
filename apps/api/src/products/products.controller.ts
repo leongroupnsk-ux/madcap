@@ -99,8 +99,13 @@ export class ProductsController {
 
   @Post(':id/media')
   @UseInterceptors(DropUpload, FileInterceptor('file', diskUpload(MAX_VIDEO_MB * 1048576 + 1024)))
-  upload(@Param('id', ParseUUIDPipe) id: string, @UploadedFile() file: Express.Multer.File | undefined, @CurrentSupplier() ctx: SupplierContext) {
+  upload(
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Body('id', new ParseUUIDPipe({ optional: true })) mediaId: string | undefined,
+    @CurrentSupplier() ctx: SupplierContext,
+  ) {
     if (!file) return this.products.get(ctx.supplier.id, id);
-    return this.products.addMedia(ctx.supplier, id, file);
+    return this.products.addMedia(ctx.supplier, id, file, mediaId);
   }
 }

@@ -20,7 +20,10 @@ export type SupplierMe = {
 export type Media = { id: string; type: 'photo' | 'video'; url: string; thumbUrl: string | null; posterUrl: string | null; isMain: boolean; approved: boolean; durationS: number | null; /** Готовность ролика; null — фото или ролик, загруженный до проверки */ videoState?: 'processing' | 'ready' | 'failed' | null; colorId?: string | null; /** Файл ещё не загружен: показываем имя */ name?: string };
 
 export type Variant = {
-  id?: string; sku: string; size: string; heightRange: string | null; colorId: string; price: number; oldPrice: number | null;
+  id?: string;
+  /** Номер нового варианта, который придумала форма */
+  key?: string;
+  sku: string; size: string; heightRange: string | null; colorId: string; price: number; oldPrice: number | null;
   /** Сколько вещей у поставщика, включая проданные, но не отгруженные */
   stock: number; weightG: number | null; lengthMm: number | null; widthMm: number | null; heightMm: number | null;
   /** В открытых заказах; к продаже — available */

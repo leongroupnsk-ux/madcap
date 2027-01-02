@@ -199,3 +199,24 @@ test('поставщик: форма показывает то, что на се
     await product.remove();
   }
 });
+
+test('поставщик: связь оборвалась между сохранением и отправкой — понятно, что сохранено и что поменялось из другой вкладки', async ({ page: a, context }) => {
+  const product = await draft(a, context);
+  try {
+    for (const hue of [0, 120, 240]) expect((await a.request.post(`/api/supplier/products/${product.id}/media`, { headers: product.headers, multipart: { file: await photo(a, hue) } })).ok()).toBe(true);
+    const b = await product.open();
+    await b.getByLabel('Название товара').fill('Костюм из второй вкладки');
+    await b.getByRole('button', { name: 'Сохранить черновик' }).click();
+    await expect(b.getByText('Сохранено', { exact: true })).toBeVisible();
+
+    await a.route(/\/submit$/, (r) => r.abort(), { times: 1 });
+    const send = a.getByRole('button', { name: 'Отправить на модерацию' });
+    await send.click();
+    await expect(a.getByRole('alert').filter({ hasText: 'Сохранено, но связь с сервером оборвалась. Нажмите «Отправить на модерацию» ещё раз. Пока карточка была открыта, в ней поменялись: текст или свойства' })).toBeVisible();
+    await expect(a.getByLabel('Название товара')).toHaveValue('Костюм из второй вкладки');
+    await send.click();
+    await expect(a.getByText('Отправлено на модерацию — обычно до 24 часов')).toBeVisible();
+  } finally {
+    await product.remove();
+  }
+});

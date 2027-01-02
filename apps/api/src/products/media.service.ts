@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { MAX_PHOTO_MB, MAX_PHOTOS, MAX_VIDEO_MB, MAX_VIDEO_SECONDS, MAX_VIDEOS } from '@aesculap/shared';
 import type { ProductMedia } from '@prisma/client';
 import { execFile } from 'node:child_process';
@@ -106,14 +106,15 @@ export class MediaService implements OnModuleInit {
     return { photo: rows.find((r) => r.type === 'photo')?._count ?? 0, video: rows.find((r) => r.type === 'video')?._count ?? 0 };
   }
 
-  async addPhoto(productId: string, data: Buffer, from?: { url: string; index: number }): Promise<ProductMedia> {
+  /** id — номер, который придумала форма; from — откуда фото в фиде */
+  async addPhoto(productId: string, data: Buffer, { id, from }: { id?: string; from?: { url: string; index: number } } = {}): Promise<ProductMedia> {
     if (data.length > MAX_PHOTO_MB * 1048576) throw new BadRequestException({ message: `Фото больше ${MAX_PHOTO_MB} МБ` });
     const counts = await this.countMedia(productId);
     if (counts.photo >= MAX_PHOTOS) throw new BadRequestException({ message: `Не больше ${MAX_PHOTOS} фото` });
     const stored = await this.storePhoto(productId, data);
     const create = this.prisma.productMedia.create({
       data: {
-        id: stored.id,
+        id: id ?? stored.id,
         productId,
         type: 'photo',
         storageKey: stored.key,
@@ -129,13 +130,18 @@ export class MediaService implements OnModuleInit {
     const media = await create.catch(async (e) => {
       // Файл уже лежит, а записи не будет: без неё его никто не найдёт и не удалит
       await this.deleteFiles({ type: 'photo', storageKey: stored.key, posterKey: null });
-      // То же фото успел добавить соседний синк фида
-      const twin = from && (e as { code?: string }).code === 'P2002' ? await this.prisma.productMedia.findFirst({ where: { productId, sourceUrl: from.url } }) : null;
-      if (!twin) throw e;
-      return twin;
+      // То же фото успел добавить соседний синк фида или прошлый запрос формы, на который не пришёл ответ
+      return this.twin(e, { productId, ...(from ? { sourceUrl: from.url } : { id }) });
     });
     if (from) await this.pickMain(productId);
     return media;
+  }
+
+  private async twin(e: unknown, where: { productId: string; id?: string; sourceUrl?: string }): Promise<ProductMedia> {
+    if ((e as { code?: string }).code !== 'P2002') throw e;
+    const found = await this.prisma.productMedia.findFirst({ where });
+    if (!found) throw new ConflictException({ message: 'Файл с таким номером уже есть в другой карточке — обновите страницу' });
+    return found;
   }
 
   /** Фото качаются одновременно, и первым может прийти третье. Порядок, который поставщик задал сам, не трогаем */
@@ -160,14 +166,14 @@ export class MediaService implements OnModuleInit {
     }
     // Многие серверы не знают расширения .heic и отдают такие фото как двоичный файл или без типа; что внутри, решит storePhoto
     const { data } = await fetchRemote(url, MAX_PHOTO_MB * 1048576, /^(image\/.*|(application|binary)\/octet-stream|)$/);
-    return this.addPhoto(productId, data, { url, index });
+    return this.addPhoto(productId, data, { from: { url, index } });
   }
 
   /**
    * Видео mp4 или mov ≤ 100 МБ и ≤ 60 с (ТЗ §7.3). Ролик, который откроет любой телефон, готов сразу; остальные преобразует
    * фоновая задача, и до этого покупатели их не видят. Постер — тоже в ней.
    */
-  async addVideo(productId: string, file: string): Promise<ProductMedia> {
+  async addVideo(productId: string, file: string, mediaId?: string): Promise<ProductMedia> {
     const { size } = await stat(file);
     if (size > MAX_VIDEO_MB * 1048576) throw new BadRequestException({ message: `Видео больше ${MAX_VIDEO_MB} МБ` });
     const counts = await this.countMedia(productId);
@@ -184,14 +190,18 @@ export class MediaService implements OnModuleInit {
     const large = tooLarge(info);
     if (large) throw new BadRequestException({ message: large });
     const { width, height } = info.video;
-    const id = randomUUID();
-    const key = `public/products/${productId}/${id}.${info.mov ? 'mov' : 'mp4'}`;
+    const id = mediaId ?? randomUUID();
+    const key = `public/products/${productId}/${randomUUID()}.${info.mov ? 'mov' : 'mp4'}`;
     await this.storage.putFile(key, file);
-    const media = await this.prisma.productMedia.create({
+    const create = this.prisma.productMedia.create({
       data: {
         id, productId, type: 'video', storageKey: key, position: 200 + counts.video, durationS: info.durationS, width, height, sizeBytes: size,
         videoState: planOf(info).ready ? 'ready' : 'processing',
       },
+    });
+    const media = await create.catch(async (e) => {
+      await this.deleteFiles({ type: 'video', storageKey: key, posterKey: null });
+      return this.twin(e, { productId, id });
     });
     // Видео уже сохранено: ошибка здесь заставила бы загружать его второй раз. Непоставленную задачу найдёт sweepVideos
     await this.queueVideo(id);

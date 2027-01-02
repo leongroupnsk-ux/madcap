@@ -254,7 +254,7 @@ export class ProductsService {
       // на витрину без проверки или пропала. Что с ней делать, решаем по нынешнему статусу
       await tx.$queryRaw`SELECT id FROM products WHERE id = ${id}::uuid FOR NO KEY UPDATE`;
       const p = await tx.product.findUniqueOrThrow({ where: { id }, include });
-      const { order, mainId, removed: gone } = mergeMedia(p, input.media, was.media.map((m) => m.id));
+      const { order, mainId, removed: gone } = mergeMedia(p, input, was.media.map((m) => m.id));
       const removed = p.media.filter((m) => gone.includes(m.id));
       const text = mergeText(p, input);
       await tx.productRevision.deleteMany({ where: { productId: id, status: { in: ['pending', 'rejected'] } } });
@@ -282,7 +282,7 @@ export class ProductsService {
       };
       const changed = differs(live, next);
       // Правку, которая уже ждала модератора, мог прислать фид. Меняли только цену — его тексты и дальше обновляет он
-      const own = changed && differs(pendingData(p) ?? live, next);
+      const own = changed && touched(input) && differs(pendingData(p) ?? live, next);
       // Остатки и цены меняются без модерации, но в списке «недавно изменённые» товар должен подняться
       await tx.product.update({ where: { id }, data: { updatedAt: new Date(), ...(own && p.source !== 'manual' ? { manualOverride: true } : {}) } });
       if (changed) {
@@ -337,7 +337,7 @@ export class ProductsService {
     if (dup) throw new BadRequestException({ message: `SKU ${dup} повторяется`, errors: { variants: `SKU ${dup} повторяется` } });
     const taken = (sku?: string) => {
       if (!sku) return;
-      const message = `SKU ${sku} в этой карточке уже есть: вариант появился, пока она была открыта. Укажите другой SKU`;
+      const message = `SKU ${sku} в этой карточке уже есть: вариант появился, пока она была открыта. Обновите страницу и проверьте его. Если это другая вещь, добавьте её с другим SKU`;
       throw new BadRequestException({ message, errors: { variants: message } });
     };
     const moving = await this.prisma.productVariant.findMany({ where: { productId, movedToId: { not: null } } });
@@ -359,7 +359,7 @@ export class ProductsService {
         // Новый вариант узнали по SKU, но это другая вещь: она встала бы на место добавленной из другой вкладки, а ту могли уже заказать
         taken(variants.find((v, i) => {
           const e = existing.find((x) => x.id === v.id);
-          const found = e && input.variants.some((x) => !x.id && x.sku.toLowerCase() === v.sku.toLowerCase());
+          const found = e && input.variants.some((x) => !x.id && x.key !== e.id && x.sku.toLowerCase() === v.sku.toLowerCase());
           return found && (v.colorId !== e.colorId || sizes[i].size !== e.size || (sizes[i].heightRange || null) !== e.heightRange);
         })?.sku);
         const gone = existing.filter((e) => !variants.some((v) => v.id === e.id));
@@ -384,7 +384,7 @@ export class ProductsService {
             heightMm: v.heightMm,
           };
           const e = existing.find((x) => x.id === v.id);
-          if (!e) await tx.productVariant.create({ data: { ...data, productId, stock: v.stock, saidStock: v.stock, stockAt: new Date() } });
+          if (!e) await tx.productVariant.create({ data: { ...data, id: v.key, productId, stock: v.stock, saidStock: v.stock, stockAt: new Date() } });
           else {
             await tx.productVariant.update({ where: { id: e.id }, data });
             // Остаток не меняли — не трогаем: пока форма была открыта, его могли изменить продажа или фид
@@ -485,15 +485,17 @@ export class ProductsService {
   }
 
   /** file.path — временный файл загрузки: по его началу видно, фото это или видео, и видео не читается в память целиком */
-  async addMedia(supplier: Supplier, id: string, file: { path: string; size: number }) {
-    await this.load(supplier.id, id);
+  /** mediaId — номер файла, который придумала форма: повтор после обрыва связи не добавит его второй раз */
+  async addMedia(supplier: Supplier, id: string, file: { path: string; size: number }, mediaId?: string) {
+    const { media } = await this.load(supplier.id, id);
+    if (mediaId && media.some((m) => m.id === mediaId)) return this.get(supplier.id, id);
     const fd = await open(file.path);
     const head = await fd.read(Buffer.alloc(64), 0, 64, 0).finally(() => fd.close());
     const format = formatOf(head.buffer.subarray(0, head.bytesRead));
-    if (format === 'mp4' || format === 'mov') await this.media.addVideo(id, file.path);
+    if (format === 'mp4' || format === 'mov') await this.media.addVideo(id, file.path, mediaId);
     else if (format) {
       if (file.size > MAX_PHOTO_MB * 1048576) throw new BadRequestException({ message: `Фото больше ${MAX_PHOTO_MB} МБ` });
-      await this.media.addPhoto(id, await readFile(file.path));
+      await this.media.addPhoto(id, await readFile(file.path), { id: mediaId });
     }
     else throw new BadRequestException({ message: 'Поддерживаются фото JPG, PNG, WebP, HEIC и видео mp4, mov' });
     return this.get(supplier.id, id);
@@ -544,13 +546,19 @@ function textNow(p: FullProduct): ProductText {
   return { ...pickText(rev ?? p), specialtyIds: rev ? rev.specialtyIds : p.specialties.map((s) => s.specialtyId) };
 }
 
+const byId = (ids: string[]) => [...ids].sort().join();
+/** Тексты, свойства, фото или видео поменяли в этой форме. Вкладка без was открыта до обновления сайта — считаем, что да */
+const touched = ({ was, media, ...text }: ProductSaveInput) =>
+  !was || !media.was || TEXT_FIELDS.some((f) => text[f] !== was[f]) || byId(text.specialtyIds) !== byId(was.specialtyIds) || media.order.join() !== media.was.order.join() || media.mainId !== media.was.mainId;
+
 /** Правка, которую модератор отклонил: открытая форма ещё показывает её, а не витрину */
-function refusedData(p: FullProduct): RevisionData | null {
+function refusedData(p: FullProduct, input: ProductSaveInput): RevisionData | null {
   const rev = isLive(p) ? p.revisions[0] : undefined;
-  return rev?.status === 'rejected' ? (rev.data as unknown as RevisionData) : null;
+  // Её прислал фид, а поставщик поменял только цену: второй раз модератору не отправляем
+  const fed = p.source !== 'manual' && !p.manualOverride && !touched(input);
+  return rev?.status === 'rejected' && !fed ? (rev.data as unknown as RevisionData) : null;
 }
 
-const byId = (ids: string[]) => [...ids].sort().join();
 const differs = (a: RevisionData, b: RevisionData) =>
   TEXT_FIELDS.some((f) => (a[f] ?? '') !== (b[f] ?? '')) || byId(a.specialtyIds) !== byId(b.specialtyIds) || a.media.order.join() !== b.media.order.join() || a.media.mainId !== b.media.mainId;
 
@@ -559,7 +567,7 @@ function mergeText(p: FullProduct, input: ProductSaveInput): ProductText {
   const { was } = input;
   if (!was) return input;
   const now = textNow(p);
-  const refused = refusedData(p);
+  const refused = refusedData(p, input);
   if (refused) {
     // Поправили замечание модератора в той же вкладке: остальное из отклонённой правки уходит на проверку вместе с исправлением
     for (const f of TEXT_FIELDS) if ((refused[f] ?? '') === (was[f] ?? '')) Object.assign(now, { [f]: refused[f] });
@@ -587,8 +595,8 @@ function mergeVariantList(existing: ProductVariant[], { variants, was }: Pick<Pr
   const own = variants.flatMap((v): VariantDraft[] => {
     const e = v.id ? rows.get(v.id) : undefined;
     const w = v.id ? seen.get(v.id) : undefined;
-    // Вариант с таким SKU уже записан: ответ на прошлое сохранение потерялся или его добавили и в другой вкладке. Это он же, а не второй
-    if (!v.id) return [{ ...v, ...packFor(v), id: fresh.find((x) => x.sku.toLowerCase() === v.sku.toLowerCase())?.id }];
+    // Уже записан: ответ на прошлое сохранение потерялся — узнаём по номеру, или тот же SKU добавили и в другой вкладке. Это он же, а не второй
+    if (!v.id) return [{ ...v, ...packFor(v), id: (fresh.find((x) => x.id === v.key) ?? fresh.find((x) => x.sku.toLowerCase() === v.sku.toLowerCase()))?.id }];
     if (!w) return [{ ...v, ...packFor(v, e) }];
     const size = v.size === w.size && (v.heightRange || null) === (w.heightRange || null);
     // Цена и старая цена — пара: из двух вкладок сложилась бы скидка, которую никто не назначал
@@ -625,9 +633,10 @@ function mediaNow(p: FullProduct, rev = pendingData(p)) {
  * приходят из фида, пока её правят, поэтому убираем только то, что форма видела и чего в ней не стало.
  * before — медиа до начала сохранения: форма без was (вкладка открыта до обновления сайта) их не перечисляет, считаем, что видела все
  */
-function mergeMedia(p: FullProduct, { order: sent, mainId: sentMain, was }: ProductSaveInput['media'], before: string[]): MediaState {
+function mergeMedia(p: FullProduct, input: ProductSaveInput, before: string[]): MediaState {
+  const { order: sent, mainId: sentMain, was } = input.media;
   // Правку отклонили, а форма показывает её список: он и есть основа, как и тексты (mergeText)
-  const refused = refusedData(p);
+  const refused = refusedData(p, input);
   const left = (ids: string[]) => ids.filter((id) => p.media.some((m) => m.id === id)).join();
   const rev = refused && was && left(refused.media.order) === left(was.order) && refused.media.mainId === was.mainId ? refused : pendingData(p);
   const now = mediaNow(p, rev);
@@ -642,7 +651,8 @@ function mergeMedia(p: FullProduct, { order: sent, mainId: sentMain, was }: Prod
 
   const sameOrder = was && sent.join() === was.order.join();
   const order = sameOrder ? here.filter((id) => own.includes(id) || theirs.includes(id)) : [...own, ...theirs];
-  const main = was && sentMain === was.mainId ? [now.mainId] : [sentMain, was ? now.mainId : null];
+  // Главное из отклонённой правки удалено вместе с отказом — остаётся то, что на витрине
+  const main = [was && sentMain === was.mainId ? null : sentMain, ...(was ? [now.mainId, p.media.find((m) => m.isMain)?.id] : [])];
   return {
     order,
     mainId: main.find((id) => id && order.includes(id)) ?? order[0] ?? null,

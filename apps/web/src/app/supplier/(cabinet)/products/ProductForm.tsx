@@ -19,8 +19,9 @@ type Pack = { weightG: string; lengthMm: string; widthMm: string; heightMm: stri
 
 const emptyVariant = (colorId: string): Variant => ({ sku: '', size: 'M', heightRange: '170–176', colorId, price: 0, oldPrice: null, stock: 0, weightG: null, lengthMm: null, widthMm: null, heightMm: null });
 const LIVE = new Set(['published', 'hidden']);
-/** Фото и видео нового товара лежат в форме, пока товар не сохранён: id начинается с local- */
+/** Фото и видео нового товара лежат в форме, пока товар не сохранён: id начинается с local-, дальше — номер, под которым файл запишет сервер */
 const isLocal = (id: string) => id.startsWith('local-');
+const serverId = (id: string) => id.replace(/^local-/, '');
 const textOf = (p?: Product): Text => ({
   title: p?.title ?? '', brandId: p?.brandId ?? '', categoryId: p?.categoryId ?? '', gender: p?.gender ?? 'unisex',
   fabric: p?.fabric ?? '', treatment: p?.treatment ?? '', washing: p?.washing ?? '', description: p?.description ?? '',
@@ -75,11 +76,8 @@ export function ProductForm({ dict, initial }: Props) {
   const [specOpen, setSpecOpen] = useState(false);
   const dragId = useRef<string | null>(null);
   const files = useRef(new Map<string, File>());
-  // Файл, на который сервер не ответил: снимок мог записаться
-  const unanswered = useRef<string | null>(null);
-  // Всё, что уже присылал сервер. Убранное в форме лежит на нём до сохранения, а у опубликованного товара — до решения модератора
-  const seen = useRef(new Set(initial?.media.map((m) => m.id)));
-  // Список на сервере при открытии и после сохранения, uploaded — пришедшее с тех пор. Без него сервер принял бы фото из соседней вкладки за убранные
+  const localUrls = useRef<string[]>([]);
+  // Список на сервере при открытии и после сохранения, uploaded — что с тех пор загружала эта форма. Без него сервер принял бы фото из соседней вкладки за убранные
   const was = useRef({ ...listed(initial?.media ?? []), uploaded: [] as string[] });
   // Товар, каким его показывает форма: по нему видно, что в ней поменяли, а остальное сервер оставит, как сохранили в другой вкладке
   const shown = useRef(initial);
@@ -88,11 +86,11 @@ export function ProductForm({ dict, initial }: Props) {
   // Ушли со страницы, пока товар сохранялся: он досохранится, но назад к нему не перебрасываем
   const alive = useRef(true);
   useEffect(() => {
-    const urls = files.current;
+    const urls = localUrls.current;
     alive.current = true;
     return () => {
       alive.current = false;
-      for (const id of urls.keys()) URL.revokeObjectURL(id.slice('local-'.length));
+      for (const url of urls) URL.revokeObjectURL(url);
     };
   }, []);
 
@@ -146,23 +144,13 @@ export function ProductForm({ dict, initial }: Props) {
       oldPrice: v.oldPrice || null,
       heightRange: v.heightRange || null,
     })),
-    media: { order: list.map((m) => m.id).filter((id) => !isLocal(id)), mainId: main && !isLocal(main) ? main : null, was: was.current },
+    // Ещё не загруженное сервер пропустит, а записанное без ответа останется на своём месте
+    media: { order: list.map((m) => serverId(m.id)), mainId: main && serverId(main), was: was.current },
     was: shown.current && { ...textOf(shown.current), variants: shown.current.variants },
   });
 
-  /** Чего сервер раньше не присылал; присланное запоминаем. Сравнивать с формой нельзя: убранное в ней вернулось бы с ответом на следующую загрузку */
-  const unseen = (p: Product) => {
-    const added = p.media.filter((m) => !seen.current.has(m.id));
-    for (const m of added) {
-      seen.current.add(m.id);
-      was.current.uploaded.push(m.id);
-    }
-    return added;
-  };
-
   /** saved — форма ушла на сервер целиком и была заблокирована: его ответ и есть то, что в ней введено */
   const apply = (p: Product, saved = false) => {
-    unseen(p);
     was.current = { ...listed(p.media), uploaded: [] };
     const before = shown.current;
     shown.current = p;
@@ -224,7 +212,8 @@ export function ProductForm({ dict, initial }: Props) {
       if (!isNew) apply(p, true);
       if (thenSubmit)
         p = await api<Product>(`/supplier/products/${p.id}/submit`, {}).catch((e) => {
-          throw elsewhere && isApiError(e) ? { ...e, message: `${e.message.replace(/\.$/, '')}. ${elsewhere}` } : e;
+          const said = isApiError(e) ? e : { status: 0, message: 'Сохранено, но связь с сервером оборвалась. Нажмите «Отправить на модерацию» ещё раз' };
+          throw elsewhere ? { ...said, message: `${said.message.replace(/\.$/, '')}. ${elsewhere}` } : said;
         });
       if (isNew) {
         if (alive.current) router.replace(`/supplier/products/${p.id}?${thenSubmit ? 'submitted' : 'created'}=1`);
@@ -240,26 +229,21 @@ export function ProductForm({ dict, initial }: Props) {
 
   /** Фото, выбранные до сохранения: каждое загруженное сразу заменяет своё место в списке — повтор продолжит со следующего */
   async function uploadLocal(p: Product) {
-    if (!media.some((m) => isLocal(m.id))) return null;
+    const queue = media.filter((m) => isLocal(m.id));
+    if (!queue.length) return null;
     let list = media;
     let main = mainId;
-    const queue = media.filter((m) => files.current.has(m.id));
-    const lost = unseen(p);
     for (const [n, m] of queue.entries()) {
-      const file = files.current.get(m.id)!;
       setProgress(`Загружаем ${m.type === 'video' ? 'видео' : 'фото'}: ${n + 1} из ${queue.length}`);
-      // В прошлый раз файл записался, а ответ не дошёл: он уже на сервере, второй раз не отправляем
-      const own = unanswered.current === m.id ? lost.filter((x) => x.type === m.type) : [];
-      unanswered.current = m.id;
-      const fresh = own.length ? own : unseen(await sendFile(p.id, file, 'уберите или замените этот файл и сохраните ещё раз.'));
-      unanswered.current = null;
-      // Только что загруженное — последнее. Остальное — копия от повторённого запроса: в список не берём, и сервер её уберёт
-      const added = fresh.filter((x) => x.type === m.type).at(-1);
+      const id = serverId(m.id);
+      // В прошлый раз файл мог записаться, а ответ не дойти: он уже на сервере, второй раз не отправляем
+      const now = p.media.some((x) => x.id === id) ? p : await sendFile(p.id, id, files.current.get(m.id)!, 'уберите или замените этот файл и сохраните ещё раз.');
+      const added = now.media.find((x) => x.id === id);
       if (added) {
         files.current.delete(m.id);
-        URL.revokeObjectURL(m.id.slice('local-'.length));
+        URL.revokeObjectURL(m.url);
         list = list.map((x) => (x.id === m.id ? { ...added, colorId: x.colorId } : x));
-        if (main === m.id) main = added.id;
+        if (main === m.id) main = id;
       }
       setMedia(list);
       setMainId(main);
@@ -268,11 +252,14 @@ export function ProductForm({ dict, initial }: Props) {
   }
 
   /** Файлов выбирают сразу несколько: без имени не понять, какой из них не подошёл */
-  const sendFile = async (id: string, file: File, hint = '') => {
+  const sendFile = async (productId: string, id: string, file: File, hint = '') => {
     const form = new FormData();
+    form.append('id', id);
     form.append('file', file);
+    // До ответа: он может и не прийти, а файл — записаться. Тогда лишнее сервер уберёт при сохранении
+    if (!was.current.uploaded.includes(id)) was.current.uploaded.push(id);
     try {
-      return await api<Product>(`/supplier/products/${id}/media`, form);
+      return await api<Product>(`/supplier/products/${productId}/media`, form);
     } catch (e) {
       if (!isApiError(e)) throw e;
       // Сервер не ответил или вход истёк — файл ни при чём
@@ -294,15 +281,17 @@ export function ProductForm({ dict, initial }: Props) {
         if (file.size > max * 1048576) throw { status: 400, message: `«${file.name}» больше ${max} МБ` };
         if (list.filter((m) => m.type === (video ? 'video' : 'photo')).length >= (video ? MAX_VIDEOS : MAX_PHOTOS)) throw { status: 400, message: video ? `Не больше ${MAX_VIDEOS} видео` : `Не больше ${MAX_PHOTOS} фото` };
         let added: Media[];
+        const id = newId();
         if (product) {
           // Новые медиа добавляем в конец текущего (несохранённого) порядка.
-          added = unseen(await sendFile(product.id, file));
+          added = (await sendFile(product.id, id, file)).media.filter((m) => m.id === id);
         } else {
           const url = URL.createObjectURL(file);
-          files.current.set(`local-${url}`, file);
+          localUrls.current.push(url);
+          files.current.set(`local-${id}`, file);
           // HEIC, который браузер не смог преобразовать, он и не покажет, видео — без постера: вместо картинки имя файла
           const shown = !video && !isHeic(file) && file.type !== '';
-          added = [{ id: `local-${url}`, type: video ? 'video' : 'photo', url, thumbUrl: shown ? url : null, posterUrl: null, isMain: false, approved: false, durationS: null, name: file.name }];
+          added = [{ id: `local-${id}`, type: video ? 'video' : 'photo', url, thumbUrl: shown ? url : null, posterUrl: null, isMain: false, approved: false, durationS: null, name: file.name }];
         }
         list = [...list, ...added];
         if (!main && added[0]?.type === 'photo') main = added[0].id;
@@ -679,7 +668,7 @@ export function ProductForm({ dict, initial }: Props) {
             setEditing(null);
           }}
           onSave={(v, p) => {
-            setVariants(editing === 'new' ? [...variants, v] : variants.map((x, j) => (j === editing ? v : x)));
+            setVariants(editing === 'new' ? [...variants, { ...v, key: newId() }] : variants.map((x, j) => (j === editing ? v : x)));
             setPack(p);
             setEditing(null);
           }}

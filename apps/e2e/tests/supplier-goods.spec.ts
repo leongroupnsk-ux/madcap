@@ -136,22 +136,43 @@ test('новый товар: файл не подошёл — понятно к�
   await page.request.delete(`/api/supplier/products/${items[0].id}`, { headers: { Origin: new URL(page.url()).origin } });
 });
 
-for (const drop of [false, true])
-  test(`новый товар: фото записалось, а ответ не дошёл — ${drop ? 'его убрали: оно не возвращается и не встаёт вместо следующего' : 'после повтора копии нет'}`, async ({ page }) => {
-    const title = `Халат e2e обрыв ${Date.now()}`;
+/** Новый товар с выбранными фото: всё заполнено, осталось сохранить */
+async function newGown(page: Page, title: string, sku: string, files: { name: string; mimeType: string; buffer: Buffer }[]) {
+  await page.goto('/supplier/products/new');
+  await page.getByLabel('Название товара').fill(title);
+  await page.getByRole('combobox', { name: /^Бренд/ }).selectOption({ index: 1 });
+  await page.getByRole('combobox', { name: /^Категория/ }).selectOption({ label: 'Халаты' });
+  await page.getByRole('button', { name: '+ Добавить вариант' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Добавить вариант' });
+  await dialog.getByLabel('Цена, ₽', { exact: true }).fill('100');
+  await dialog.getByLabel('SKU').fill(sku);
+  await dialog.getByLabel('Размер посылки').fill('30×25×5');
+  await dialog.getByLabel('Вес посылки').fill('500');
+  await dialog.getByRole('button', { name: 'Сохранить' }).click();
+  await page.locator('input[type=file][accept*="image/jpeg"]').setInputFiles(files);
+  return {
+    id: async () => ((await (await page.request.get(`/api/supplier/products?q=${encodeURIComponent(title)}`)).json()) as { items: { id: string }[] }).items[0].id,
+    media: async (id: string) => ((await (await page.request.get(`/api/supplier/products/${id}`)).json()) as { media: { id: string }[] }).media.map((m) => m.id),
+  };
+}
+const jpg = async (page: Page, hue: number) => ({ name: `${hue}.jpg`, mimeType: 'image/jpeg', buffer: Buffer.from(await photo(page, hue)) });
+const addPhoto = async (page: Page, hue: number) => page.locator('input[type=file][accept*="image/jpeg"]').setInputFiles([await jpg(page, hue)]);
+const dropFirst = (page: Page) => page.getByRole('button', { name: 'Убрать фото' }).first().click();
+
+// sent — сколько раз файлы отправляли на сервер, place — где в сохранённом списке снимок, на который не пришёл ответ
+for (const { name, count, act, want } of [
+  { name: 'после повтора копии нет', count: 3, act: async () => {}, want: { sent: 3, saved: 3, place: 0 } },
+  { name: 'его убрали: он не возвращается и не встаёт вместо следующего', count: 3, act: dropFirst, want: { sent: 3, saved: 2, place: -1 } },
+  { name: 'добавили ещё одно: копии нет', count: 3, act: (page: Page) => addPhoto(page, 300), want: { sent: 4, saved: 4, place: 0 } },
+  { name: 'убрали и выбрали другое: прежнее не возвращается', count: 3, act: async (page: Page) => (await dropFirst(page), await addPhoto(page, 300)), want: { sent: 4, saved: 3, place: -1 } },
+  { name: 'фото восемь, и порядок поменяли: лишнего отказа нет', count: 8, act: async (page: Page) => { const tile = page.locator('[draggable=true]'); await tile.nth(1).dragTo(tile.nth(0)); }, want: { sent: 8, saved: 8, place: 1 } },
+])
+  test(`новый товар: фото записалось, а ответ не дошёл — ${name}`, async ({ page }) => {
     await page.goto('/supplier/products/new');
-    await page.getByLabel('Название товара').fill(title);
-    await page.getByRole('combobox', { name: /^Бренд/ }).selectOption({ index: 1 });
-    await page.getByRole('combobox', { name: /^Категория/ }).selectOption({ label: 'Халаты' });
-    await page.getByRole('button', { name: '+ Добавить вариант' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Добавить вариант' });
-    await dialog.getByLabel('Цена, ₽', { exact: true }).fill('100');
-    await dialog.getByLabel('SKU').fill('E2E-LOST');
-    await dialog.getByLabel('Размер посылки').fill('30×25×5');
-    await dialog.getByLabel('Вес посылки').fill('500');
-    await dialog.getByRole('button', { name: 'Сохранить' }).click();
-    const files = await Promise.all([20, 110, 200].map(async (h, i) => ({ name: `${i + 1}.jpg`, mimeType: 'image/jpeg', buffer: Buffer.from(await photo(page, h)) })));
-    await page.locator('input[type=file][accept*="image/jpeg"]').setInputFiles(files);
+    const files = [];
+    for (let i = 0; i < count; i++) files.push(await jpg(page, 20 + i * 40));
+    const gown = await newGown(page, `Халат e2e обрыв ${Date.now()}`, 'E2E-LOST', files);
+    await expect(page.getByText(`Фото · ${count}`, { exact: true })).toBeVisible();
 
     // Первый снимок сервер записывает, но вместо ответа приходит 504
     let sent = 0;
@@ -162,18 +183,39 @@ for (const drop of [false, true])
     const save = page.getByRole('button', { name: 'Сохранить черновик' });
     await save.click();
     await expect(page.getByRole('alert').filter({ hasText: 'Остальное сохранено — нажмите «Сохранить» ещё раз' })).toBeVisible();
-    const { items } = (await (await page.request.get(`/api/supplier/products?q=${encodeURIComponent(title)}`)).json()) as { items: { id: string }[] };
-    const media = async () => ((await (await page.request.get(`/api/supplier/products/${items[0].id}`)).json()) as { media: { id: string }[] }).media.map((m) => m.id);
-    const [copy] = await media();
+    const id = await gown.id();
+    const [copy] = await gown.media(id);
 
-    if (drop) await page.getByRole('button', { name: 'Убрать фото' }).first().click();
+    await act(page);
+    await expect(save).toBeEnabled();
     await save.click();
     await expect(page.getByText('Сохранено', { exact: true })).toBeVisible();
-    const saved = await media();
-    // Второй раз первый снимок не отправляли
-    expect([sent, saved.length, saved.indexOf(copy)]).toEqual(drop ? [3, 2, -1] : [3, 3, 0]);
-    await page.request.delete(`/api/supplier/products/${items[0].id}`, { headers: { Origin: new URL(page.url()).origin } });
+    const saved = await gown.media(id);
+    expect({ sent, saved: saved.length, place: saved.indexOf(copy) }).toEqual(want);
+    await page.request.delete(`/api/supplier/products/${id}`, { headers: { Origin: new URL(page.url()).origin } });
   });
+
+test('новый товар: один файл не подошёл, а в карточку тем временем добавили фото из другого места — оно остаётся, и об этом сказано', async ({ page }) => {
+  await page.goto('/supplier/products/new');
+  const files = [await jpg(page, 20), { name: 'сзади.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('это не картинка') }, await jpg(page, 200)];
+  const gown = await newGown(page, `Халат e2e двое ${Date.now()}`, 'E2E-TWO', files);
+  const save = page.getByRole('button', { name: 'Сохранить черновик' });
+  await save.click();
+  await expect(page.getByRole('alert').filter({ hasText: '«сзади.jpg»' })).toBeVisible();
+  const id = await gown.id();
+  const headers = { Origin: new URL(page.url()).origin };
+  const other = await page.request.post(`/api/supplier/products/${id}/media`, { headers, multipart: { file: await jpg(page, 300) } });
+  expect(other.status(), await other.text()).toBe(201);
+  const theirs = (await gown.media(id)).at(-1);
+
+  await page.getByRole('button', { name: 'Убрать фото' }).nth(1).click();
+  await save.click();
+  await expect(page.getByText('Сохранено. Пока карточка была открыта, в ней поменялись: фото или видео. Проверьте, всё ли верно.')).toBeVisible();
+  const saved = await gown.media(id);
+  expect([saved.length, saved.includes(theirs!)]).toEqual([3, true]);
+  await expect(page.getByText('Фото · 3', { exact: true })).toBeVisible();
+  await page.request.delete(`/api/supplier/products/${id}`, { headers });
+});
 
 /** CSV русского Excel: windows-1251 и «;» */
 const win1251 = (text: string) => {
