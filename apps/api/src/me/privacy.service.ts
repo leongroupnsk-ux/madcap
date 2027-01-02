@@ -3,9 +3,11 @@ import { UNDELIVERED_SHIPMENT } from '@aesculap/shared';
 import type { ShipmentStatus, User } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { randomUUID } from 'node:crypto';
+import { AlertService } from '../common/alert.service';
 import { AuditService } from '../common/audit.service';
 import { JobsService } from '../common/jobs.service';
 import { MailTemplatesService } from '../common/mail-templates.service';
+import { encryptPhotos } from '../common/photos-encrypt';
 import { PrismaService } from '../common/prisma.service';
 import { SettingsService } from '../common/settings.service';
 import { StorageService } from '../common/storage.service';
@@ -34,11 +36,19 @@ export class PrivacyService implements OnApplicationBootstrap {
     private readonly jobs: JobsService,
     private readonly reviews: ReviewsService,
     private readonly settings: SettingsService,
+    private readonly alerts: AlertService,
   ) {}
 
   async onApplicationBootstrap() {
-    this.jobs.register('privacy.photos', async () => void (await this.expirePhotos()));
+    this.storage.onUnreadable = (reason) =>
+      void this.alerts.send('Не открывается фото покупателя: проверьте PHOTO_KEYS', `Причина: ${reason}. Если ключ верный, испорчен сам файл. Сами файлы на месте: с верным ключом фото снова откроются.`);
+    this.jobs.register('privacy.photos', async () => {
+      await this.expirePhotos();
+      await this.encryptPhotos();
+    });
     await this.jobs.repeat('privacy.photos', DAY);
+    // И сразу после запуска: сменили ключ, обновили сайт или вернули файлы из старой копии — до следующих суток не ждём
+    if (!this.jobs.inline) void this.jobs.enqueue('privacy.photos', {}, { patient: true, once: 'privacy.photos' }).catch((e: Error) => this.logger.warn(`шифрование фото отложено до завтра: ${e.message}`));
   }
 
   /** Всё, что платформа хранит о пользователе, — одним JSON (ст. 14 152-ФЗ). */
@@ -163,10 +173,10 @@ export class PrivacyService implements OnApplicationBootstrap {
         data: { email: `deleted-${user.id}@deleted.invalid`, passwordHash: `!${randomUUID()}`, phone: null, totpSecret: null, totpEnabledAt: null, deletedAt: now },
       }),
     ]);
-    // Отзывы остаются на витрине обезличенными («Покупатель», текст сохраняется), их фото удаляются
-    const reviews = await this.reviews.anonymize(user.id);
     // Неоплаченные заказы отменит таймер оплаты и вернёт резерв; файлы фото удаляем сразу.
     for (const ph of photos) await this.storage.remove(ph.storageKey).catch(() => undefined);
+    // Отзывы остаются на витрине обезличенными («Покупатель», текст сохраняется), их фото удаляются
+    const reviews = await this.reviews.anonymize(user.id);
     await this.audit.log(opts.byAdmin?.id ?? user.id, opts.byAdmin ? 'user.delete.admin' : 'user.delete', 'user', user.id, { photos: photos.length, reviews });
     await this.mail.later('privacy.account_deleted', user.email, {});
     return { ok: true };
@@ -191,5 +201,18 @@ export class PrivacyService implements OnApplicationBootstrap {
     }
     if (stale.length) this.logger.log(`Удалено фото по сроку хранения: ${stale.length}`);
     return { photos: stale.length, users: users.size };
+  }
+
+  /** При запуске и раз в сутки: фото, которые лежат открытыми или закрыты прежним ключом, закрываются текущим (common/photos-encrypt.ts). */
+  async encryptPhotos(lostWaitMs?: number) {
+    if (!config.photoKeys.length) return null;
+    const r = await encryptPhotos(this.prisma, this.storage, lostWaitMs);
+    if (r.encrypted) this.logger.log(`Зашифровано фото покупателей: ${r.encrypted}${r.lost ? `, из них без записи в базе: ${r.lost}` : ''}`);
+    const [first] = r.failed;
+    if (first) {
+      this.logger.warn(`Не зашифрованы: ${r.failed.slice(0, 50).map((f) => `${f.photo} — ${f.reason}`).join('; ')}`);
+      await this.alerts.send(`Не удалось зашифровать фото покупателей: ${r.failed.length}`, `Причина: ${first.reason}. Эти файлы остались как были, их имена — в журнале API. Повторим через сутки и при следующем запуске API.`);
+    }
+    return r;
   }
 }

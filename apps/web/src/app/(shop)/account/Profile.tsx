@@ -162,7 +162,7 @@ export function Profile(props: { email: string; emailVerified: boolean; welcome:
                 <div className={p.photos}>
                   {pr.photos.map((ph) => (
                     <div key={ph.id} className={p.photo}>
-                      <img src={ph.url} alt="" />
+                      <img src={ph.url} alt="Ваше фото" />
                       <button
                         aria-label="Удалить фото"
                         onClick={async () => setProfile(await api<ProfileData>(`/me/photos/${ph.id}`, undefined, 'DELETE'))}

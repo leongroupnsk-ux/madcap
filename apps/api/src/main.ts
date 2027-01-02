@@ -11,6 +11,7 @@ async function main() {
   assertProductionConfig();
   // Без адреса поддержки стартует только демо-стенд: контакты можно задать и в админке
   if (config.isProd && !config.support.email) new Logger('Config').warn('SUPPORT_EMAIL и OPERATOR_EMAIL пусты: пока контакты поддержки не заданы в админке, ссылок на неё нет');
+  if (config.isProd && !config.photoKeys.length) new Logger('Config').warn('PHOTO_KEYS не задан: покупатели не могут загружать фото, остальное работает');
   const app = await NestFactory.create(AppModule);
   setupApp(app);
   app.enableShutdownHooks();

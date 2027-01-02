@@ -1,61 +1,118 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
+import { config } from '../config';
 import { IMAGE_WIDTHS, type ImageSet, THUMB_WIDTH, CARD_WIDTHS, thumbOf, variantKey } from './image-keys';
+import { formatOf } from './images';
+import { PHOTO_HEAD, PhotoUnreadable, decryptPhoto, encryptPhoto, keyIdOf } from './photo-crypto';
+
+/** Фото покупателей: `private/profiles/<покупатель>/<фото>.webp` */
+export const BUYER_PHOTOS = 'private/profiles';
+const isBuyerPhoto = (key: string) => key.startsWith(`${BUYER_PHOTOS}/`);
+/** Ключ у всех фото общий: когда он не подходит, не открывается ни одно, и сообщение о каждом показе ничего не добавит */
+const UNREADABLE_EVERY_MS = 3_600_000;
 
 /**
  * Хранилище файлов. Ключи `public/...` отдаются наружу через /api/files,
  * `private/...` (фото покупателей, файлы импорта) — никогда (ТЗ §10, §11).
+ * Фото покупателей на диске зашифрованы (PHOTO_KEYS). Решает папка, а не тот, кто сохраняет: положить туда открытый файл
+ * через этот сервис нельзя, а read возвращает обычную картинку.
  * В dev — локальный диск (STORAGE_DRIVER=local); драйвер S3 — до запуска (E6-02).
  */
 @Injectable()
 export class StorageService {
+  private readonly logger = new Logger('Storage');
+  private unreadableAt = 0;
   readonly root = resolve(process.env.STORAGE_LOCAL_DIR ?? './.storage');
 
+  /** Кому сказать, что фото не открывается, — не чаще раза в час. Ставит PrivacyService */
+  onUnreadable?: (reason: string) => void;
+
   private path(key: string): string {
-    if (!/^(public|private)\/[\w./-]+$/.test(key) || key.includes('..')) throw new Error(`Недопустимый ключ ${key}`);
+    // Без пустых частей и «.»: у файла ровно один адрес, и по нему решается, шифровать ли содержимое
+    if (!/^(public|private)(\/[\w-][\w.-]*)+$/.test(key) || key.includes('..')) throw new Error(`Недопустимый ключ ${key}`);
     const full = resolve(this.root, key);
     if (!full.startsWith(this.root + sep)) throw new Error(`Ключ вне хранилища: ${key}`);
     return full;
   }
 
-  put(key: string, data: Buffer): Promise<void> {
-    return this.write(key, (tmp) => writeFile(tmp, data));
+  async put(key: string, data: Buffer): Promise<void> {
+    const bytes = isBuyerPhoto(key) ? this.encrypt(key, data) : data;
+    await this.write(key, (tmp) => writeFile(tmp, bytes));
+  }
+
+  private encrypt(key: string, photo: Buffer): Buffer {
+    const [current] = config.photoKeys;
+    if (current) return encryptPhoto(key, photo, current);
+    this.logger.error('PHOTO_KEYS не задан: фото покупателя не сохранено');
+    throw new ServiceUnavailableException({ message: 'Загрузка фото временно недоступна. Попробуйте позже.' });
   }
 
   private async write(key: string, fill: (tmp: string) => Promise<void>): Promise<void> {
     const full = this.path(key);
     await mkdir(dirname(full), { recursive: true });
-    // Через временный файл: параллельный запрос не получит недописанную копию
+    await this.swap(full, fill, (replace) => replace());
+  }
+
+  /** Через временный файл: параллельный запрос не получит недописанную копию. ready решает, ставить ли готовый файл на место */
+  private async swap(full: string, fill: (tmp: string) => Promise<void>, ready: (replace: () => Promise<void>) => Promise<void>): Promise<void> {
     const tmp = `${full}.${randomUUID()}.tmp`;
     try {
       await fill(tmp);
-      await rename(tmp, full);
-    } catch (e) {
+      await ready(() => rename(tmp, full));
+    } finally {
       // Диск заполнен: недописанный файл занял бы последнее место и попал в бэкап
       await rm(tmp, { force: true }).catch(() => undefined);
-      throw e;
     }
   }
 
-  /** Положить готовый файл с диска, не читая его в память */
-  putFile(key: string, source: string): Promise<void> {
-    return this.write(key, (tmp) => copyFile(source, tmp));
+  /** Положить готовый файл с диска, не читая его в память (фото покупателя — читая: его надо зашифровать) */
+  async putFile(key: string, source: string): Promise<void> {
+    if (isBuyerPhoto(key)) return this.put(key, await readFile(source));
+    await this.write(key, (tmp) => copyFile(source, tmp));
   }
 
-  read(key: string): Promise<Buffer> {
-    return readFile(this.path(key));
+  async read(key: string): Promise<Buffer> {
+    const data = await readFile(this.path(key));
+    // Открытое фото — загруженное до появления шифрования или вернувшееся из старой копии: его закроет photos-encrypt.ts
+    if (!isBuyerPhoto(key) || formatOf(data) === 'webp') return data;
+    return decryptPhoto(key, data, config.photoKeys);
   }
 
-  /** Содержимое файла для ответа: файла уже нет — 404, а не ошибка сервера */
+  /** Содержимое файла для ответа: файла уже нет или фото не расшифровать — 404, а не ошибка сервера на каждый показ */
   async readOr404(key: string): Promise<Buffer> {
     try {
       return await this.read(key);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new NotFoundException();
-      throw e;
+      if (!(e instanceof PhotoUnreadable)) throw e;
+      this.reportUnreadable(e.message);
+      throw new NotFoundException({ message: 'Фото сейчас не открывается. Попробуйте позже или загрузите его заново.' });
     }
+  }
+
+  private reportUnreadable(reason: string) {
+    if (Date.now() - this.unreadableAt < UNREADABLE_EVERY_MS) return;
+    this.unreadableAt = Date.now();
+    this.onUnreadable?.(reason);
+  }
+
+  /**
+   * Закрыть текущим ключом фото, которое лежит открытым или закрыто прежним. Новый файл ставится на место, только когда
+   * записан на диск, прочитан обратно и совпал: ошибка или остановка на полпути оставляют прежний файл как был.
+   * ready — последнее слово за вызывающим: пока шла работа, владелец мог удалить фото, и замена вернула бы его.
+   */
+  async reencrypt(key: string, ready: (replace: () => Promise<void>) => Promise<void>): Promise<void> {
+    const full = this.path(key);
+    const [current] = config.photoKeys;
+    if (!isBuyerPhoto(key) || !current || keyIdOf(await headOf(full)) === current.id) return;
+    const photo = await this.read(key);
+    const fill = async (tmp: string) => {
+      await writeFile(tmp, encryptPhoto(key, photo, current), { flush: true });
+      if (!decryptPhoto(key, await readFile(tmp), config.photoKeys).equals(photo)) throw new Error('записанный файл не совпал с исходным');
+    };
+    await this.swap(full, fill, ready);
   }
 
   /** Есть ли такой файл. Папка файлом не считается: чтение папки заканчивается ошибкой */
@@ -73,6 +130,7 @@ export class StorageService {
     );
   }
 
+  /** Путь к файлу для внешних программ. У фото покупателя там зашифрованный файл: картинку отдаёт только read */
   localPath(key: string): string {
     return this.path(key);
   }
@@ -119,5 +177,16 @@ export class StorageService {
 
   static join(...parts: string[]): string {
     return join(...parts).split(sep).join('/');
+  }
+}
+
+/** Начало файла — без чтения всего фото */
+async function headOf(path: string): Promise<Buffer> {
+  const file = await open(path);
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(PHOTO_HEAD), 0, PHOTO_HEAD, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await file.close();
   }
 }
