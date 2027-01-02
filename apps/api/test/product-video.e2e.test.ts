@@ -115,7 +115,7 @@ describe('видео товара', () => {
   it('ролик уже подходит: файл остаётся как есть, готов сразу, с постером', async () => {
     const file = clip('good.mp4', [...H264, ...AAC, ...FAST]);
     const m = await added(file);
-    expect(m).toMatchObject({ videoState: 'ready', storageKey: `public/products/${product.id}/${m.id}.mp4`, width: 64, height: 64 });
+    expect(m).toMatchObject({ videoState: 'ready', storageKey: expect.stringMatching(`^public/products/${product.id}/[0-9a-f-]{36}\\.mp4$`), width: 64, height: 64 });
     expect(readFileSync(storage.localPath(m.storageKey)).equals(readFileSync(file))).toBe(true);
     expect(files()).toEqual(names(m.storageKey, m.posterKey));
     // Без звука — тоже
@@ -205,7 +205,8 @@ describe('видео товара', () => {
     // Описание цело, а кадры стёрты: понятно это становится только при обработке
     writeFileSync(broken, data.fill(0, data.indexOf('mdat') + 4));
     const m = await added(broken);
-    expect(m).toMatchObject({ videoState: 'failed', storageKey: `public/products/${product.id}/${m.id}.mp4`, posterKey: null });
+    expect(m).toMatchObject({ videoState: 'failed', posterKey: null });
+    expect(readFileSync(storage.localPath(m.storageKey)).equals(readFileSync(broken))).toBe(true);
     await prisma.productMedia.update({ where: { id: m.id }, data: { approved: true } });
     expect(await shown()).toEqual([]);
     expect(files()).toEqual(names(m.storageKey));

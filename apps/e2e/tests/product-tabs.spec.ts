@@ -220,3 +220,30 @@ test('поставщик: связь оборвалась между сохра�
     await product.remove();
   }
 });
+
+test('поставщик: связь оборвалась, пока в сохранённую карточку загружали фото — выбранное ждёт в форме и сохраняется без копий', async ({ page: a, context }) => {
+  const product = await draft(a, context);
+  try {
+    const b = await product.open();
+    await b.close();
+    // Первый снимок сервер записал, но ответа нет
+    let sent = 0;
+    await a.route(/\/api\/supplier\/products\/[0-9a-f-]{36}\/media$/, async (r) => {
+      const res = await r.fetch();
+      await (++sent === 1 ? r.abort() : r.fulfill({ response: res }));
+    });
+    await a.locator('input[type=file][accept*="image/jpeg"]').setInputFiles([await photo(a, 0), await photo(a, 120), await photo(a, 240)]);
+    await expect(a.getByRole('alert').filter({ hasText: 'Нет связи с сервером. Выбранное осталось в форме и загрузится, когда вы нажмёте «Сохранить»' })).toBeVisible();
+    await expect(a.getByText('Фото · 3', { exact: true })).toBeVisible();
+    const [copy] = (await product.card()).media;
+    expect([sent, (await product.card()).media.length]).toEqual([1, 1]);
+
+    await a.getByRole('button', { name: 'Сохранить черновик' }).click();
+    await expect(a.getByText('Сохранено', { exact: true })).toBeVisible();
+    const { media } = await product.card();
+    expect([sent, media.length, media[0].id]).toEqual([3, 3, copy.id]);
+    await expect(a.getByText('Фото · 3', { exact: true })).toBeVisible();
+  } finally {
+    await product.remove();
+  }
+});

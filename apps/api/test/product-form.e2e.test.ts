@@ -465,7 +465,9 @@ describe('карточка товара в кабинете', () => {
         };
         const override = async () => (await prisma.product.findUniqueOrThrow({ where: { id } })).manualOverride;
         const form = await fed();
-        expect(await put(form, { variants: [{ ...form.variants[0], price: 3990 }] })).toMatchObject({ title: 'Костюм «Лайт»', fabric: '', revision: null, variants: [{ price: 3990 }] });
+        expect(await put(form, { variants: [{ ...form.variants[0], price: 3990 }] })).toMatchObject({ title: 'Костюм «Лайт»', fabric: '', revision: { status: 'rejected' }, variants: [{ price: 3990 }] });
+        // Отказ не забыт: по нему следующий синк узнаёт, что этот текст модератор уже видел (import.service.ts)
+        expect(await prisma.productRevision.count({ where: { productId: id, status: 'rejected' } })).toBe(1);
         expect(await override()).toBe(false);
 
         expect(await put(await fed(), { description: 'Описание' })).toMatchObject({ title: 'Название из фида', fabric: 'Хлопок', description: 'Описание', revision: { status: 'pending' } });
@@ -495,6 +497,25 @@ describe('карточка товара в кабинете', () => {
         const saved = await put(start, { variants: [...start.variants, { ...added, sku: 'L-2-M', size: 'M', price: 5100 }] });
         expect(saved.variants.map((v) => [v.sku, v.size]).sort()).toEqual([['L-1', 'L'], ['L-2-M', 'M']]);
         expect(bySku(saved)['L-2-M']).toMatchObject({ id: key, price: 5100 });
+      });
+
+      it('ответ потерялся, новый вариант переименовали, а прежний SKU отдали ещё одному: сохранены оба', async () => {
+        const start = await look();
+        const added = { ...extra(start, 'L-2', 'S'), key: randomUUID() };
+        await put(start, { variants: [...start.variants, added] });
+        const saved = await put(start, { variants: [...start.variants, { ...added, sku: 'L-2-XL', size: 'XL', price: 7000, stock: 11 }, { ...added, key: randomUUID() }] });
+        expect(saved.variants).toHaveLength(3);
+        expect(bySku(saved)).toMatchObject({ 'L-2-XL': { id: added.key, size: 'XL', price: 7000, stock: 11 }, 'L-2': { size: 'S', price: added.price, stock: added.stock } });
+      });
+
+      it('в карточку из фида загрузили своё фото, не сохранили и открыли её снова: сохранённое фото фид уже не отменит', async () => {
+        await publish();
+        await prisma.product.update({ where: { id }, data: { source: 'yml', manualOverride: false } });
+        await sup.post(`/api/supplier/products/${id}/media`).set('Origin', ORIGIN).field('id', randomUUID()).attach('file', await jpeg(9), '9.jpg').expect(201);
+        const seen = await look();
+        const saved = await put(seen, { variants: [{ ...seen.variants[0], price: 3990 }] });
+        expect([saved.media.length, saved.revision?.status]).toEqual([4, 'pending']);
+        expect((await prisma.product.findUniqueOrThrow({ where: { id } })).manualOverride).toBe(true);
       });
 
       it('файл с тем же номером не записывается второй раз — ни следом, ни одновременно; номер из чужой карточки не подходит', async () => {

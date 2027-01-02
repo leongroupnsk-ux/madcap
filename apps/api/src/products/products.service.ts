@@ -257,9 +257,10 @@ export class ProductsService {
       const { order, mainId, removed: gone } = mergeMedia(p, input, was.media.map((m) => m.id));
       const removed = p.media.filter((m) => gone.includes(m.id));
       const text = mergeText(p, input);
-      await tx.productRevision.deleteMany({ where: { productId: id, status: { in: ['pending', 'rejected'] } } });
+      const forget = (status: ProductRevision['status'][]) => tx.productRevision.deleteMany({ where: { productId: id, status: { in: status } } });
 
       if (!isLive(p)) {
+        await forget(['pending', 'rejected']);
         await tx.product.update({ where: { id }, data: { ...textData(text), manualOverride: p.source !== 'manual' ? true : p.manualOverride } });
         await tx.productSpecialty.deleteMany({ where: { productId: id } });
         await tx.productSpecialty.createMany({ data: text.specialtyIds.map((specialtyId) => ({ productId: id, specialtyId })) });
@@ -282,7 +283,9 @@ export class ProductsService {
       };
       const changed = differs(live, next);
       // Правку, которая уже ждала модератора, мог прислать фид. Меняли только цену — его тексты и дальше обновляет он
-      const own = changed && touched(input) && differs(pendingData(p) ?? live, next);
+      const own = changed && differs(pendingData(p) ?? live, next);
+      // Отказ по правке из фида помним: по нему импорт не отправляет модератору тот же текст снова
+      await forget(!changed && onlyFed(p, input) ? ['pending'] : ['pending', 'rejected']);
       // Остатки и цены меняются без модерации, но в списке «недавно изменённые» товар должен подняться
       await tx.product.update({ where: { id }, data: { updatedAt: new Date(), ...(own && p.source !== 'manual' ? { manualOverride: true } : {}) } });
       if (changed) {
@@ -551,12 +554,14 @@ const byId = (ids: string[]) => [...ids].sort().join();
 const touched = ({ was, media, ...text }: ProductSaveInput) =>
   !was || !media.was || TEXT_FIELDS.some((f) => text[f] !== was[f]) || byId(text.specialtyIds) !== byId(was.specialtyIds) || media.order.join() !== media.was.order.join() || media.mainId !== media.was.mainId;
 
+/** Тексты и фото карточки ведёт фид, и в этой форме поставщик их не менял — только цены и остатки */
+const onlyFed = (p: FullProduct, input: ProductSaveInput) => p.source !== 'manual' && !p.manualOverride && !touched(input);
+
 /** Правка, которую модератор отклонил: открытая форма ещё показывает её, а не витрину */
 function refusedData(p: FullProduct, input: ProductSaveInput): RevisionData | null {
   const rev = isLive(p) ? p.revisions[0] : undefined;
   // Её прислал фид, а поставщик поменял только цену: второй раз модератору не отправляем
-  const fed = p.source !== 'manual' && !p.manualOverride && !touched(input);
-  return rev?.status === 'rejected' && !fed ? (rev.data as unknown as RevisionData) : null;
+  return rev?.status === 'rejected' && !onlyFed(p, input) ? (rev.data as unknown as RevisionData) : null;
 }
 
 const differs = (a: RevisionData, b: RevisionData) =>
@@ -591,12 +596,14 @@ function mergeVariantList(existing: ProductVariant[], { variants, was }: Pick<Pr
     return packOf(now.find((x) => x?.weightG && x.lengthMm && x.widthMm && x.heightMm) ?? v);
   };
   const fresh = existing.filter((e) => !seen.has(e.id) && !variants.some((v) => v.id === e.id));
+  // Узнанное по номеру по SKU уже не ищем: его могли переименовать, а прежний SKU отдать следующему варианту
+  const keyed = new Set(variants.map((v) => v.key));
 
   const own = variants.flatMap((v): VariantDraft[] => {
     const e = v.id ? rows.get(v.id) : undefined;
     const w = v.id ? seen.get(v.id) : undefined;
     // Уже записан: ответ на прошлое сохранение потерялся — узнаём по номеру, или тот же SKU добавили и в другой вкладке. Это он же, а не второй
-    if (!v.id) return [{ ...v, ...packFor(v), id: (fresh.find((x) => x.id === v.key) ?? fresh.find((x) => x.sku.toLowerCase() === v.sku.toLowerCase()))?.id }];
+    if (!v.id) return [{ ...v, ...packFor(v), id: (fresh.find((x) => x.id === v.key) ?? fresh.find((x) => !keyed.has(x.id) && x.sku.toLowerCase() === v.sku.toLowerCase()))?.id }];
     if (!w) return [{ ...v, ...packFor(v, e) }];
     const size = v.size === w.size && (v.heightRange || null) === (w.heightRange || null);
     // Цена и старая цена — пара: из двух вкладок сложилась бы скидка, которую никто не назначал

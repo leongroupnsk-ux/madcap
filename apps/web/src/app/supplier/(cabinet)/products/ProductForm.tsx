@@ -19,7 +19,7 @@ type Pack = { weightG: string; lengthMm: string; widthMm: string; heightMm: stri
 
 const emptyVariant = (colorId: string): Variant => ({ sku: '', size: 'M', heightRange: '170–176', colorId, price: 0, oldPrice: null, stock: 0, weightG: null, lengthMm: null, widthMm: null, heightMm: null });
 const LIVE = new Set(['published', 'hidden']);
-/** Фото и видео нового товара лежат в форме, пока товар не сохранён: id начинается с local-, дальше — номер, под которым файл запишет сервер */
+/** Фото и видео, которых на сервере ещё нет: у нового товара — пока он не сохранён. id начинается с local-, дальше — номер, под которым файл запишет сервер */
 const isLocal = (id: string) => id.startsWith('local-');
 const serverId = (id: string) => id.replace(/^local-/, '');
 const textOf = (p?: Product): Text => ({
@@ -158,7 +158,7 @@ export function ProductForm({ dict, initial }: Props) {
     setText((t) => (saved ? textOf(p) : rebaseText(textOf(before), t, textOf(p))));
     setPack((k) => (p.variants.length && (saved || samePack(k, packOf(before?.variants[0]))) ? packOf(p.variants[0]) : k));
     setProduct(p);
-    setMedia(p.media);
+    setMedia((list) => [...p.media, ...list.filter((m) => isLocal(m.id) && !p.media.some((x) => x.id === serverId(m.id)))]);
     setMainId(p.media.find((m) => m.isMain)?.id ?? null);
     setVariants(saved || p.variants.length ? p.variants : variants);
   };
@@ -273,6 +273,8 @@ export function ProductForm({ dict, initial }: Props) {
     run('upload', async () => {
       let list = media;
       let main = mainId;
+      // Сервер не ответил: файл мог и записаться. Он и остальные выбранные ждут в форме, «Сохранить» разберётся по номерам
+      let offline: string | null = null;
       for (const [n, original] of picked.entries()) {
         const video = isVideo(original);
         if (product && picked.length > 1) setProgress(`Загружаем ${video ? 'видео' : 'фото'}: ${n + 1} из ${picked.length}`);
@@ -280,12 +282,17 @@ export function ProductForm({ dict, initial }: Props) {
         const max = video ? MAX_VIDEO_MB : MAX_PHOTO_MB;
         if (file.size > max * 1048576) throw { status: 400, message: `«${file.name}» больше ${max} МБ` };
         if (list.filter((m) => m.type === (video ? 'video' : 'photo')).length >= (video ? MAX_VIDEOS : MAX_PHOTOS)) throw { status: 400, message: video ? `Не больше ${MAX_VIDEOS} видео` : `Не больше ${MAX_PHOTOS} фото` };
-        let added: Media[];
+        let added: Media[] | undefined;
         const id = newId();
-        if (product) {
+        if (product && !offline) {
           // Новые медиа добавляем в конец текущего (несохранённого) порядка.
-          added = (await sendFile(product.id, id, file)).media.filter((m) => m.id === id);
-        } else {
+          added = await sendFile(product.id, id, file).then((p) => p.media.filter((m) => m.id === id), (e) => {
+            if (isApiError(e) && e.status < 500) throw e;
+            offline = isApiError(e) ? e.message.replace(/\.$/, '') : 'Нет связи с сервером';
+            return undefined;
+          });
+        }
+        if (!added) {
           const url = URL.createObjectURL(file);
           localUrls.current.push(url);
           files.current.set(`local-${id}`, file);
@@ -298,6 +305,7 @@ export function ProductForm({ dict, initial }: Props) {
         setMedia(list);
         setMainId(main);
       }
+      if (offline) throw { status: 0, message: `${offline}. Выбранное осталось в форме и загрузится, когда вы нажмёте «Сохранить»` };
     });
 
   const move = (targetId: string) => {
