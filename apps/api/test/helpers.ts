@@ -99,6 +99,13 @@ export async function enableCode(a: Agent, password = PASSWORD) {
   return { secret, user };
 }
 
+/** Включить код входа тому, кто уже вошёл. Возвращает пароль и код — то, чем подтверждают смену реквизитов */
+export async function withCode(app: INestApplication, email: string) {
+  const totpSecret = newTotpSecret();
+  await app.get(PrismaService).user.update({ where: { email }, data: { totpSecret, totpEnabledAt: new Date() } });
+  return () => ({ password: PASSWORD, code: totpCode(totpSecret) });
+}
+
 export const tokenFrom = (text: string) => /token=([\w-]+)/.exec(text)?.[1] ?? '';
 export const mails = (app: INestApplication) => app.get(MailService).sent;
 

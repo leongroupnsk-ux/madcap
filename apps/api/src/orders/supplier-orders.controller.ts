@@ -1,14 +1,13 @@
-import { BadRequestException, Body, ConflictException, Controller, Get, Header, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
-import { payoutDetailsSchema, reasonSchema, returnApproveSchema, shipmentRejectSchema, type PayoutDetailsInput, type ReturnApproveInput, type ShipmentRejectInput } from '@aesculap/shared';
+import { BadRequestException, Body, Controller, Get, Header, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
+import { payoutRequestSchema, reasonSchema, returnApproveSchema, shipmentRejectSchema, type PayoutRequestInput, type ReturnApproveInput, type ShipmentRejectInput } from '@aesculap/shared';
 import type { User } from '@prisma/client';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth.guard';
 import { Area, Roles } from '../auth/roles.guard';
-import { AuditService } from '../common/audit.service';
-import { PrismaService } from '../common/prisma.service';
 import { ZodPipe } from '../common/zod.pipe';
 import { CurrentSupplier, SupplierAccess, type SupplierContext } from '../suppliers/supplier.guard';
+import { PayoutDetailsService } from './payout-details.service';
 import { PayoutRegistryService } from './payout-registry.service';
 import { ReturnsService } from './returns.service';
 import { SupplierOrdersService } from './supplier-orders.service';
@@ -19,8 +18,7 @@ const printSchema = z.object({
   ids: z.array(z.string().uuid('Неверный id отправления')).min(1, 'Выберите отправления').max(MAX_PRINT, `Не больше ${MAX_PRINT} отправлений за раз`),
   kind: z.enum(['waybill', 'barcode']).default('waybill'),
 });
-/** requestedAt — когда поставщик прислал реквизиты, которые видел сотрудник: сменил их после этого — проверять нужно заново */
-const activateSchema = z.object({ accountId: z.string().trim().min(3, 'Укажите ID получателя ЮKassa').max(64), requestedAt: z.coerce.date().nullish() });
+const accountSchema = z.object({ accountId: z.string().trim().min(3, 'Укажите ID получателя ЮKassa').max(64) });
 
 @Controller('supplier')
 export class SupplierOrdersController {
@@ -28,6 +26,7 @@ export class SupplierOrdersController {
     private readonly svc: SupplierOrdersService,
     private readonly returns: ReturnsService,
     private readonly print: SupplierPrintService,
+    private readonly details: PayoutDetailsService,
   ) {}
 
   /** Массовая печать: накладные или этикетки СДЭК выбранных отправлений одним PDF */
@@ -136,8 +135,8 @@ export class SupplierOrdersController {
 
   @Get('payouts')
   @SupplierAccess('owner')
-  payouts(@CurrentSupplier() ctx: SupplierContext, @Query('from') from?: string, @Query('to') to?: string) {
-    return this.svc.payouts(ctx.supplier, { from, to });
+  payouts(@CurrentSupplier() ctx: SupplierContext, @CurrentUser() user: User, @Query('from') from?: string, @Query('to') to?: string) {
+    return this.svc.payouts(ctx.supplier.id, user, { from, to });
   }
 
   @Get('payouts/report')
@@ -148,21 +147,30 @@ export class SupplierOrdersController {
     return r.csv;
   }
 
+  /** Новые реквизиты — заявкой: до проверки платим на прежний счёт */
   @Put('payouts/details')
   @SupplierAccess('owner')
-  details(@CurrentSupplier() ctx: SupplierContext, @Body(new ZodPipe(payoutDetailsSchema)) body: PayoutDetailsInput, @CurrentUser() user: User) {
-    return this.svc.setDetails(ctx.supplier, body, user);
+  async requestDetails(@CurrentSupplier() ctx: SupplierContext, @Body(new ZodPipe(payoutRequestSchema)) body: PayoutRequestInput, @CurrentUser() user: User) {
+    await this.details.request(ctx.supplier.id, body, user);
+    return this.svc.payouts(ctx.supplier.id, user, {});
+  }
+
+  @Post('payouts/requests/:id/withdraw')
+  @SupplierAccess('owner')
+  @HttpCode(200)
+  async withdrawDetails(@CurrentSupplier() ctx: SupplierContext, @Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: User) {
+    await this.details.withdraw(ctx.supplier.id, id, user);
+    return this.svc.payouts(ctx.supplier.id, user, {});
   }
 }
 
-/** Админка: подключение выплат после онбординга в ЮKassa (ТЗ §8). */
+/** Админка: проверка реквизитов поставщиков и выплаты (ТЗ §8). */
 @Controller('admin/payouts')
 @Roles('admin')
 @Area('payouts')
 export class AdminPayoutsController {
   constructor(
-    private readonly prisma: PrismaService,
-    private readonly audit: AuditService,
+    private readonly details: PayoutDetailsService,
     private readonly registry: PayoutRegistryService,
   ) {}
 
@@ -202,28 +210,41 @@ export class AdminPayoutsController {
   }
 
   @Get()
-  async list() {
-    const rows = await this.prisma.supplier.findMany({ orderBy: [{ payoutStatus: 'asc' }, { legalName: 'asc' }] });
-    return rows.map((s) => ({
-      id: s.id, legalName: s.legalName, inn: s.inn, status: s.status, payoutStatus: s.payoutStatus, accountId: s.yookassaAccountId,
-      details: s.payoutLegalName ? { legalName: s.payoutLegalName, inn: s.payoutInn, bik: s.payoutBik, account: s.payoutAccount ? `•••• ${s.payoutAccount.slice(-4)}` : null } : null,
-      requestedAt: s.payoutRequestedAt,
-    }));
+  list() {
+    return this.details.list();
   }
 
-  /** Куда уходят деньги поставщика, решает только владелец */
+  // Куда уходят деньги поставщика, решает только владелец
+
+  @Post('requests/:id/approve')
+  @Area('supplierTerms')
+  @HttpCode(200)
+  async approve(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(accountSchema)) body: z.infer<typeof accountSchema>, @CurrentUser() admin: User) {
+    await this.details.approve(id, body.accountId, admin);
+    return { ok: true };
+  }
+
+  @Post('requests/:id/reject')
+  @Area('supplierTerms')
+  @HttpCode(200)
+  async reject(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(reasonSchema)) body: { reason: string }, @CurrentUser() admin: User) {
+    await this.details.reject(id, body.reason, admin);
+    return { ok: true };
+  }
+
+  @Post('requests/:id/reveal')
+  @Area('supplierTerms')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  reveal(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() admin: User) {
+    return this.details.reveal(id, admin);
+  }
+
   @Post(':supplierId/activate')
   @Area('supplierTerms')
   @HttpCode(200)
-  async activate(@Param('supplierId', ParseUUIDPipe) id: string, @Body(new ZodPipe(activateSchema)) body: z.infer<typeof activateSchema>, @CurrentUser() admin: User) {
-    const before = await this.prisma.supplier.findUnique({ where: { id }, select: { yookassaAccountId: true } });
-    if (!before) throw new NotFoundException({ message: 'Поставщик не найден' });
-    await this.prisma.$transaction(async (tx) => {
-      const u = await tx.supplier.updateMany({ where: { id, ...(body.requestedAt === undefined ? {} : { payoutRequestedAt: body.requestedAt }) }, data: { yookassaAccountId: body.accountId, payoutStatus: 'active' } });
-      if (!u.count) throw new ConflictException({ message: 'Поставщик только что сменил реквизиты. Обновите страницу и проверьте новые.' });
-      await this.audit.record(tx, admin.id, 'supplier.payouts.activate', 'supplier', id, { from: before.yookassaAccountId, to: body.accountId });
-    });
-    await this.audit.applied('supplier.payouts.activate');
-    return { id, payoutStatus: 'active' as const };
+  async activate(@Param('supplierId', ParseUUIDPipe) id: string, @Body(new ZodPipe(accountSchema)) body: z.infer<typeof accountSchema>, @CurrentUser() admin: User) {
+    await this.details.activate(id, body.accountId, admin);
+    return { ok: true };
   }
 }

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { Badge } from '@/components/admin/Badge';
+import { PayoutReview } from '@/components/admin/PayoutReview';
 import { ResetCodeModal } from '@/components/admin/ResetCodeModal';
 import s from '@/components/admin/admin.module.css';
 import { Alert, Button, Field } from '@/components/ui';
@@ -97,7 +98,7 @@ export default function AdminSupplierPage() {
               />
               {tell('requisites')}
             </section>
-            {card.payout && <Payout key={card.payout.requestedAt} card={card} payout={card.payout} run={run('payout')} said={tell('payout')} />}
+            {card.payout && <Payout key={card.payout.request?.id} card={card} payout={card.payout} run={run('payout')} stale={(text) => load().then(() => setSaid({ at: 'payout', tone: 'error', text }))} said={tell('payout')} />}
             <Members card={card} run={run('members')} done={(text) => saved('members', text)} said={tell('members')} />
             {card.history && (
               <section className={s.panel} aria-labelledby="sup-history">
@@ -240,10 +241,12 @@ type Place = 'requisites' | 'payout' | 'members' | 'status' | 'terms';
 type Said = { at: Place; tone: 'error' | 'success'; text: string } | null;
 type Run = (fn: () => Promise<Card>, text: string) => Promise<boolean>;
 
-function Payout({ card, payout, run, said }: { card: Card; payout: NonNullable<Card['payout']>; run: Run; said: React.ReactNode }) {
+function Payout({ card, payout, run, stale, said }: { card: Card; payout: NonNullable<Card['payout']>; run: Run; stale: (text: string) => void; said: React.ReactNode }) {
   const [accountId, setAccountId] = useState('');
   const [busy, setBusy] = useState(false);
-  const d = payout.details;
+  const [review, setReview] = useState(false);
+  const { details: d, request } = payout;
+  const fresh = () => api<Card>(`/admin/suppliers/${card.id}`);
   return (
     <section className={s.panel} aria-labelledby="sup-payout">
       <div className={s.head}>
@@ -257,16 +260,41 @@ function Payout({ card, payout, run, said }: { card: Card; payout: NonNullable<C
       <Rows
         rows={[
           ['Состояние', PAYOUT_LABEL[card.payoutStatus]],
-          ['Получатель', d ? `${d.legalName}, ИНН ${d.inn}` : 'реквизиты не заполнены'],
+          ['Получатель', d ? `${d.legalName}, ИНН ${d.inn}` : request ? 'проверенных реквизитов нет' : 'реквизиты не заполнены'],
           ...(d ? ([['Счёт', `${d.account}, БИК ${d.bik}`]] as [string, string][]) : []),
-          ...(payout.requestedAt ? ([['Реквизиты присланы', dateTimeRu(payout.requestedAt)]] as [string, string][]) : []),
+          ...(payout.requestedAt ? ([['Эти реквизиты прислали', dateTimeRu(payout.requestedAt)]] as [string, string][]) : []),
           ['ID получателя ЮKassa', payout.accountId ?? 'не указан'],
           ['Продажи за 30 дней, за вычетом возвратов', formatRub(payout.month.goods)],
           ['Комиссия за 30 дней', formatRub(payout.month.commission)],
           ['Поставщику за 30 дней', formatRub(payout.month.transferred)],
         ]}
       />
-      {card.can.terms && (
+      {request && (
+        <div style={{ display: 'grid', gap: 12, marginTop: 16, overflowWrap: 'anywhere' }}>
+          <p className={s.neg} style={{ margin: 0 }}>
+            {d ? `Реквизиты меняются: пока платим на прежний счёт ${d.account}.` : 'Реквизиты на проверке: до решения выплат нет.'} Новый счёт {request.account}, заявка от {dateTimeRu(request.sentAt)}.
+          </p>
+          {card.can.terms ? (
+            <div>
+              <Button onClick={() => setReview(true)}>Проверить реквизиты</Button>
+            </div>
+          ) : (
+            <p className={s.muted} style={{ margin: 0 }}>
+              Решение принимает владелец площадки.
+            </p>
+          )}
+        </div>
+      )}
+      {review && request && (
+        <PayoutReview
+          supplier={{ legalName: card.legalName, phone: card.contact.phone, accountId: payout.accountId, details: d }}
+          request={request}
+          onDone={(text) => (setReview(false), void run(fresh, text))}
+          onStale={(text) => (setReview(false), stale(text))}
+          onClose={() => setReview(false)}
+        />
+      )}
+      {card.can.terms && !request && (
         <form
           className={c.form}
           style={{ marginTop: 16 }}
@@ -274,9 +302,8 @@ function Payout({ card, payout, run, said }: { card: Card; payout: NonNullable<C
             e.preventDefault();
             setBusy(true);
             const ok = await run(async () => {
-              // Вместе с датой реквизитов: если поставщик сменил их, пока страница была открыта, проверять нужно новые
-              await api(`/admin/payouts/${card.id}/activate`, { accountId, requestedAt: payout.requestedAt });
-              return api<Card>(`/admin/suppliers/${card.id}`);
+              await api(`/admin/payouts/${card.id}/activate`, { accountId });
+              return fresh();
             }, 'Выплаты подключены');
             if (ok) setAccountId('');
             setBusy(false);
@@ -287,7 +314,7 @@ function Payout({ card, payout, run, said }: { card: Card; payout: NonNullable<C
             value={accountId}
             onChange={(e) => setAccountId(e.target.value)}
             maxLength={64}
-            hint="Сначала сверьте реквизиты. После подключения товары появятся на витрине, если поставщик работает"
+            hint="После подключения товары появятся на витрине, если поставщик работает"
           />
           <div>
             <Button type="submit" variant="outline" disabled={busy || accountId.trim().length < 3}>

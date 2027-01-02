@@ -65,6 +65,8 @@ model User {
   restockSubscriptions RestockSubscription[]
   orderNotes           OrderNote[]
   staffNotifications   StaffNotificationSetting?
+  payoutRequests       PayoutRequest[]            @relation("PayoutRequestAuthor")
+  payoutDecisions      PayoutRequest[]            @relation("PayoutRequestDecider")
 
   @@map("users")
 }
@@ -298,7 +300,9 @@ enum SupplierStatus {
 
 enum PayoutStatus {
   not_connected
+  /// Первая заявка ждёт проверки, платить пока некуда
   in_review
+  /// Есть проверенный счёт. Заявка на новый его не меняет
   active
 }
 
@@ -325,11 +329,12 @@ model Supplier {
   cdekShipmentPoint String?
   /// Ставка НДС для чека 54-ФЗ (код ЮKassa: 1 — без НДС)
   vatCode           Int            @default(1)
-  /// Реквизиты получателя выплат; изменение — повторный онбординг ЮKassa (ТЗ §7.8)
+  /// Проверенный счёт: только на него и платим. Новые реквизиты до проверки лежат в PayoutRequest (ТЗ §7.8)
   payoutLegalName   String?
   payoutInn         String?
   payoutAccount     String?
   payoutBik         String?
+  /// Когда поставщик прислал эти реквизиты
   payoutRequestedAt DateTime?
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
@@ -348,6 +353,7 @@ model Supplier {
   collections          Collection[]
   shipments            Shipment[]
   payouts              Payout[]
+  payoutRequests       PayoutRequest[]
   promotionProducts    PromotionProduct[]
   notificationSettings NotificationSetting[]
   feedSchedule         SupplierFeedSchedule?
@@ -355,6 +361,41 @@ model Supplier {
   apiKeys              PartnerApiKey[]
 
   @@map("suppliers")
+}
+
+enum PayoutRequestStatus {
+  pending
+  approved
+  rejected
+  /// Отозвал поставщик или сменила следующая заявка
+  withdrawn
+}
+
+/// Заявка поставщика на реквизиты выплат: решение владельца площадки переносит их в Supplier.payout*
+/// ВНИМАНИЕ: в миграции есть частичный уникальный индекс payout_requests_one_pending_per_supplier
+/// (одна ожидающая заявка на поставщика) — Prisma его не показывает.
+model PayoutRequest {
+  id          String              @id @default(uuid()) @db.Uuid
+  supplierId  String              @db.Uuid
+  status      PayoutRequestStatus @default(pending)
+  legalName   String
+  inn         String
+  account     String
+  bik         String
+  createdById String?             @db.Uuid
+  createdAt   DateTime            @default(now())
+  decidedById String?             @db.Uuid
+  decidedAt   DateTime?
+  /// Почему отклонена: видит поставщик
+  reason      String?
+
+  supplier  Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  createdBy User?    @relation("PayoutRequestAuthor", fields: [createdById], references: [id], onDelete: SetNull)
+  decidedBy User?    @relation("PayoutRequestDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@index([supplierId, createdAt])
+  @@index([status, createdAt])
+  @@map("payout_requests")
 }
 
 enum SupplierMemberRole {
@@ -1107,6 +1148,8 @@ model PayoutRegistry {
   createdAt DateTime  @default(now())
   paidAt    DateTime?
   paidBy    String?   @db.Uuid
+  /// На какие реквизиты выписан последний файл для банка: { id поставщика: реквизиты }. У оплаченного реестра они уже не меняются
+  sentTo    Json?
 
   payouts Payout[]
 

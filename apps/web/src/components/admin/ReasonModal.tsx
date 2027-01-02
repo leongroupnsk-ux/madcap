@@ -14,6 +14,7 @@ export function ReasonModal({
   action,
   reasons = MODERATION_REASONS,
   reader = 'поставщик',
+  max = 1000,
   onSubmit,
   onClose,
   children,
@@ -23,6 +24,7 @@ export function ReasonModal({
   action: string;
   reasons?: string[];
   reader?: string;
+  max?: number;
   onSubmit: (reason: string) => Promise<void>;
   onClose: () => void;
   children?: ReactNode;
@@ -51,7 +53,7 @@ export function ReasonModal({
         <label htmlFor={id} className={s.muted}>
           Причина — её увидит {reader}
         </label>
-        <textarea id={id} className={s.input} style={{ width: '100%', margin: '8px 0 12px' }} value={reason} maxLength={1000} onChange={(e) => setReason(e.target.value)} />
+        <textarea id={id} className={s.input} style={{ width: '100%', margin: '8px 0 12px' }} value={reason} maxLength={max} onChange={(e) => setReason(e.target.value)} />
         {reasons.length > 0 && (
           <div className={s.chips} role="group" aria-label="Частые причины">
             {reasons.map((text) => (

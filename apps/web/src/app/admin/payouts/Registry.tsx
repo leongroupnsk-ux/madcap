@@ -9,10 +9,10 @@ import { api, errorText, isApiError } from '@/lib/api';
 type Overview = {
   mode: { mode: 'split' | 'registry'; reason: string | null; since: string | null };
   pending: {
-    suppliers: { supplierId: string; legalName: string; inn: string; rows: number; amount: number; problem: string | null; details: { legalName: string; bik: string; account: string } | null }[];
+    suppliers: { supplierId: string; legalName: string; inn: string; rows: number; amount: number; problem: string | null; note: string | null; details: { legalName: string; bik: string; account: string } | null }[];
     waiting: { rows: number; amount: number };
   };
-  registries: { id: string; number: number; total: number; rows: number; createdAt: string; paidAt: string | null; problem: string | null }[];
+  registries: { id: string; number: number; total: number; rows: number; createdAt: string; paidAt: string | null; problem: string | null; notes: string[] }[];
 };
 const date = (d: string) => dateTimeRu(d);
 
@@ -98,7 +98,7 @@ export function Registry() {
                   <td className={s.muted}>{x.details ? `р/с ${x.details.account} · БИК ${x.details.bik}` : '—'}</td>
                   <td>{x.rows}</td>
                   <td>{formatRub(x.amount)}</td>
-                  <td className={s.muted}>{x.problem ?? 'войдёт в реестр'}</td>
+                  <td className={s.muted}>{x.problem ?? (x.note ? `войдёт в реестр. ${x.note}` : 'войдёт в реестр')}</td>
                 </tr>
               ))}
             </tbody>
@@ -135,11 +135,17 @@ export function Registry() {
                   <td>
                     {r.paidAt ? `оплачен ${date(r.paidAt)}` : <span className={s.muted}>ждёт оплаты в банке</span>}
                     {r.problem && <div className={s.muted}>{r.problem}. Если платёжки ещё не ушли в банк, отмените реестр и сформируйте заново.</div>}
+                    {r.notes.map((text) => (
+                      <div key={text} className={s.muted}>
+                        {text}
+                      </div>
+                    ))}
                   </td>
                   <td>
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                       {!r.problem && (
-                        <a className={s.link} href={`/api/admin/payouts/registry/${r.id}/csv`}>
+                        // Файл запоминает счета, на которые выписан: блок обновим, чтобы отметка о смене реквизитов не висела
+                        <a className={s.link} href={`/api/admin/payouts/registry/${r.id}/csv`} onClick={() => setTimeout(load, 1500)}>
                           CSV для банка
                         </a>
                       )}

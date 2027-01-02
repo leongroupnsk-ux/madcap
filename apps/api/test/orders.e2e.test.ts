@@ -6,7 +6,7 @@ import { PrismaService } from '../src/common/prisma.service';
 import { OrdersService } from '../src/orders/orders.service';
 import { FakePaymentsProvider } from '../src/payments/fake.provider';
 import { ShippingService } from '../src/orders/shipping.service';
-import { ORIGIN, agent, bootApp, mails, makeSupplier, makeUser, resetDb, type Agent } from './helpers';
+import { ORIGIN, agent, bootApp, mails, makeSupplier, makeUser, resetDb, type Agent, withCode } from './helpers';
 
 const KAZAN = 424;
 
@@ -338,20 +338,21 @@ describe('заказ, оплата, доставка, возвраты и вып
     expect(await prisma.order.count()).toBe(0);
   });
 
-  it('выплаты: реквизиты отправляют на повторную проверку, админ подключает ID получателя', async () => {
-    const bad = await supA.agent.put('/api/supplier/payouts/details').set('Origin', ORIGIN).send({ legalName: 'ООО Тест', inn: '7707083893', account: '123', bik: '044525225' });
+  it('выплаты: новые реквизиты ждут проверки, а витрина и прежний счёт работают; админ одобряет заявку', async () => {
+    const proof = await withCode(app, 'a@sup.ru');
+    const bad = await supA.agent.put('/api/supplier/payouts/details').set('Origin', ORIGIN).send({ legalName: 'ООО Тест', inn: '7707083893', account: '123', bik: '044525225', ...proof() });
     expect(bad.status).toBe(400);
     const ok = await supA.agent
       .put('/api/supplier/payouts/details')
       .set('Origin', ORIGIN)
-      .send({ legalName: 'ООО Тест', inn: '7707083893', account: '40702810900000012345', bik: '044525225' })
+      .send({ legalName: 'ООО Тест', inn: '7707083893', account: '40702810900000012345', bik: '044525225', ...proof() })
       .expect(200);
-    expect(ok.body).toMatchObject({ payoutStatus: 'in_review', details: { account: '•••• 2345' } });
-    // Товар поставщика с выплатами на проверке пропадает с витрины (поиск ищет и по категории — проверяем по названию)
-    expect((await agent(app).get('/api/catalog/products?q=Костюм')).body.items.map((i: { title: string }) => i.title)).not.toContain('Костюм');
+    expect(ok.body).toMatchObject({ payoutStatus: 'active', details: null, request: { account: '•••• 2345' } });
+    // Товар остаётся на витрине (поиск ищет и по категории — проверяем по названию)
+    expect((await agent(app).get('/api/catalog/products?q=Костюм')).body.items.map((i: { title: string }) => i.title)).toContain('Костюм');
     expect((await supA.agent.get('/api/admin/payouts')).status).toBe(403);
-    await admin.post(`/api/admin/payouts/${supA.supplierId}/activate`).set('Origin', ORIGIN).send({ accountId: 'acc-new' }).expect(200);
-    expect((await supA.agent.get('/api/supplier/payouts')).body).toMatchObject({ payoutStatus: 'active', accountId: 'acc-new' });
+    await admin.post(`/api/admin/payouts/requests/${ok.body.request.id}/approve`).set('Origin', ORIGIN).send({ accountId: 'acc-new' }).expect(200);
+    expect((await supA.agent.get('/api/supplier/payouts')).body).toMatchObject({ payoutStatus: 'active', accountId: 'acc-new', details: { account: '•••• 2345' }, request: null });
   });
 
   it('аварийный режим: оплата без сплита, выплаты поставщикам реестром', async () => {

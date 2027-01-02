@@ -13,7 +13,7 @@ import { OrdersService } from '../src/orders/orders.service';
 import { ReturnsService } from '../src/orders/returns.service';
 import { ShippingService } from '../src/orders/shipping.service';
 import type { FakePaymentsProvider } from '../src/payments/fake.provider';
-import { ORIGIN, agent, bootApp, mails, type Agent } from './helpers';
+import { ORIGIN, agent, bootApp, mails, type Agent, withCode } from './helpers';
 import { DAY, HOUR, makeShop, type Shop } from './shop';
 
 const SALES_ENDED = 'Продавец прекратил продажи на площадке';
@@ -525,13 +525,20 @@ describe('приостановка и блокировка поставщика'
       return o;
     };
 
+    /** Первые реквизиты поставщика: прежнего счёта нет */
+    const first = async () => {
+      await shop.prisma.supplier.update({ where: { id: A }, data: { payoutStatus: 'not_connected', payoutLegalName: null, payoutInn: null, payoutBik: null, payoutAccount: null } });
+      const res = await shop.supA.agent.put('/api/supplier/payouts/details').set('Origin', ORIGIN).send({ ...details, ...(await withCode(app, 'a@sup.ru'))() }).expect(200);
+      return res.body.request.id as string;
+    };
+
     it('список поставщиков — в любом статусе; новые реквизиты приостановленного можно подключить', async () => {
       await setStatus('blocked', shop.supB.supplierId);
       await setStatus('paused');
-      await shop.supA.agent.put('/api/supplier/payouts/details').set('Origin', ORIGIN).send(details).expect(200);
+      const request = await first();
       const rows = (await get('/admin/payouts', shop.admin)) as { id: string; status: string; payoutStatus: string }[];
-      expect(rows.map((r) => [r.id, r.status, r.payoutStatus]).sort()).toEqual([[A, 'paused', 'in_review'], [shop.supB.supplierId, 'blocked', 'active']].sort());
-      await post(shop.admin, `/admin/payouts/${A}/activate`, { accountId: 'acc-new' }).expect(200);
+      expect(rows.map((r) => [r.id, r.status, r.payoutStatus])).toEqual([[A, 'paused', 'in_review'], [shop.supB.supplierId, 'blocked', 'active']]);
+      await post(shop.admin, `/admin/payouts/requests/${request}/approve`, { accountId: 'acc-new' }).expect(200);
       expect((await shop.prisma.supplier.findUniqueOrThrow({ where: { id: A } })).status).toBe('paused');
     });
 
@@ -540,14 +547,13 @@ describe('приостановка и блокировка поставщика'
       const sum = 2 * 400_000 * 0.9;
       await setStatus('blocked');
       expect(await pendingOf()).toMatchObject({ amount: sum, problem: 'Поставщик заблокирован — выплата удержана. Чтобы выплатить, переведите его в «Приостановлен»' });
-      const first = (await create().expect(201)).body;
-      expect(first.registries[0]).toMatchObject({ total: 300_000 * 0.9, rows: 1, problem: null });
+      expect((await create().expect(201)).body.registries[0]).toMatchObject({ total: 300_000 * 0.9, rows: 1, problem: null });
 
       await setStatus('paused');
-      await shop.supA.agent.put('/api/supplier/payouts/details').set('Origin', ORIGIN).send(details).expect(200);
-      expect(await pendingOf()).toMatchObject({ amount: sum, problem: 'Реквизиты на проверке' });
+      const request = await first();
+      expect(await pendingOf()).toMatchObject({ amount: sum, problem: 'Реквизиты на проверке', note: null });
       expect((await create()).body.message).toBe('Нечего включать в реестр');
-      await post(shop.admin, `/admin/payouts/${A}/activate`, { accountId: 'acc-new' }).expect(200);
+      await post(shop.admin, `/admin/payouts/requests/${request}/approve`, { accountId: 'acc-new' }).expect(200);
       expect((await create().expect(201)).body.registries[0]).toMatchObject({ total: sum, rows: 1 });
     });
 

@@ -1,4 +1,5 @@
 import type { SupplierMemberRole, SupplierStatusId } from '@aesculap/shared';
+import type { Bank, PayoutRequest } from '@/components/admin/PayoutReview';
 
 export type PayoutStatus = 'not_connected' | 'in_review' | 'active';
 export const PAYOUT_LABEL: Record<PayoutStatus, string> = { active: 'Выплаты подключены', in_review: 'Реквизиты на проверке', not_connected: 'Выплаты не подключены' };
@@ -18,7 +19,7 @@ export type Card = {
   counters: Counters;
   /** null — раздел выплат роли не открыт */
   payout: {
-    accountId: string | null; requestedAt: string | null; details: { legalName: string; inn: string | null; bik: string | null; account: string | null } | null;
+    accountId: string | null; requestedAt: string | null; details: Bank | null; request: PayoutRequest | null;
     month: { goods: number; commission: number; transferred: number };
   } | null;
   members: {

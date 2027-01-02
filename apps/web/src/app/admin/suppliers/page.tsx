@@ -10,7 +10,7 @@ import { Alert, Chip } from '@/components/ui';
 import { api, errorText } from '@/lib/api';
 import { PAYOUT_LABEL, type Counters, type PayoutStatus } from './types';
 
-type Row = Counters & { id: string; legalName: string; inn: string; status: SupplierStatusId; payoutStatus: PayoutStatus; commissionBp: number; vatCode: number };
+type Row = Counters & { id: string; legalName: string; inn: string; status: SupplierStatusId; payoutStatus: PayoutStatus; /** Прислал новые реквизиты, по ним ждут решения */ requisites: boolean; commissionBp: number; vatCode: number };
 const FILTERS = [
   ['', 'Все'], ['attention', 'Требуют внимания'], ['active', 'Работают'], ['paused', 'Приостановлены'], ['blocked', 'Заблокированы'], ['in_review', 'Реквизиты на проверке'],
 ] as const;
@@ -88,6 +88,7 @@ function Suppliers() {
                 <td>
                   <Badge status={r.status}>{SUPPLIER_STATUS_LABEL[r.status]}</Badge>
                   <div className={r.payoutStatus === 'active' ? s.muted : s.neg}>{PAYOUT_LABEL[r.payoutStatus]}</div>
+                  {r.requisites && r.payoutStatus === 'active' && <div className={s.neg}>Меняет реквизиты: нужна проверка</div>}
                 </td>
                 <td>
                   {percentRu(r.commissionBp)}

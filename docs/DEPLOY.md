@@ -197,6 +197,26 @@ WHERE u."emailVerifiedAt" IS NULL AND u."deletedAt" IS NULL AND (u.role = 'admin
 
 У кого до приглашения уже был аккаунт покупателя, кабинет или админка откроются после нового пароля по ссылке из приглашения (`users.accessPendingAt`): аккаунт на эту почту мог завести кто-то другой. У приглашённого в кабинет поставщика покупки и рассылка работают как прежде. Приглашённый в админку сразу становится сотрудником: рассылка ему не приходит и отзывы недоступны, пока доступ не отозван; покупателя с заказами в админку не пригласить.
 
+Исключение и для миграции `20270104100000_payout_details_check`: реквизиты, которые ещё никто не проверил, теперь лежат заявками в таблице `payout_requests`, а у поставщика остаётся только проверенный счёт. Прежняя версия заявок не знает и первых реквизитов не увидит. Откатываясь на версию до неё, остановите API и верните их на место:
+
+```sql
+-- Эти поставщики меняли действующий счёт. Прежняя версия продолжит платить на него, а новые реквизиты им придётся прислать ещё раз
+SELECT s."legalName" FROM payout_requests r JOIN suppliers s ON s.id = r."supplierId" WHERE r.status = 'pending' AND s."payoutStatus" = 'active';
+UPDATE suppliers s SET "payoutLegalName" = r."legalName", "payoutInn" = r.inn, "payoutAccount" = r.account, "payoutBik" = r.bik, "payoutRequestedAt" = r."createdAt"
+FROM payout_requests r WHERE r."supplierId" = s.id AND r.status = 'pending' AND s."payoutStatus" = 'in_review';
+UPDATE payout_requests SET status = 'withdrawn', "decidedAt" = now() AT TIME ZONE 'UTC' WHERE status = 'pending';
+```
+
+При повторном обновлении миграция уже отмечена применённой. Пока API остановлен, снова сделайте заявками то, что прислали при прежней версии, — иначе проверять будет нечего:
+
+```sql
+INSERT INTO payout_requests (id, "supplierId", "legalName", inn, account, bik, "createdAt")
+SELECT gen_random_uuid(), id, "payoutLegalName", "payoutInn", "payoutAccount", "payoutBik", COALESCE("payoutRequestedAt", "updatedAt") FROM suppliers WHERE "payoutStatus" = 'in_review' AND "payoutAccount" IS NOT NULL;
+UPDATE suppliers SET "payoutLegalName" = NULL, "payoutInn" = NULL, "payoutAccount" = NULL, "payoutBik" = NULL, "payoutRequestedAt" = NULL WHERE "payoutStatus" = 'in_review';
+```
+
+С этого же обновления реквизиты выплат отправляют с паролем и кодом из приложения. У кого из владельцев кабинетов вход по коду выключен, раздел «Выплаты» сам отправит в настройки.
+
 Остатки миграция переводит в новый смысл так: заказ, оформленный после последней загрузки поставщика, прибавляется к `stock` (прежняя версия его уже вычла), а оформленный до неё — нет (загрузка записала полный остаток). Файл и фид касались только товаров с внешним кодом. По каким SKU приходили остатки через API, журнал не хранит, поэтому считается, что по всем: у товара, которого в запросе не было, доступный остаток выйдет меньше настоящего на число открытых заказов — до следующего обновления остатков.
 
 После первого обновления с этой миграцией приведите старые размеры товаров («48-50», «2XL», «рост 170») к справочнику — сначала посмотрите, что изменится:

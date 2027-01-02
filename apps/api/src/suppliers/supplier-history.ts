@@ -14,9 +14,10 @@ export const REQUISITES_LABEL = { legalName: 'Юрлицо', inn: 'ИНН', kpp:
 export type RequisitesField = keyof typeof REQUISITES_LABEL;
 
 const str = (v: unknown) => (typeof v === 'string' && v ? v : 'не указано');
+const bank = (d: Data) => `ИНН ${str(d.inn)}, счёт ${str(d.account)}, БИК ${str(d.bik)}`;
 
 /** Действия с поставщиком словами: название и подробности. Записи прежних версий бывают без from/to */
-const HISTORY: Record<string, { title: string; text?: (d: Data) => string }> = {
+const HISTORY: Record<string, { title: string | ((d: Data) => string); text?: (d: Data) => string }> = {
   'supplier.approve': { title: 'Заявка одобрена, кабинет открыт' },
   'supplier.status': {
     title: 'Статус',
@@ -27,8 +28,14 @@ const HISTORY: Record<string, { title: string; text?: (d: Data) => string }> = {
     title: 'Реквизиты и контакты',
     text: (d) => Object.entries(REQUISITES_LABEL).filter(([k]) => k in (d.to as Data)).map(([k, label]) => `${label}: ${str((d.from as Data)[k])} → ${str((d.to as Data)[k])}`).join('; '),
   },
-  'supplier.payouts.activate': { title: 'Выплаты подключены', text: (d) => `ID получателя ЮKassa: ${d.to ? `${str(d.from)} → ${str(d.to)}` : str(d.accountId)}` },
-  'supplier.payout_details': { title: 'Поставщик сменил реквизиты выплат', text: (d) => `ИНН ${str(d.inn)}, счёт ${str(d.account)}, БИК ${str(d.bik)}` },
+  // Со счётом — решение по заявке поставщика, без него — только ID получателя
+  'supplier.payouts.activate': {
+    title: (d) => (d.account ? 'Реквизиты выплат одобрены' : 'Выплаты подключены'),
+    text: (d) => [d.account && bank(d), `ID получателя ЮKassa: ${d.to ? (d.from === d.to ? str(d.to) : `${str(d.from)} → ${str(d.to)}`) : str(d.accountId)}`].filter(Boolean).join('. '),
+  },
+  'supplier.payout_details': { title: 'Поставщик прислал реквизиты выплат', text: (d) => `${bank(d)}${d.replaced ? `. Вместо заявки на счёт ${str(d.replaced)}` : ''}` },
+  'supplier.payout_details.reject': { title: 'Реквизиты выплат отклонены', text: (d) => `${bank(d)}. Причина: ${str(d.reason)}` },
+  'supplier.payout_details.withdraw': { title: 'Поставщик отозвал заявку на реквизиты', text: (d) => bank(d) },
   'supplier.settings': { title: 'Поставщик сохранил профиль и склад' },
   'supplier.member.invite': { title: 'Поставщик добавил сотрудника', text: (d) => `${str(d.email)}, ${MEMBER_ROLE_LABEL[d.role as SupplierMemberRole] ?? ''}` },
   'supplier.member.remove': { title: 'Поставщик удалил сотрудника' },
@@ -40,5 +47,5 @@ export const HISTORY_ACTIONS = Object.keys(HISTORY);
 
 export const historyLine = (action: string, data: Prisma.JsonValue) => {
   const h = HISTORY[action]!;
-  return { title: h.title, text: (data && h.text?.(data as Data)) || null };
+  return { title: typeof h.title === 'string' ? h.title : h.title((data ?? {}) as Data), text: (data && h.text?.(data as Data)) || null };
 };

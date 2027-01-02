@@ -144,21 +144,25 @@ export class StaffSignalsService implements OnApplicationBootstrap {
     },
 
     requisites: {
-      find: async (payoutRequestedAt) => {
-        const r = await this.prisma.supplier.aggregate({ where: { ...WAITING.requisites, payoutRequestedAt }, _min: { payoutRequestedAt: true }, _max: { payoutRequestedAt: true } });
-        return between(r._min.payoutRequestedAt, r._max.payoutRequestedAt);
+      find: async (createdAt) => {
+        const r = await this.prisma.payoutRequest.aggregate({ where: { ...WAITING.requisites, createdAt }, _min: { createdAt: true }, _max: { createdAt: true } });
+        return between(r._min.createdAt, r._max.createdAt);
       },
-      letter: async (payoutRequestedAt) => {
-        const where = { ...WAITING.requisites, payoutRequestedAt };
-        const [total, rows] = await Promise.all([
-          this.prisma.supplier.count({ where }),
-          this.prisma.supplier.findMany({ where, orderBy: { payoutRequestedAt: 'asc' }, take: LIST, select: { id: true, legalName: true, yookassaAccountId: true } }),
+      letter: async (createdAt) => {
+        const where = { ...WAITING.requisites, createdAt };
+        const [total, first, rows] = await Promise.all([
+          this.prisma.payoutRequest.count({ where }),
+          this.prisma.payoutRequest.count({ where: { AND: [where, { supplier: { payoutStatus: { not: 'active' } } }] } }),
+          this.prisma.payoutRequest.findMany({ where, orderBy: { createdAt: 'asc' }, take: LIST, select: { supplier: { select: { id: true, legalName: true, payoutStatus: true } } } }),
         ]);
         if (!rows.length) return null;
-        // Номер получателя ещё не внесён — реквизиты первые, менять было нечего
-        const line = (r: (typeof rows)[number]) => `${r.yookassaAccountId ? 'Поставщик сменил реквизиты' : 'Поставщик прислал реквизиты'}: ${plain(r.legalName)}`;
-        const check = `Пока реквизиты не проверены, выплаты стоят${config.storefrontRequirePayouts ? ', а товары скрыты с витрины' : ''}. Перед подключением выплат позвоните поставщику по телефону из его карточки и убедитесь, что реквизиты прислал он.`;
-        return total === 1 ? { title: line(rows[0]!), body: check, link: `/admin/suppliers/${rows[0]!.id}` } : { title: `Реквизиты на проверке: ${total}`, body: `${listOf(rows.map(line), total)}\n\n${check}`, link: '/admin/payouts' };
+        const line = ({ supplier: s }: (typeof rows)[number]) => `${s.payoutStatus === 'active' ? 'Поставщик меняет реквизиты' : 'Поставщик прислал реквизиты'}: ${plain(s.legalName)}`;
+        const check = [
+          ...(first ? [`Пока первые реквизиты не проверены, выплат нет${config.storefrontRequirePayouts ? ', а товары скрыты с витрины' : ''}.`] : []),
+          ...(first < total ? ['Тому, кто меняет реквизиты, до вашего решения платим на прежний счёт.'] : []),
+          'Перед решением позвоните поставщику по телефону, который знали раньше, и убедитесь, что реквизиты прислал он.',
+        ].join(' ');
+        return total === 1 ? { title: line(rows[0]!), body: check, link: `/admin/suppliers/${rows[0]!.supplier.id}` } : { title: `Реквизиты на проверке: ${total}`, body: `${listOf(rows.map(line), total)}\n\n${check}`, link: '/admin/payouts' };
       },
     },
 

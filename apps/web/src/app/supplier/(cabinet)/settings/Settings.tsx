@@ -16,9 +16,10 @@ import type { SupplierMe } from '@/lib/types';
 type Member = { userId: string; email: string; role: 'owner' | 'catalog' | 'warehouse'; activated: boolean };
 
 /** Настройки поставщика (кадр .Partner-Set): слева уведомления и каналы, справа профиль/склад, импорт, сотрудники, безопасность. */
-export function Settings({ me, initialMembers }: { me: SupplierMe; initialMembers: Member[] }) {
+export function Settings({ me, initialMembers, fromPayouts }: { me: SupplierMe; initialMembers: Member[]; fromPayouts: boolean }) {
   const owner = me.role === 'owner';
   const sup = me.supplier;
+  const security = <Security enabled={me.user.totpEnabled} email={me.user.email} />;
   return (
     <>
       <div className={s.head}>
@@ -29,6 +30,15 @@ export function Settings({ me, initialMembers }: { me: SupplierMe; initialMember
           <p className={s.lead}>Выберите события и каналы, по которым хотите получать уведомления, и проверьте данные склада.</p>
         </div>
       </div>
+      {/* Сюда прислали «Выплаты» включить вход по коду: этот блок — первым, и рядом дорога обратно */}
+      {fromPayouts && (
+        <div style={{ display: 'grid', gap: 12, marginBottom: 24 }}>
+          {security}
+          <Link href="/supplier/payouts" className={s.link} style={{ justifySelf: 'start' }}>
+            Вернуться к реквизитам выплат →
+          </Link>
+        </div>
+      )}
       <div className={s.setGrid}>
         <NotificationSettings email={me.user.email} />
         <div className={s.setSide}>
@@ -48,7 +58,7 @@ export function Settings({ me, initialMembers }: { me: SupplierMe; initialMember
           )}
           {owner && <ApiKeys />}
           {owner && <Members initial={initialMembers} />}
-          <Security enabled={me.user.totpEnabled} email={me.user.email} />
+          {!fromPayouts && security}
         </div>
       </div>
     </>

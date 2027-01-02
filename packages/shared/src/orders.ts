@@ -1,3 +1,4 @@
+import { stepUpSchema } from './auth.js';
 import { mskParts } from './format.js';
 import { isValidInn } from './inn.js';
 import { z } from './zod.js';
@@ -190,7 +191,7 @@ export type ReturnMethod = keyof typeof RETURN_METHOD_LABEL;
 
 export const cdekTrackUrl = (track: string) => `https://www.cdek.ru/ru/tracking?order_id=${encodeURIComponent(track)}`;
 
-/** Реквизиты получателя выплат (ТЗ §7.8): после сохранения — повторная проверка ЮKassa */
+/** Реквизиты получателя выплат (ТЗ §7.8): платить на них начинаем после проверки */
 export const payoutDetailsSchema = z.object({
   legalName: z.string().trim().min(3, 'Укажите юрлицо').max(200),
   inn: z.string().trim().refine(isValidInn, 'Проверьте ИНН: 10 цифр для организации, 12 — для ИП'),
@@ -198,6 +199,9 @@ export const payoutDetailsSchema = z.object({
   bik: z.string().trim().regex(/^04\d{7}$/, 'БИК — 9 цифр, начинается с 04'),
 });
 export type PayoutDetailsInput = z.infer<typeof payoutDetailsSchema>;
+/** Заявка на новые реквизиты: от неё зависит, куда уйдут деньги, поэтому с паролем и кодом */
+export const payoutRequestSchema = payoutDetailsSchema.extend(stepUpSchema.shape);
+export type PayoutRequestInput = z.infer<typeof payoutRequestSchema>;
 
 export const returnRequestSchema = z.object({
   kind: z.enum(['fit', 'defect', 'wrong']).default('fit'),

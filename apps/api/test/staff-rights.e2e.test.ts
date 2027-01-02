@@ -20,7 +20,8 @@ const RIGHTS: [StaffRoleId[], string[]][] = [
   [['moderator', 'editor', 'support', 'stylist'], ['GET admin/badges', 'GET admin/notifications/settings', 'PUT admin/notifications/settings']],
   // Счета и условия поставщиков, сотрудники, журнал, настройки, письма, документы — только владелец
   [[], [
-    'POST admin/payouts/:supplierId/activate', 'PUT admin/suppliers/:id/requisites', 'PUT admin/suppliers/:id/terms', 'POST admin/suppliers/:id/members/:userId/reset-code',
+    'POST admin/payouts/:supplierId/activate', 'POST admin/payouts/requests/:id/approve', 'POST admin/payouts/requests/:id/reject', 'POST admin/payouts/requests/:id/reveal',
+    'PUT admin/suppliers/:id/requisites', 'PUT admin/suppliers/:id/terms', 'POST admin/suppliers/:id/members/:userId/reset-code',
     'GET admin/system/staff', 'POST admin/system/staff', 'PUT admin/system/staff/:id', 'POST admin/system/staff/:id/revoke', 'POST admin/system/staff/:id/reset-code', 'GET admin/system/audit',
     'GET admin/system/settings', 'PUT admin/system/settings', 'GET admin/system/settings/security', 'PUT admin/system/settings/security', 'GET admin/system/settings/support', 'PUT admin/system/settings/support',
     'GET admin/system/mail-templates', 'GET admin/system/mail-templates/:key', 'PUT admin/system/mail-templates/:key', 'DELETE admin/system/mail-templates/:key',
@@ -249,7 +250,7 @@ describe('права сотрудников площадки', () => {
     await prisma.supplier.update({ where: { id: supplierId }, data: { payoutStatus: 'active', yookassaAccountId: 'acc-1', payoutAccount: '40702810900000000001' } });
     const before = await prisma.supplier.findUniqueOrThrow({ where: { id: supplierId } });
     const tries = [
-      await support.post(`/api/admin/payouts/${supplierId}/activate`).set('Origin', ORIGIN).send({ accountId: 'acc-2', requestedAt: null }),
+      await support.post(`/api/admin/payouts/${supplierId}/activate`).set('Origin', ORIGIN).send({ accountId: 'acc-2' }),
       await support.put(`/api/admin/suppliers/${supplierId}/requisites`).set('Origin', ORIGIN).send({ legalName: 'ООО Другое', inn: '7736050003', kpp: '', contactName: 'Пётр', contactPhone: '+79990000000', contactEmail: 'p@sup.ru' }),
       await support.put(`/api/admin/suppliers/${supplierId}/terms`).set('Origin', ORIGIN).send({ commissionPct: 0, vatCode: before.vatCode, was: { commissionBp: before.commissionBp, vatCode: before.vatCode } }),
       await support.post(`/api/admin/suppliers/${supplierId}/status`).set('Origin', ORIGIN).send({ from: 'active', to: 'blocked', reason: 'Проверка прав' }),

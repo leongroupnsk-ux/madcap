@@ -140,6 +140,9 @@ describe('Очистка демо-данных (Е7)', () => {
     const demoAdmin = await prisma.user.findUniqueOrThrow({ where: { email: 'demo.admin@example.ru' } });
     const act = await prisma.auditLog.create({ data: { actorId: demoAdmin.id, action: 'settings.update', entity: 'platform' } });
 
+    // В демо-кабинете пробовали сменить реквизиты выплат
+    await prisma.supplier.update({ where: { inn: '7710000008' }, data: { payoutRequests: { create: { legalName: 'ООО Тест', inn: '7707083893', account: '40702810900000012345', bik: '044525225' } } } });
+
     // Заказ демо-покупателя у настоящего поставщика: заказ уходит, резерв возвращается в продажу
     await order(demoBuyer.id, 'test-1', [real.variant.id]);
 
