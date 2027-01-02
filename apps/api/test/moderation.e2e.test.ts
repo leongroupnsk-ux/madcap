@@ -478,6 +478,30 @@ describe('модерация: снятие с витрины и решения �
       expect(await product(old.id)).toMatchObject({ moderationStatus: 'hidden', autoHidden: true });
     });
 
+    it('прежнюю карточку сохраняют в тот же миг, когда одобряют новую: вещи переехали, взаимных блокировок нет', async () => {
+      const deadlocks = async () => {
+        // База отдаёт счётчик не чаще раза в секунду
+        await new Promise((r) => setTimeout(r, 1200));
+        const [row] = await shop.prisma.$queryRaw<{ n: bigint }[]>`SELECT deadlocks AS n FROM pg_stat_database WHERE datname = current_database()`;
+        return Number(row.n);
+      };
+      const before = await deadlocks();
+      for (let round = 1; round <= 8; round++) {
+        const rows = (price: number) => ({ create: ['S', 'M', 'L'].map((size) => ({ sku: `MOVE-${round}-${size}`, size, colorId, price, stock: 5, weightG: 500, lengthMm: 300, widthMm: 250, heightMm: 40 })) });
+        const old = await card(shop.supA.supplierId, { moderationStatus: 'published', photos: 0, media: photos(3, true), variants: rows(300000) });
+        const next = await card(shop.supA.supplierId, { variants: rows(310000) });
+        await shop.prisma.productVariant.updateMany({ where: { productId: old.id }, data: { movedToId: next.id } });
+        const body = await form(old.id);
+        body.variants = body.variants.map((v: object) => ({ ...v, price: 3500 }));
+        const [done, saved] = await Promise.all([batch({ decision: 'approve', items: await items([next.id]) }), shop.supA.agent.put(`/api/supplier/products/${old.id}`).set('Origin', ORIGIN).send(body)]);
+        expect(done, `попытка ${round}`).toMatchObject({ done: 1 });
+        // Сохранили раньше — записано; позже — вещей здесь уже нет, и об этом сказано
+        expect([200, 409], saved.body.message).toContain(saved.status);
+        expect([(await product(old.id)).variants.length, (await product(old.id)).moderationStatus, (await product(next.id)).variants.length]).toEqual([0, 'hidden', 3]);
+      }
+      expect((await deadlocks()) - before).toBe(0);
+    });
+
     it('правки пачкой: одобрить и отклонить, сводка с названиями; отклонённая не трогает витрину', async () => {
       const made = [];
       for (const n of [1, 2, 3, 4]) {

@@ -51,6 +51,9 @@ export async function mergeVariants(tx: Tx, from: string, into: string, sold?: s
 
 /** Новая карточка вышла на витрину — вещи, которые её ждали в прежней, переходят в неё. Описание вещи — новое, остаток и резерв — прежние */
 export async function settleMoves(tx: Tx, productId: string) {
+  // Сначала карточки, потом вещи — как при сохранении карточки и в импорте: прежнюю могли бы сохранять в этот же миг, и каждый ждал бы другого
+  await tx.$queryRaw`SELECT id FROM products WHERE id IN (SELECT "productId" FROM product_variants WHERE "movedToId" = ${productId}::uuid) ORDER BY id FOR NO KEY UPDATE`;
+  await tx.$queryRaw`SELECT id FROM product_variants WHERE "movedToId" = ${productId}::uuid OR "productId" = ${productId}::uuid ORDER BY id FOR NO KEY UPDATE`;
   // Импорт мог отметить вещь, когда она уже переехала: ждать ей нечего
   await tx.productVariant.updateMany({ where: { movedToId: productId, productId }, data: { movedToId: null } });
   const waiting = await tx.productVariant.findMany({ where: { movedToId: productId }, orderBy: { id: 'asc' } });

@@ -616,7 +616,7 @@ export class ImportService implements OnModuleInit {
         const { v, status, wait } = await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
           // Под замком обеих карточек и по свежим строкам: пока шла запись, публикация могла сама перенести или слить эту вещь
           const cards = await tx.$queryRaw<{ id: string; status: string }[]>`SELECT id::text, "moderationStatus"::text AS status FROM products WHERE id IN (${from.id}::uuid, ${id}::uuid) ORDER BY id FOR NO KEY UPDATE`;
-          // Кабинет, сохраняя варианты, запирает только их: дождёмся его и прочтём то, что он записал
+          // Заказ и отгрузка запирают только вещи: дождёмся их и прочтём то, что они записали
           await tx.$queryRaw`SELECT id FROM product_variants WHERE "productId" IN (${from.id}::uuid, ${id}::uuid) AND sku = ${sku} ORDER BY id FOR UPDATE`;
           const rows = await tx.productVariant.findMany({ where: { productId: { in: [from.id, id] }, sku } });
           const [there, here] = [from.id, id].map((card) => ({ row: rows.find((r) => r.productId === card), status: cards.find((c) => c.id === card)?.status ?? '' }));
@@ -675,7 +675,7 @@ export class ImportService implements OnModuleInit {
     if (waiting.length) {
       const { id } = product;
       await retryDeadlock(() => this.prisma.$transaction(async (tx) => {
-        await tx.$queryRaw`SELECT id FROM products WHERE id = ${id}::uuid FOR NO KEY UPDATE`;
+        await tx.$queryRaw`SELECT id FROM products WHERE id = ${id}::uuid OR id IN (SELECT "productId" FROM product_variants WHERE id = ANY(${waiting}::uuid[])) ORDER BY id FOR NO KEY UPDATE`;
         if (!(await tx.product.count({ where: { id, moderationStatus: { in: ['published', 'hidden'] } } }))) return;
         await tx.productVariant.updateMany({ where: { id: { in: waiting }, productId: { not: id } }, data: { movedToId: id } });
         await settleMoves(tx, id);

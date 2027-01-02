@@ -1,3 +1,4 @@
+import type { IncomingMessage } from 'node:http';
 import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
@@ -15,8 +16,11 @@ export function setupApp(app: INestApplication): void {
   // сайта и API наружу не опубликованы.
   express.set('trust proxy', 'loopback, uniquelocal');
   express.disable('x-powered-by');
-  // Обычных 100 КБ не хватает карточке с двумя сотнями вариантов: форма присылает и то, что в ней было, и то, что стало
-  express.useBodyParser('json', { limit: '1mb' });
+  // Обычных 100 КБ не хватает карточке с двумя сотнями вариантов: форма присылает и то, что в ней было, и то, что стало.
+  // Остальным адресам предел прежний
+  const card = (req: IncomingMessage) => /^\/api\/supplier\/products(\/|$)/.test(req.url ?? '') && /^application\/json\b/i.test(req.headers['content-type'] ?? '');
+  express.useBodyParser('json', { limit: '1mb', type: card });
+  express.useBodyParser('json');
   // Нулевой байт в адресе PostgreSQL не принимает, и запрос заканчивался ответом 500 и сообщением о сбое
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (/%00/.test(req.url)) res.status(400).json({ statusCode: 400, message: 'Некорректный адрес запроса' });
