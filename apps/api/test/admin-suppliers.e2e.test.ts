@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { PromotionsService } from '../src/promotions/promotions.service';
 import { OrdersService } from '../src/orders/orders.service';
 import type { FakePaymentsProvider } from '../src/payments/fake.provider';
-import { ORIGIN, PASSWORD, agent, bootApp, mails, makeUser, tokenFrom, type Agent } from './helpers';
+import { ORIGIN, PASSWORD, agent, bootApp, mails, makeUser, tokenFrom, type Agent, withCode } from './helpers';
 import { DAY, HOUR, KAZAN, makeShop, type Shop } from './shop';
 
 describe('поставщики в админке: список, карточка, статус, условия, реквизиты', () => {
@@ -374,34 +374,39 @@ describe('поставщики в админке: список, карточка
     expect((await supplier()).inn).toBe('7707083893');
   });
 
-  it('смена реквизитов выплат: письмо всем владельцам без полного счёта; подключить можно только то, что проверили', async () => {
-    const second = await t.prisma.user.create({ data: { email: 'second@sup.ru', passwordHash: '-', role: 'supplier_staff', emailVerifiedAt: new Date() } });
-    await t.prisma.supplierMember.create({ data: { supplierId: t.supA.supplierId, userId: second.id, role: 'owner' } });
-    const details = (account: string, inn = '7707083893') => put(t.supA.agent, '/api/supplier/payouts/details', { legalName: 'ООО Тест', inn, account, bik: '044525225' });
-    expect((await details('40702810900000012345', '7707083894')).body.errors.inn).toMatch(/Проверьте ИНН/);
-    const from = mails(app).length;
-    await details('40702810900000012345').expect(200);
-    for (const to of ['a@sup.ru', 'second@sup.ru']) {
-      const [letter, ...more] = t.mailsTo(to, from);
-      expect(more).toEqual([]);
-      expect(letter!.subject).toMatch(/^Изменены реквизиты выплат/);
-      expect(letter!.text).toContain('•••• 2345');
-      expect(letter!.text).toContain('товары скрыты с витрины');
-      expect(letter!.text).not.toContain('40702810900000012345');
-    }
-    expect(await t.notices()).toContain('Изменены реквизиты выплат');
+  it('реквизиты выплат в карточке: заявка рядом с действующим счётом, решение и история — словами; без заявки можно внести ID вручную', async () => {
+    const proof = await withCode(app, 'a@sup.ru');
+    await t.prisma.supplier.update({ where: { id: t.supA.supplierId }, data: { payoutLegalName: 'ООО Тест', payoutInn: '7707083893', payoutAccount: '40702810900000012345', payoutBik: '044525225' } });
+    const send = (account: string) => put(t.supA.agent, '/api/supplier/payouts/details', { legalName: 'ООО Тест', inn: '7707083893', account, bik: '044525225', ...proof() }).expect(200);
+    const decide = (path: string, body: object) => post(owner, `/api/admin/payouts/${path}`, body);
+    await send('40702810900000066666');
+    await send('40702810900000077777');
+    const { payout, ...rest } = await card();
+    expect(rest).toMatchObject({ payoutStatus: 'active', hiddenByPayouts: false });
+    expect(payout).toMatchObject({ accountId: 'acc-0', details: { account: '•••• 2345' }, request: { account: '•••• 7777', author: 'a@sup.ru' } });
+    expect((await decide(`${t.supA.supplierId}/activate`, { accountId: 'acc-new' })).body.message).toBe('Поставщик прислал реквизиты. Сначала примите решение по его заявке.');
+    await decide(`requests/${payout.request.id}/approve`, { accountId: 'acc-new' }).expect(200);
+    await send('40702810900000088888');
+    await decide(`requests/${(await card()).payout.request.id}/reject`, { reason: 'Счёт чужой организации' }).expect(200);
+    const last = (await send('40702810900000099999')).body.request;
+    await post(t.supA.agent, `/api/supplier/payouts/requests/${last.id}/withdraw`).expect(200);
+    await decide(`${t.supA.supplierId}/activate`, { accountId: 'acc-2' }).expect(200);
 
-    const { requestedAt } = (await card()).payout;
-    const activate = (body: object, id = t.supA.supplierId) => post(owner, `/api/admin/payouts/${id}/activate`, body);
-    await details('40702810900000099999').expect(200);
-    const late = await activate({ accountId: 'acc-new', requestedAt });
-    expect(late.status).toBe(409);
-    expect(await supplier()).toMatchObject({ payoutStatus: 'in_review', yookassaAccountId: 'acc-0' });
-    await activate({ accountId: 'acc-new', requestedAt: (await card()).payout.requestedAt }).expect(200);
     const c = await card();
-    expect(c).toMatchObject({ payoutStatus: 'active', hiddenByPayouts: false, payout: { accountId: 'acc-new' } });
-    expect(c.history[0]).toMatchObject({ title: 'Выплаты подключены', text: 'ID получателя ЮKassa: acc-0 → acc-new' });
-    expect((await activate({ accountId: 'acc-new' }, randomUUID())).status).toBe(404);
+    expect(c.payout).toMatchObject({ accountId: 'acc-2', details: { account: '•••• 7777' }, request: null });
+    const line = (account: string) => `ИНН 7707083893, счёт •••• ${account}, БИК 044525225`;
+    expect(c.history.map((h: { title: string; text: string }) => [h.title, h.text])).toEqual([
+      ['Выплаты подключены', 'ID получателя ЮKassa: acc-new → acc-2'],
+      ['Поставщик отозвал заявку на реквизиты', line('9999')],
+      ['Поставщик прислал реквизиты выплат', line('9999')],
+      ['Реквизиты выплат отклонены', `${line('8888')}. Причина: Счёт чужой организации`],
+      ['Поставщик прислал реквизиты выплат', line('8888')],
+      ['Реквизиты выплат одобрены', `${line('7777')}. ID получателя ЮKassa: acc-0 → acc-new`],
+      ['Поставщик прислал реквизиты выплат', `${line('7777')}. Вместо заявки на счёт •••• 6666`],
+      ['Поставщик прислал реквизиты выплат', line('6666')],
+      ['Заявка одобрена, кабинет открыт', null],
+    ]);
+    expect((await decide(`${randomUUID()}/activate`, { accountId: 'acc-new' })).status).toBe(404);
   });
 
   // ─── список и связи ──────────────────────────────────────────────────
@@ -430,7 +435,7 @@ describe('поставщики в админке: список, карточка
     expect(await names('?filter=attention')).toEqual(['ООО b@sup.ru']);
 
     await status(owner, 'active', 'paused').expect(200);
-    await t.prisma.supplier.update({ where: { id: t.supB.supplierId }, data: { payoutStatus: 'in_review' } });
+    await t.prisma.supplier.update({ where: { id: t.supB.supplierId }, data: { payoutRequests: { create: { legalName: 'ООО Б', inn: '7736050003', account: '40702810900000012345', bik: '044525225' } } } });
     expect(await names('?filter=paused')).toEqual(['ООО a@sup.ru']);
     expect(await names('?filter=active')).toEqual(['ООО b@sup.ru']);
     expect(await names('?filter=blocked')).toEqual([]);

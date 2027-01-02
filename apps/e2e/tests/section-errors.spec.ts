@@ -101,7 +101,7 @@ test('нет записи, прав или неверный адрес: сооб
 
 test('выплаты: под новыми датами нет строк прежнего периода, повтор загружает новые, опоздавший ответ их не заменяет', async ({ page }) => {
   const row = (number: string, amountGoods: number) => ({ id: number, kind: 'sale', number, shipmentId: NOBODY, amountGoods, commission: amountGoods / 10, transferred: amountGoods * 0.9, createdAt: '2026-12-10T09:00:00Z', baseBp: 1000, method: 'split' });
-  const answer = (...items: object[]) => ({ payoutStatus: 'active', accountId: 'demo', commissionBp: 1000, monthTransferred: 0, details: null, items });
+  const answer = (...items: object[]) => ({ payoutStatus: 'active', accountId: 'demo', commissionBp: 1000, monthTransferred: 0, details: null, request: null, rejected: null, codeOn: true, items });
   let broken = false;
   await page.route('**/api/supplier/payouts?*', async (r) => {
     const to = new URL(r.request().url()).searchParams.get('to');
@@ -139,10 +139,10 @@ test('выплаты: под новыми датами нет строк пре�
   await page.route('**/api/supplier/payouts/details', (r) => r.fulfill({ status: 500, json: { statusCode: 500, message: BROKEN } }));
   await page.getByRole('button', { name: 'Заполнить →' }).click();
   const dialog = page.getByRole('dialog', { name: 'Реквизиты получателя' });
-  await dialog.getByLabel('Юрлицо').fill('ООО «Тест»');
-  await dialog.getByLabel('ИНН').fill('7707083893');
-  await dialog.getByLabel('Расчётный счёт').fill('40702810900000000001');
-  await dialog.getByLabel('БИК').fill('044525225');
+  const fill = async () => {
+    for (const [label, value] of [['Юрлицо', 'ООО «Тест»'], ['ИНН', '7707083893'], ['Расчётный счёт', '40702810900000000001'], ['БИК', '044525225'], ['Пароль', 'ne-vazhno'], ['Код из приложения', '123456']] as const) await dialog.getByLabel(label, { exact: true }).fill(value);
+  };
+  await fill();
   await dialog.getByRole('button', { name: 'Отправить на проверку' }).click();
   await expect(dialog.getByRole('alert').filter({ hasText: BROKEN })).toBeVisible();
 
@@ -171,7 +171,7 @@ test('выплаты: под новыми датами нет строк пре�
 
   await page.getByRole('button', { name: 'Заполнить →' }).click();
   await expect(alert(page, BROKEN)).toHaveCount(0);
-  for (const [label, value] of [['Юрлицо', 'ООО «Тест»'], ['ИНН', '7707083893'], ['Расчётный счёт', '40702810900000000001'], ['БИК', '044525225']] as const) await dialog.getByLabel(label).fill(value);
+  await fill();
   const accept = await details(200);
   await dialog.getByRole('button', { name: 'Отправить на проверку' }).click();
   await page.keyboard.press('Escape');

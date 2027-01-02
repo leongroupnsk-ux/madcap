@@ -40,3 +40,10 @@ export const acceptInviteSchema = z
   .refine((v) => v.password === v.passwordRepeat, { path: ['passwordRepeat'], message: 'Пароли не совпадают' });
 
 export const totpCodeSchema = z.object({ code: z.string().trim().regex(/^\d{6}$/, 'Введите 6 цифр из приложения') });
+
+/** Подтверждение важного действия: пароль и код приходят вместе с самим действием. Приложения показывают код с пробелом — «123 456» */
+export const stepUpSchema = z.object({
+  password: z.string().min(1, 'Введите пароль'),
+  code: z.string().transform((v) => v.replace(/\s/g, '')).pipe(z.string().regex(/^\d{6}$/, 'Введите 6 цифр из приложения')),
+});
+export type StepUpInput = z.infer<typeof stepUpSchema>;

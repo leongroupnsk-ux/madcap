@@ -31,7 +31,7 @@ export class QueuesService {
       db.stylistRequest.count({ where: WAITING.stylist }),
       db.premiumLead.count({ where: WAITING.lead }),
       db.promotionProduct.count({ where: WAITING.promotion }),
-      db.supplier.count({ where: WAITING.requisites }),
+      db.payoutRequest.count({ where: WAITING.requisites }),
     ]);
     return { orders, applications, moderation: products + revisions, content: articles + collections, reviews, stylist, premium, promotions, payouts };
   }

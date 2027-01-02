@@ -1,16 +1,15 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { dateRu, maskAccount, mskMonthStart, mskParts, shipDeadline, type PayoutDetailsInput, type ShipmentRejectInput } from '@aesculap/shared';
+import { dateRu, maskAccount, mskMonthStart, mskParts, shipDeadline, type ShipmentRejectInput } from '@aesculap/shared';
 import { ShipmentStatus, type Prisma, type ReturnRequest, type Supplier, type User } from '@prisma/client';
 import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
 import { StorageService } from '../common/storage.service';
 import { known } from '../common/known';
-import { config } from '../config';
 import { DeliveryService } from '../delivery/delivery.service';
-import { NotificationsService } from '../notifications/notifications.service';
 import { catalogChanged } from '../storefront/catalog-cache';
 import { OrdersService } from './orders.service';
+import { checkedView, requestView } from './payout-view';
 import { OPEN_RETURNS, SEND_BACK_MS, SUPPLIER_TURN, returnView, sendBack, supplierTurn } from './return-view';
 import { ShippingService, entranceLine } from './shipping.service';
 
@@ -31,7 +30,6 @@ export class SupplierOrdersService {
     private readonly audit: AuditService,
     private readonly shipping: ShippingService,
     private readonly redis: RedisService,
-    private readonly notifications: NotificationsService,
   ) {}
 
   private async own(supplier: Supplier, id: string) {
@@ -171,7 +169,7 @@ export class SupplierOrdersService {
 
   // ─── выплаты ─────────────────────────────────────────────────────────
 
-  async payouts(supplier: Supplier, q: { from?: string; to?: string }) {
+  async payouts(supplierId: string, user: User, q: { from?: string; to?: string }) {
     const now = new Date();
     const monthStart = mskMonthStart(mskParts(now).year, mskParts(now).month);
     const day = (v: string) => {
@@ -181,18 +179,23 @@ export class SupplierOrdersService {
     };
     const from = q.from ? day(q.from) : new Date(now.getTime() - 90 * 86400000);
     const to = q.to ? new Date(day(q.to).getTime() + 86400000) : new Date(now.getTime() + 60000);
-    const [rows, month] = await Promise.all([
-      this.prisma.payout.findMany({ where: { supplierId: supplier.id, createdAt: { gte: from, lt: to } }, include: { shipment: { include: { order: true } }, registry: true }, orderBy: { createdAt: 'desc' }, take: 500 }),
-      this.prisma.payout.aggregate({ where: { supplierId: supplier.id, createdAt: { gte: monthStart } }, _sum: { transferred: true } }),
+    const [supplier, last, rows, month] = await Promise.all([
+      this.prisma.supplier.findUniqueOrThrow({ where: { id: supplierId } }),
+      this.prisma.payoutRequest.findFirst({ where: { supplierId }, include: { createdBy: { select: { email: true } } }, orderBy: { createdAt: 'desc' } }),
+      this.prisma.payout.findMany({ where: { supplierId, createdAt: { gte: from, lt: to } }, include: { shipment: { include: { order: true } }, registry: true }, orderBy: { createdAt: 'desc' }, take: 500 }),
+      this.prisma.payout.aggregate({ where: { supplierId, createdAt: { gte: monthStart } }, _sum: { transferred: true } }),
     ]);
     return {
       payoutStatus: supplier.payoutStatus,
       accountId: supplier.yookassaAccountId,
       commissionBp: supplier.commissionBp,
       monthTransferred: month._sum.transferred ?? 0,
-      details: supplier.payoutLegalName
-        ? { legalName: supplier.payoutLegalName, inn: supplier.payoutInn, account: maskAccount(supplier.payoutAccount), bik: supplier.payoutBik, requestedAt: supplier.payoutRequestedAt }
-        : null,
+      details: checkedView(supplier),
+      request: last?.status === 'pending' ? requestView(last) : null,
+      /** Последнюю заявку не приняли: почему — видно, пока не пришлют следующую */
+      rejected: last?.status === 'rejected' ? { account: maskAccount(last.account)!, at: last.decidedAt, reason: last.reason } : null,
+      /** Без кода входа реквизиты не отправить */
+      codeOn: Boolean(user.totpEnabledAt),
       items: rows.map((p) => ({
         id: p.id, kind: p.kind, number: `${p.shipment.order.number}-${p.shipment.no}`, shipmentId: p.shipmentId,
         amountGoods: p.amountGoods, commission: p.commission, transferred: p.transferred, createdAt: p.createdAt, baseBp: p.shipment.commissionBp,
@@ -219,25 +222,6 @@ export class SupplierOrdersService {
       ['Итого', '', '', rub(rows.reduce((s, p) => s + p.amountGoods, 0)), rub(rows.reduce((s, p) => s + p.commission, 0)), rub(rows.reduce((s, p) => s + p.transferred, 0))].join(';'),
     ];
     return { csv: `﻿${lines.join('\r\n')}\r\n`, name: `otchet-agenta-${month}.csv` };
-  }
-
-  /** Новые реквизиты = повторная проверка в ЮKassa: выплаты на паузе до подтверждения (ТЗ §7.8). */
-  async setDetails(supplier: Supplier, input: PayoutDetailsInput, actor: User) {
-    await this.prisma.supplier.update({
-      where: { id: supplier.id },
-      data: { payoutLegalName: input.legalName, payoutInn: input.inn, payoutAccount: input.account, payoutBik: input.bik, payoutRequestedAt: new Date(), payoutStatus: 'in_review' },
-    });
-    const account = maskAccount(input.account);
-    await this.audit.log(actor.id, 'supplier.payout_details', 'supplier', supplier.id, { inn: input.inn, bik: input.bik, account });
-    // О новых реквизитах узнают все владельцы кабинета, а не только тот, кто их сохранил
-    const effects = `Пока мы их проверяем, выплаты на этот счёт не идут${config.storefrontRequirePayouts ? ', а товары скрыты с витрины' : ''}.`;
-    await this.notifications.tellOwners(
-      supplier.id,
-      'supplier.payout_details_changed',
-      { 'supplier.name': supplier.legalName, account, effects },
-      { title: 'Изменены реквизиты выплат', body: `Счёт ${account}. ${effects} Если это сделали не вы, смените пароль и напишите в поддержку.`, link: '/supplier/payouts' },
-    );
-    return this.payouts(await this.prisma.supplier.findUniqueOrThrow({ where: { id: supplier.id } }), {});
   }
 
   /** Плитки дашборда по заказам */

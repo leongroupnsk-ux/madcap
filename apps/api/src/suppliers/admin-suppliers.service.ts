@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  SUPPLIER_STATUS_LABEL, canAccess, dateTimeRu, maskAccount, type SupplierRequisitesInput, type SupplierStatusInput, type SupplierTermsInput,
+  SUPPLIER_STATUS_LABEL, canAccess, dateTimeRu, type SupplierRequisitesInput, type SupplierStatusInput, type SupplierTermsInput,
 } from '@aesculap/shared';
 import { Prisma, type ShipmentStatus, type Supplier, type User } from '@prisma/client';
 import { accessOpen } from '../auth/access';
@@ -12,6 +12,7 @@ import { RateLimitService } from '../common/rate-limit.service';
 import { WAITING } from '../common/waiting';
 import { config } from '../config';
 import { NotificationsService } from '../notifications/notifications.service';
+import { PENDING_REQUEST, checkedView, reviewView } from '../orders/payout-view';
 import { OPEN_RETURNS, SEND_BACK_MS, SUPPLIER_TURN, overdueWhere, sendBack } from '../orders/return-view';
 import { visibleWhere } from '../storefront/catalog.service';
 import { HISTORY_ACTIONS, historyLine, termsChanges, type RequisitesField } from './supplier-history';
@@ -71,9 +72,10 @@ export class AdminSuppliersService {
   async list({ q, filter }: { q?: string; filter?: string }) {
     const now = new Date();
     const and: Prisma.SupplierWhereInput[] = [];
+    const requisites = { payoutRequests: { some: WAITING.requisites } };
     if (filter === 'active' || filter === 'paused' || filter === 'blocked') and.push({ status: filter });
-    else if (filter === 'in_review') and.push(WAITING.requisites);
-    else if (filter === 'attention') and.push({ OR: [WAITING.requisites, { shipments: { some: overdueWhere(now) } }, { shipments: { some: { returns: { some: SUPPLIER_TURN } } } }] });
+    else if (filter === 'in_review') and.push(requisites);
+    else if (filter === 'attention') and.push({ OR: [requisites, { shipments: { some: overdueWhere(now) } }, { shipments: { some: { returns: { some: SUPPLIER_TURN } } } }] });
     const term = q?.trim();
     if (term) {
       const like = { contains: term, mode: 'insensitive' as const };
@@ -88,13 +90,13 @@ export class AdminSuppliersService {
         ],
       });
     }
-    const rows = await this.prisma.supplier.findMany({ where: { AND: and }, orderBy: { legalName: 'asc' }, take: LIST + 1 });
+    const rows = await this.prisma.supplier.findMany({ where: { AND: and }, include: { payoutRequests: { where: WAITING.requisites, select: { id: true } } }, orderBy: { legalName: 'asc' }, take: LIST + 1 });
     const shown = rows.slice(0, LIST);
     const count = await this.counters(shown.map((s) => s.id), now);
     const items = shown.map((s) => ({
-      id: s.id, legalName: s.legalName, inn: s.inn, status: s.status, payoutStatus: s.payoutStatus, commissionBp: s.commissionBp, vatCode: s.vatCode, ...count(s.id),
+      id: s.id, legalName: s.legalName, inn: s.inn, status: s.status, payoutStatus: s.payoutStatus, requisites: s.payoutRequests.length > 0, commissionBp: s.commissionBp, vatCode: s.vatCode, ...count(s.id),
     }));
-    const urgent = (s: (typeof items)[number]) => s.overdue > 0 || s.returns > 0 || (s.payoutStatus === 'in_review' && s.status !== 'blocked');
+    const urgent = (s: (typeof items)[number]) => s.overdue > 0 || s.returns > 0 || s.requisites;
     return { items: [...items.filter(urgent), ...items.filter((s) => !urgent(s))], more: rows.length > LIST };
   }
 
@@ -132,6 +134,7 @@ export class AdminSuppliersService {
       include: {
         members: { orderBy: { role: 'asc' }, include: { user: { include: { tokens: { where: { type: 'supplier_invite' }, orderBy: { createdAt: 'desc' }, take: 1 } } } } },
         application: { select: { id: true, createdAt: true } },
+        payoutRequests: PENDING_REQUEST,
         feedSchedule: true,
         _count: { select: { shipments: true, apiKeys: { where: { revokedAt: null } } } },
       },
@@ -160,8 +163,7 @@ export class AdminSuppliersService {
       warehouse: { address: s.warehouseAddress ?? '', cityCode: s.cdekCityCode, shipDays: s.shipDays, shipmentPoint: s.cdekShipmentPoint ?? '', returnAddress: s.returnAddress ?? '' },
       counters: count(id),
       payout: sales && {
-        accountId: s.yookassaAccountId, requestedAt: s.payoutRequestedAt,
-        details: s.payoutLegalName ? { legalName: s.payoutLegalName, inn: s.payoutInn, bik: s.payoutBik, account: maskAccount(s.payoutAccount) } : null,
+        accountId: s.yookassaAccountId, requestedAt: s.payoutRequestedAt, details: checkedView(s), request: reviewView(s),
         month: { goods: sales._sum.amountGoods ?? 0, commission: sales._sum.commission ?? 0, transferred: sales._sum.transferred ?? 0 },
       },
       members: s.members.map(({ role, user: u }) => ({

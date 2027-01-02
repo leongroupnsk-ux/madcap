@@ -1,13 +1,17 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { UNDELIVERED_SHIPMENT, formatRub, maskAccount } from '@aesculap/shared';
-import type { Prisma, ShipmentStatus, Supplier, User } from '@prisma/client';
+import { UNDELIVERED_SHIPMENT, formatRub } from '@aesculap/shared';
+import type { PayoutRegistry, Prisma, ShipmentStatus, Supplier, User } from '@prisma/client';
 import { AlertService } from '../common/alert.service';
 import { AuditService } from '../common/audit.service';
 import { PrismaService } from '../common/prisma.service';
 import { SettingsService } from '../common/settings.service';
+import { checkedView } from './payout-view';
 import { partialOpenWhere } from './return-view';
 
-/** Почему поставщику сейчас не платим. Новые реквизиты — только после проверки: перевод не на тот счёт обратно не вернуть */
+/**
+ * Почему поставщику сейчас не платим. Перевод не на тот счёт обратно не вернуть, поэтому без проверенного — никак. Заявка на новый
+ * счёт выплат не останавливает: пока её проверяют, платим на прежний
+ */
 const payHold = (s: Supplier) =>
   s.status === 'blocked' ? 'Поставщик заблокирован — выплата удержана. Чтобы выплатить, переведите его в «Приостановлен»'
   : s.payoutStatus === 'in_review' ? 'Реквизиты на проверке'
@@ -16,6 +20,11 @@ const payHold = (s: Supplier) =>
 
 /** То же одной строкой — для реестра, который уже собран */
 const heldNote = (suppliers: Supplier[]) => suppliers.flatMap((s) => (payHold(s) ? [`${s.legalName}: ${payHold(s)}`] : [])).join('; ') || null;
+
+/** Кому и на какой счёт — строка файла для банка */
+type Recipient = { legalName: string; inn: string; bik: string; account: string };
+const recipient = (s: Supplier): Recipient => ({ legalName: s.payoutLegalName ?? s.legalName, inn: s.payoutInn ?? s.inn, bik: s.payoutBik ?? '', account: s.payoutAccount ?? '' });
+const sentTo = (r: PayoutRegistry) => r.sentTo as Record<string, Recipient> | null;
 
 /**
  * Аварийный режим выплат (ТЗ §8): когда сплит ЮKassa недоступен, оплату принимает платформа,
@@ -66,7 +75,7 @@ export class PayoutRegistryService {
       const problem = g.amount <= 0 ? 'Итог не положительный — зачтётся в следующих продажах' : payHold(g.supplier);
       return {
         supplierId: g.supplier.id, legalName: g.supplier.legalName, inn: g.supplier.inn, rows: g.ids.length, amount: g.amount, problem, ids: g.ids,
-        details: g.supplier.payoutAccount ? { legalName: g.supplier.payoutLegalName, bik: g.supplier.payoutBik, account: maskAccount(g.supplier.payoutAccount) } : null,
+        details: checkedView(g.supplier),
       };
     });
     return { suppliers, waiting: { rows: waiting._count, amount: waiting._sum.transferred ?? 0 } };
@@ -79,10 +88,26 @@ export class PayoutRegistryService {
     const p = await this.pending();
     // Реестр собрали раньше, чем поставщика заблокировали или он сменил счёт
     const unpaid = await this.prisma.payout.findMany({ where: { registry: { paidAt: null } }, distinct: ['registryId', 'supplierId'], select: { registryId: true, supplier: true } });
+    const changing = new Set((await this.prisma.payoutRequest.findMany({ where: { status: 'pending', supplier: { payoutAccount: { not: null } } }, select: { supplierId: true } })).map((r) => r.supplierId));
     return {
       mode: { mode: mode.mode ?? 'split', reason: mode.reason ?? null, since: mode.since ?? null },
-      pending: { ...p, suppliers: p.suppliers.map(({ ids: _ids, ...s }) => s) },
-      registries: registries.map((r) => ({ id: r.id, number: r.number, total: r.total, rows: r._count.payouts, createdAt: r.createdAt, paidAt: r.paidAt, problem: heldNote(unpaid.filter((x) => x.registryId === r.id).map((x) => x.supplier)) })),
+      pending: { ...p, suppliers: p.suppliers.map(({ ids: _ids, ...s }) => ({ ...s, note: !s.problem && changing.has(s.supplierId) ? 'Реквизиты меняются: пока платим на прежний счёт' : null })) },
+      registries: registries.map((r) => {
+        const suppliers = unpaid.filter((x) => x.registryId === r.id).map((x) => x.supplier);
+        const names = (is: (s: Supplier) => unknown) => suppliers.filter(is).map((s) => s.legalName).join(', ');
+        const moved = names((s) => {
+          const [was, now] = [sentTo(r)?.[s.id], recipient(s)];
+          return was && (Object.keys(now) as (keyof Recipient)[]).some((k) => was[k] !== now[k]);
+        });
+        const waits = names((s) => changing.has(s.id));
+        return {
+          id: r.id, number: r.number, total: r.total, rows: r._count.payouts, createdAt: r.createdAt, paidAt: r.paidAt, problem: heldNote(suppliers),
+          notes: [
+            ...(moved ? [`Реквизиты сменились после того, как файл скачали: ${moved}. Если платёжки ещё не ушли в банк, скачайте файл заново.`] : []),
+            ...(waits ? [`Реквизиты меняются, пока платим на прежний счёт: ${waits}.`] : []),
+          ],
+        };
+      }),
     };
   }
 
@@ -122,7 +147,10 @@ export class PayoutRegistryService {
     return r;
   }
 
-  /** CSV для загрузки платёжных поручений в банк (разделитель «;», UTF-8 с BOM) */
+  /**
+   * CSV для загрузки платёжных поручений в банк (разделитель «;», UTF-8 с BOM). Счёт — проверенный на минуту скачивания; у
+   * оплаченного реестра — тот, что был в последнем файле: деньги ушли на него, что бы поставщик ни сменил потом
+   */
   async csv(id: string, admin: User) {
     const r = await this.registry(id);
     const by = new Map<string, { s: (typeof r.payouts)[number]['supplier']; amount: number; shipments: string[] }>();
@@ -136,14 +164,16 @@ export class PayoutRegistryService {
     if (held) throw new ConflictException({ message: `${held}. Если платёжки ещё не ушли в банк, отмените реестр и сформируйте заново: остальные поставщики войдут в новый.` });
     const rub = (k: number) => (k / 100).toFixed(2).replace('.', ',');
     const cell = (v: string) => (/[;"\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+    const to = Object.fromEntries([...by].map(([id, g]) => [id, (r.paidAt && sentTo(r)?.[id]) || recipient(g.s)]));
     const lines = [
       'N;Получатель;ИНН;БИК;Счёт;Сумма;Назначение платежа',
-      ...[...by.values()].map((g, i) =>
-        [String(i + 1), g.s.payoutLegalName ?? g.s.legalName, g.s.payoutInn ?? g.s.inn, g.s.payoutBik ?? '', g.s.payoutAccount ?? '', rub(g.amount), `Перечисление по агентскому договору, реестр ${r.number}, отправления ${[...new Set(g.shipments)].join(', ')}. Без НДС`]
+      ...[...by].map(([id, g], i) =>
+        [String(i + 1), to[id]!.legalName, to[id]!.inn, to[id]!.bik, to[id]!.account, rub(g.amount), `Перечисление по агентскому договору, реестр ${r.number}, отправления ${[...new Set(g.shipments)].join(', ')}. Без НДС`]
           .map(cell)
           .join(';'),
       ),
     ];
+    await this.prisma.payoutRegistry.updateMany({ where: { id, paidAt: null }, data: { sentTo: to } });
     // Выгрузка содержит полные номера счетов — фиксируем, кто скачал
     await this.audit.log(admin.id, 'payouts.registry.export', 'payout_registry', r.id, { number: r.number });
     return { csv: `﻿${lines.join('\r\n')}\r\n`, name: `reestr-vyplat-${r.number}.csv` };

@@ -7,6 +7,7 @@ import { AdminOrdersController } from './admin-orders.controller';
 import { AdminOrdersService } from './admin-orders.service';
 import { CartService } from './cart.service';
 import { OrdersController } from './orders.controller';
+import { PayoutDetailsService } from './payout-details.service';
 import { PayoutRegistryService } from './payout-registry.service';
 import { OrderSupportService } from './order-support.service';
 import { OrdersService } from './orders.service';
@@ -21,7 +22,7 @@ import { SupplierPrintService } from './supplier-print.service';
 @Module({
   imports: [AuthModule, DeliveryModule, PaymentsModule],
   controllers: [OrdersController, SupplierOrdersController, AdminPayoutsController, AdminOrdersController],
-  providers: [CartService, RefundsService, ShipmentNewsService, ShippingService, OrdersService, ReturnsService, SupplierOrdersService, AdminOrdersService, OrderSupportService, PayoutRegistryService, SupplierPrintService],
+  providers: [CartService, RefundsService, ShipmentNewsService, ShippingService, OrdersService, ReturnsService, SupplierOrdersService, AdminOrdersService, OrderSupportService, PayoutDetailsService, PayoutRegistryService, SupplierPrintService],
   exports: [OrdersService, SupplierOrdersService, CartService],
 })
 export class OrdersModule implements OnApplicationBootstrap {

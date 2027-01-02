@@ -16,7 +16,7 @@ export const WAITING = {
   stylist: { status: 'open' },
   promotion: { status: 'pending' },
   /** Заблокированному выплаты не подключают: вернут доступ — он снова в очереди */
-  requisites: { payoutStatus: 'in_review', status: { not: 'blocked' } },
+  requisites: { status: 'pending', supplier: { status: { not: 'blocked' } } },
   /** Новая заявка с двумя непрочитанными сообщениями ждёт один раз, а не три */
   lead: { OR: [{ status: 'new' }, { messages: { some: UNREAD } }] },
   leadMessage: UNREAD,
@@ -28,7 +28,7 @@ export const WAITING = {
   review: Prisma.ReviewWhereInput;
   stylist: Prisma.StylistRequestWhereInput;
   promotion: Prisma.PromotionProductWhereInput;
-  requisites: Prisma.SupplierWhereInput;
+  requisites: Prisma.PayoutRequestWhereInput;
   lead: Prisma.PremiumLeadWhereInput;
   leadMessage: Prisma.PremiumLeadMessageWhereInput;
 };

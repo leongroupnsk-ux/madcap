@@ -13,7 +13,7 @@ import { config } from '../src/config';
 import { StaffSignalsService } from '../src/notifications/staff-signals.service';
 import { OrdersService } from '../src/orders/orders.service';
 import { ReturnsService } from '../src/orders/returns.service';
-import { ORIGIN, agent, bootApp, mails, makeSupplier, makeUser, resetDb, type Agent } from './helpers';
+import { ORIGIN, agent, bootApp, mails, makeSupplier, makeUser, resetDb, type Agent, withCode } from './helpers';
 import { DAY, makeShop } from './shop';
 
 const SEC = 1000;
@@ -239,25 +239,29 @@ describe('сигналы сотрудникам', () => {
   describe('реквизиты и вопросы стилисту', () => {
     const details = { legalName: 'ООО Тест', inn: '7707083893', account: '40702810900000012345', bik: '044525225' };
 
-    it('смена реквизитов: письмо с просьбой позвонить поставщику, без счёта, БИК и ИНН; каждая новая смена — новое письмо', async () => {
+    it('реквизиты на проверке: письмо с просьбой позвонить поставщику, без счёта, БИК и ИНН; каждая новая заявка — новое письмо', async () => {
       const admin = await makeUser(app, 'admin@example.ru', 'admin');
       const s = await makeSupplier(app, admin, 'a@sup.ru', '7707083893');
+      const proof = await withCode(app, 'a@sup.ru');
       await hire('support', 'support');
       await hire('moderator', 'moderator');
       await sweepIn(0);
-      const save = () => s.agent.put('/api/supplier/payouts/details').set('Origin', ORIGIN).send(details).expect(200);
-      await save();
+      const save = async (account: string) => (await s.agent.put('/api/supplier/payouts/details').set('Origin', ORIGIN).send({ ...details, account, ...proof() }).expect(200)).body.request.id as string;
+      const id = await save(details.account);
       let sent = (await letters(() => sweepIn(15 * SEC))).filter((m) => /реквизиты/.test(m.subject));
       expect(names(sent)).toEqual(['admin', 'support']);
       expect(subjects(sent)[0]).toBe('Поставщик прислал реквизиты: ООО a@sup. ru');
-      await prisma.supplier.update({ where: { id: s.supplierId }, data: { yookassaAccountId: 'acc-1', payoutStatus: 'active' } });
-      await save();
-      await prisma.supplier.update({ where: { id: s.supplierId }, data: { payoutRequestedAt: new Date(Date.now() + 20 * SEC) } });
+      expect(sent[0]!.text).toMatch(/выплат нет/);
+      await admin.post(`/api/admin/payouts/requests/${id}/approve`).set('Origin', ORIGIN).send({ accountId: 'acc-1' }).expect(200);
+      const next = await save('40702810900000054321');
+      await prisma.payoutRequest.update({ where: { id: next }, data: { createdAt: new Date(Date.now() + 20 * SEC) } });
       sent = (await letters(() => sweepIn(40 * SEC))).filter((m) => m.to === 'support@staff.ru');
-      expect(subjects(sent)).toEqual(['Поставщик сменил реквизиты: ООО a@sup. ru']);
-      expect(sent[0]!.text).toMatch(/позвоните поставщику по телефону из его карточки/);
+      expect(subjects(sent)).toEqual(['Поставщик меняет реквизиты: ООО a@sup. ru']);
+      expect(sent[0]!.text).toMatch(/до вашего решения платим на прежний счёт/);
+      expect(sent[0]!.text).toMatch(/позвоните поставщику по телефону, который знали раньше/);
+      expect(sent[0]!.text).not.toMatch(/выплат нет|скрыты с витрины/);
       expect(sent[0]!.text).toContain(`${config.webOrigin}/admin/suppliers/${s.supplierId}`);
-      for (const secret of [details.account, details.bik, details.inn, details.account.slice(-4)]) expect(sent[0]!.text).not.toContain(secret);
+      for (const secret of [details.account, details.bik, details.inn, '2345', '4321']) expect(sent[0]!.text).not.toContain(secret);
     });
 
     it('вопрос стилисту получает стилист и владелец, текста вопроса в письме нет', async () => {
@@ -405,7 +409,7 @@ describe('сигналы сотрудникам', () => {
       const buyer = await prisma.user.findUniqueOrThrow({ where: { email: 'buyer@example.ru' } });
       await prisma.review.create({ data: { productId: live, userId: buyer.id, authorName: 'Мария', rating: 5, fit: 'true_to_size', text: 'Мягкая ткань' } });
       await prisma.stylistRequest.create({ data: { userId: buyer.id, question: 'Какой цвет выбрать?', sharePhotos: false } });
-      await prisma.supplier.update({ where: { id: shop.supB.supplierId }, data: { payoutStatus: 'in_review', payoutRequestedAt: new Date() } });
+      await prisma.payoutRequest.create({ data: { supplierId: shop.supB.supplierId, legalName: 'ООО Б', inn: '7736050003', account: '40702810900000012345', bik: '044525225' } });
       const o = await shop.paid();
       await prisma.shipment.update({ where: { id: o.id }, data: { status: 'lost' } });
       const week = { applyFrom: new Date(), applyTo: new Date(Date.now() + DAY), startsAt: new Date(Date.now() + 2 * DAY), endsAt: new Date(Date.now() + 9 * DAY) };
@@ -425,7 +429,7 @@ describe('сигналы сотрудникам', () => {
         reviews: (await get('reviews')).counts.pending,
         stylist: (await get('stylist')).length,
         promotions: (await get('promotions/applications')).length,
-        payouts: (await get('payouts')).filter((s: { payoutStatus: string }) => s.payoutStatus === 'in_review').length,
+        payouts: (await get('payouts')).filter((s: { request: object | null }) => s.request).length,
       });
       expect(all).toEqual({ orders: 1, applications: 1, moderation: 4, content: 1, reviews: 1, stylist: 1, premium: 0, promotions: 1, payouts: 1 });
       expect((await get('dashboard?refresh=1')).queues).toMatchObject({ problemOrders: 1, applications: 1, moderationProducts: 4, moderationContent: 1, moderationReviews: 1, stylist: 1, payouts: 1, promotions: 1 });
