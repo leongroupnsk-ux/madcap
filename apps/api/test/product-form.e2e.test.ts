@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/common/prisma.service';
+import { StorageService } from '../src/common/storage.service';
 import { backfillSizes } from '../src/products/sizes-backfill';
 import { ORIGIN, bootApp, dictionaries, jpeg, makeSupplier, makeUser, resetDb, type Agent } from './helpers';
 
@@ -168,5 +169,194 @@ describe('карточка товара в кабинете', () => {
     await prisma.brand.updateMany({ data: { sizeChart: { clothes: { columns: ['Размер', 'Российский', 'Международный'], rows: [['1', '48-50', 'M']] }, shoes: { columns: [], rows: [] } } } });
     expect((await create({})).body.variants).toMatchObject([{ size: 'M', supplierSize: '48 / рост 170' }]);
     expect((await sup.get('/api/dictionaries')).body.brands[0].clothes.rows).toEqual([['1', '48-50', 'M']]);
+  });
+
+  /** Форма помнит, что ей прислал сервер, и отправляет это вместе со своим списком — как ProductForm */
+  describe('карточка открыта в двух вкладках', () => {
+    type Card = { id: string; variants: { id: string; price: number }[]; media: { id: string; isMain: boolean }[]; revision: { id: string; status: string } | null };
+    type Tab = { card: Card; was: { order: string[]; mainId: string | null; uploaded: string[] } };
+    let id: string;
+    const ids = (c: { media: { id: string }[] }) => c.media.map((m) => m.id);
+    const main = (c: Card) => c.media.find((m) => m.isMain)?.id ?? null;
+    const now = async (): Promise<Card> => (await sup.get(`/api/supplier/products/${id}`).expect(200)).body;
+    const open = async (): Promise<Tab> => {
+      const card = await now();
+      return { card, was: { order: ids(card), mainId: main(card), uploaded: [] } };
+    };
+    const upload = async (tab: Tab, seed: number) => {
+      const res = await sup.post(`/api/supplier/products/${id}/media`).set('Origin', ORIGIN).attach('file', await jpeg(seed), `${seed}.jpg`);
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      const added = ids(res.body).filter((m) => !tab.was.order.includes(m) && !tab.was.uploaded.includes(m));
+      tab.was.uploaded.push(...added);
+      return added.at(-1)!;
+    };
+    const save = async (tab: Tab, media: { order?: string[]; mainId?: string | null } = {}, over: object = {}): Promise<Card> => {
+      const res = await sup.put(`/api/supplier/products/${id}`).set('Origin', ORIGIN).send({ ...base, variants: tab.card.variants, ...over, media: { order: tab.was.order, mainId: tab.was.mainId, ...media, was: tab.was } });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return res.body;
+    };
+    /** Поменяли только цену и остаток */
+    const reprice = (tab: Tab) => save(tab, {}, { variants: tab.card.variants.map((v) => ({ ...v, price: 3990, stock: 7 })) });
+    const repriced = { variants: [{ price: 3990, stock: 7 }] };
+    const stored = async () => Promise.all((await prisma.productMedia.findMany({ where: { productId: id } })).map((m) => app.get(StorageService).exists(m.storageKey)));
+
+    beforeEach(async () => {
+      id = (await create({})).body.id;
+      const tab = await open();
+      for (const seed of [0, 1, 2]) await upload(tab, seed);
+      await save(tab, { order: tab.was.uploaded, mainId: tab.was.uploaded[0] });
+    });
+    const publish = async () => {
+      await submit(id).expect(200);
+      await admin.post(`/api/admin/moderation/products/${id}/approve`).set('Origin', ORIGIN).send({}).expect(204);
+    };
+
+    it('черновик: цена и остаток из одной не трогают фото, порядок и главное из другой', async () => {
+      const [a, b] = [await open(), await open()];
+      const added = await upload(b, 3);
+      const order = [added, ...b.was.order.slice(1)];
+      // Во второй вкладке одно фото убрали, новое поставили первым и главным
+      expect(ids(await save(b, { order, mainId: added }))).toEqual(order);
+      const saved = await reprice(a);
+      expect(saved).toMatchObject(repriced);
+      expect([ids(saved), main(saved)]).toEqual([order, added]);
+      expect(await stored()).toEqual([true, true, true]);
+    });
+
+    it('черновик: в обеих меняли фото — остаётся загруженное в обеих, убранное в любой не возвращается', async () => {
+      const [a, b] = [await open(), await open()];
+      const [first, second, third] = a.was.order;
+      const theirs = await upload(b, 3);
+      await save(b, { order: [first, third, theirs] });
+      const mine = await upload(a, 4);
+      // Ответ на загрузку показал первой вкладке и чужое фото: она его тоже видит
+      expect(a.was.uploaded).toEqual([theirs, mine]);
+      const late = await upload(b, 5);
+      const saved = await save(a, { order: [third, second, mine, theirs], mainId: third });
+      expect([ids(saved), main(saved)]).toEqual([[third, mine, theirs, late], third]);
+      expect(await stored()).toEqual([true, true, true, true]);
+    });
+
+    it('на витрине: правка другой вкладки с новым фото доходит до модератора и покупателей', async () => {
+      await publish();
+      const [a, b] = [await open(), await open()];
+      const [first, second, third] = a.was.order;
+      const added = await upload(b, 3);
+      await save(b, { order: [second, added, third], mainId: second });
+      const saved = await reprice(a);
+      expect(saved).toMatchObject({ ...repriced, revision: { status: 'pending' } });
+      expect([ids(saved), main(saved)]).toEqual([[second, added, third], second]);
+
+      // Теперь фото меняют и в первой: своё применяется, чужое остаётся
+      const again = await save(a, { order: [third, second, first] });
+      expect([ids(again), main(again)]).toEqual([[third, second, added], second]);
+      await admin.post(`/api/admin/moderation/revisions/${again.revision!.id}/approve`).set('Origin', ORIGIN).send({}).expect(204);
+      const live = await prisma.productMedia.findMany({ where: { productId: id }, orderBy: { position: 'asc' } });
+      expect(live.map((m) => [m.id, m.approved, m.isMain])).toEqual([[third, true, false], [second, true, true], [added, true, false]]);
+      expect(await stored()).toEqual([true, true, true]);
+    });
+
+    it('на витрине: загруженное, но ещё не сохранённое в другой вкладке не пропадает и само на модерацию не уходит', async () => {
+      await publish();
+      const [a, b] = [await open(), await open()];
+      const added = await upload(b, 3);
+      expect(await reprice(a)).toMatchObject({ ...repriced, revision: null });
+      expect(ids(await save(b, { order: [...b.was.order, added] }))).toEqual([...b.was.order, added]);
+      expect((await now()).revision).toMatchObject({ status: 'pending' });
+
+      // Загрузили и тут же убрали в той же форме — это её файл, он удаляется
+      const c = await open();
+      const extra = await upload(c, 4);
+      const saved = await save(c, { order: b.was.order });
+      expect([ids(saved), saved.revision]).toEqual([b.was.order, null]);
+      expect(await prisma.productMedia.count({ where: { id: { in: [added, extra] } } })).toBe(0);
+    });
+
+    it('фото, которое загрузили раньше и не сохранили, уходит на модерацию, когда форму с ним сохраняют', async () => {
+      await publish();
+      const added = await upload(await open(), 3);
+      const tab = await open();
+      expect(tab.was.order).toContain(added);
+      const saved = await save(tab);
+      expect(saved.revision).toMatchObject({ status: 'pending' });
+      expect(ids(saved)).toEqual(tab.was.order);
+    });
+
+    describe('варианты и текст', () => {
+      type V = { id?: string; sku: string; size: string; heightRange: string | null; colorId: string; price: number; oldPrice: number | null; stock: number; stockWas?: number; weightG: number };
+      type Full = Card & { title: string; description: string; fabric: string; specialtyIds: string[]; variants: V[] };
+      const look = async () => (await now()) as Full;
+      /** Форма: всё, что показывала, и поверх — что в ней поменяли */
+      const send = (seen: Full, over: Partial<Full> = {}) => {
+        const { media, variants, ...text } = seen;
+        const order = media.map((m) => m.id);
+        return sup.put(`/api/supplier/products/${id}`).set('Origin', ORIGIN).send({
+          ...text, ...over,
+          variants: (over.variants ?? variants).map((v) => ({ ...v, stockWas: variants.find((x) => x.id && x.id === v.id)?.stock ?? null })),
+          media: { order, mainId: main(seen), was: { order, mainId: main(seen), uploaded: [] } },
+          was: { ...text, variants },
+        });
+      };
+      const put = async (seen: Full, over: Partial<Full> = {}): Promise<Full> => {
+        const res = await send(seen, over);
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        return res.body;
+      };
+      const bySku = (c: Full) => Object.fromEntries(c.variants.map((v) => [v.sku, v]));
+      const extra = (c: Full, sku: string, size: string): V => ({ ...c.variants[0], id: undefined, sku, size });
+
+      it('черновик: изменённое в каждой из вкладок складывается', async () => {
+        const [s1, s2] = (await prisma.specialty.findMany({ take: 2 })).concat(await prisma.specialty.create({ data: { name: 'Медсестра', slug: `ms-${randomUUID()}`, groupId: (await prisma.specialtyGroup.findFirstOrThrow()).id } })).slice(-2);
+        const [a, b] = [await look(), await look()];
+        await put(b, { description: 'Новое описание', fabric: 'Хлопок', specialtyIds: [s1.id], variants: [{ ...b.variants[0], price: 5000, oldPrice: 6000, weightG: 700 }, { ...extra(b, 'L-2', 'S'), weightG: 700 }] });
+        const saved = await put(a, { title: 'Костюм «Лайт 2»', specialtyIds: [s2.id], variants: [{ ...a.variants[0], stock: 9 }] });
+        expect(saved).toMatchObject({ title: 'Костюм «Лайт 2»', description: 'Новое описание', fabric: 'Хлопок' });
+        expect([...saved.specialtyIds].sort()).toEqual([s1.id, s2.id].sort());
+        expect(bySku(saved)).toMatchObject({ 'L-1': { price: 5000, oldPrice: 6000, stock: 9, weightG: 700 }, 'L-2': { size: 'S', stock: 3, weightG: 700 } });
+        // Одно и то же поменяли в обеих — верно то, что сохранили последним
+        expect((await put(a, { description: 'Последнее' })).description).toBe('Последнее');
+      });
+
+      it('убранный вариант не возвращается, добавленный не удаляется; изменить убранный нельзя', async () => {
+        const start = await look();
+        const both = await put(start, { variants: [...start.variants, extra(start, 'L-2', 'S')] });
+        const [a, b] = [await look(), await look()];
+        const { 'L-1': one, 'L-2': two } = bySku(both);
+        await put(b, { variants: [two, extra(b, 'L-3', 'M')] });
+        // В первой вкладке L-1 ещё есть, но её в ней не трогали
+        expect(Object.keys(bySku(await put(a, { variants: [one, { ...two, price: 3990 }] }))).sort()).toEqual(['L-2', 'L-3']);
+        const refused = await send(a, { variants: [{ ...one, price: 1000 }, two] });
+        expect([refused.status, refused.body.message]).toEqual([409, 'Варианта L-1 в этой карточке больше нет — обновите страницу']);
+        // Убрали здесь — убирается, чужой остаётся
+        expect(bySku(await put(a, { variants: [] }))).toEqual({ 'L-3': expect.objectContaining({ size: 'M' }) });
+      });
+
+      it('цена и старая цена — пара: скидки, которую никто не назначал, не появляется', async () => {
+        const [a, b] = [await look(), await look()];
+        await put(b, { variants: [{ ...b.variants[0], oldPrice: 4800 }] });
+        expect((await put(a, { variants: [{ ...a.variants[0], price: 5000 }] })).variants).toMatchObject([{ price: 5000, oldPrice: null }]);
+      });
+
+      it('ответ на сохранение потерялся, и его повторили: новый вариант один и тот же', async () => {
+        const a = await look();
+        const change = { variants: [...a.variants, extra(a, 'L-2', 'S')] };
+        const first = bySku(await put(a, change));
+        const again = bySku(await put(a, change));
+        expect(Object.values(again).map((v) => v.id).sort()).toEqual(Object.values(first).map((v) => v.id).sort());
+      });
+
+      it('на витрине: цена из одной вкладки не отменяет правку текста из другой', async () => {
+        await publish();
+        const [a, b] = [await look(), await look()];
+        await put(b, { description: 'Новое описание' });
+        const saved = await put(a, { variants: [{ ...a.variants[0], price: 3990 }] });
+        expect(saved).toMatchObject({ description: 'Новое описание', variants: [{ price: 3990 }], revision: { status: 'pending' } });
+        expect(await put(a, { title: 'Костюм «Лайт 2»' })).toMatchObject({ title: 'Костюм «Лайт 2»', description: 'Новое описание', revision: { status: 'pending' } });
+        expect(await prisma.product.findUniqueOrThrow({ where: { id } })).toMatchObject({ title: 'Костюм «Лайт»', description: 'Лёгкий костюм' });
+        // Вернули как на витрине — проверять модератору нечего
+        const c = await look();
+        expect((await put(c, { title: 'Костюм «Лайт»', description: 'Лёгкий костюм' })).revision).toBeNull();
+      });
+    });
   });
 });

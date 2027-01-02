@@ -161,6 +161,27 @@ export const productTextSchema = z.object({
   premium: z.boolean().optional().default(false),
   specialtyIds: z.array(z.string().uuid()).max(20).default([]),
 });
+export type ProductText = z.infer<typeof productTextSchema>;
+
+/**
+ * Тексты и свойства карточки, открытой в двух вкладках: изменённое в форме — поверх того, что на сервере сейчас. was — что форма показывала.
+ * Специальности — по одной: добавленные в обеих вкладках остаются все
+ */
+export function rebaseText(was: ProductText, mine: ProductText, now: ProductText): ProductText {
+  const pick = <K extends keyof ProductText>(key: K) => (mine[key] === was[key] ? now[key] : mine[key]);
+  return {
+    title: pick('title'),
+    brandId: pick('brandId'),
+    categoryId: pick('categoryId'),
+    gender: pick('gender'),
+    fabric: pick('fabric'),
+    treatment: pick('treatment'),
+    washing: pick('washing'),
+    description: pick('description'),
+    premium: pick('premium'),
+    specialtyIds: [...new Set([...now.specialtyIds.filter((id) => mine.specialtyIds.includes(id) || !was.specialtyIds.includes(id)), ...mine.specialtyIds.filter((id) => !was.specialtyIds.includes(id))])],
+  };
+}
 
 /** Требования к отправке на модерацию (ТЗ §7.3): минимум 3 фото и хотя бы один вариант. */
 export const MIN_PHOTOS = 3;
@@ -170,11 +191,47 @@ export const MAX_VIDEOS = 2;
 export const productMediaOrderSchema = z.object({
   order: z.array(z.string().uuid()).max(MAX_PHOTOS + MAX_VIDEOS),
   mainId: z.string().uuid().nullable(),
+  /**
+   * Что форма получила от сервера: список и главное фото — при открытии, uploaded — с ответами на загрузки. По нему видно, что убрали
+   * в этой форме, а что загрузили в соседней вкладке: чего форма не видела, остаётся, чего в ней не меняли — не меняется
+   */
+  was: z
+    .object({
+      order: z.array(z.string().uuid()).max(500),
+      mainId: z.string().uuid().nullable(),
+      uploaded: z.array(z.string().uuid()).max(500).default([]),
+    })
+    .optional(),
+});
+
+const shownText = z.string().trim();
+const shownSize = z.number().nullable();
+/** Что форма показывала: при открытии или после прошлого сохранения. Чего в ней не меняли, остаётся таким, как на сервере сейчас */
+const productWasSchema = z.object({
+  title: shownText,
+  brandId: z.string(),
+  categoryId: z.string(),
+  gender: productTextSchema.shape.gender,
+  fabric: shownText,
+  treatment: shownText,
+  washing: shownText,
+  description: shownText,
+  premium: z.boolean(),
+  specialtyIds: z.array(z.string()).max(200),
+  variants: z
+    .array(
+      z.object({
+        id: z.string().uuid(), sku: shownText, size: shownText, heightRange: shownText.nullable(), colorId: z.string(),
+        price: z.number(), oldPrice: z.number().nullable(), weightG: shownSize, lengthMm: shownSize, widthMm: shownSize, heightMm: shownSize,
+      }),
+    )
+    .max(1000),
 });
 
 export const productSaveSchema = productTextSchema.extend({
   variants: z.array(variantSchema).max(200),
   media: productMediaOrderSchema,
+  was: productWasSchema.optional(),
 });
 export type ProductSaveInput = z.infer<typeof productSaveSchema>;
 /** requestId — номер новой карточки, который придумала форма: повтор запроса после обрыва связи не создаст второй товар */
