@@ -62,7 +62,7 @@ test('с кодом: заявка ждёт проверки, владелец п
     await page.goto('/supplier/payouts');
     await page.getByRole('button', { name: CHANGE }).click();
     const dialog = page.getByRole('dialog', { name: 'Реквизиты получателя' });
-    for (const [label, value] of [['Юрлицо', 'ООО «Форма Плюс»'], ['ИНН', '7707083893'], ['Расчётный счёт', '40702810900000000001'], ['БИК', '044525225'], ['Код из приложения', '12']] as const) await dialog.getByLabel(label).fill(value);
+    for (const [label, value] of [['Юрлицо', 'ООО «Форма Плюс»'], ['ИНН', '7707083893'], ['Расчётный счёт', '40702810900000000002'], ['БИК', '044525225'], ['Код из приложения', '12']] as const) await dialog.getByLabel(label).fill(value);
     await dialog.getByRole('button', { name: 'Отправить на проверку' }).click();
     await expect(dialog.getByText('Введите пароль')).toBeVisible();
     await expect(dialog.getByText('Введите 6 цифр из приложения')).toBeVisible();
@@ -78,7 +78,7 @@ test('с кодом: заявка ждёт проверки, владелец п
     await dialog.getByLabel('Код из приложения').fill(phoneCode(secret));
     await page.keyboard.press('Enter');
     await expect(dialog).toHaveCount(0);
-    await expect(page.getByText('Новые реквизиты на проверке: счёт •••• 0001.')).toBeVisible();
+    await expect(page.getByText('Новые реквизиты на проверке: счёт •••• 0002.')).toBeVisible();
     await expectNoHorizontalScroll(page);
     await audit(page);
 
@@ -86,7 +86,9 @@ test('с кодом: заявка ждёт проверки, владелец п
     await admin.goto('/admin/payouts');
     await admin.getByRole('button', { name: /^Проверить реквизиты: .*Форма/ }).click();
     const review = admin.getByRole('dialog', { name: 'Проверка реквизитов' });
+    // Рядом: прежний счёт, на который пока платим, и новый
     await expect(review.getByText('•••• 0001')).toBeVisible();
+    await expect(review.getByText('•••• 0002')).toBeVisible();
     await expect(review.getByText(/позвоните поставщику по телефону, который знали до этой заявки/)).toBeVisible();
     await expectNoHorizontalScroll(admin);
     await audit(admin);

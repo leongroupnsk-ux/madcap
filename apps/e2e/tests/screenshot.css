@@ -6,3 +6,8 @@ nextjs-portal {
 [class*='navBadge'] {
   display: none !important;
 }
+/* Размеры в наличии на карточке товара переносятся на вторую строку или нет — смотря сколько раскупили прошлые сценарии */
+[class*='shop_card__'] [class*='shop_meta__'] {
+  white-space: nowrap !important;
+  overflow: hidden !important;
+}
