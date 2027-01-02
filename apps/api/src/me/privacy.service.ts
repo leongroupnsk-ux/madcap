@@ -129,8 +129,8 @@ export class PrivacyService implements OnApplicationBootstrap {
       if (!opts.password || !(await argon2.verify(user.passwordHash, opts.password).catch(() => false))) {
         throw new UnauthorizedException({ message: 'Неверный пароль', errors: { password: 'Неверный пароль' } });
       }
-      // Владелец кабинета бывает и с ролью покупателя: без него кабинет остался бы ничьим
-      if (user.role !== 'buyer' || (await this.prisma.supplierMember.count({ where: { userId: user.id } }))) throw new ForbiddenException({ message: 'Аккаунт сотрудника поставщика удаляется через владельца кабинета или поддержку' });
+      // Владелец кабинета бывает и с ролью покупателя: без него кабинет остался бы ничьим. Покупатель, которого позвали в кабинет по ошибке, удаляется сам
+      if (user.role !== 'buyer' || (await this.prisma.supplierMember.count({ where: { userId: user.id, role: 'owner' } }))) throw new ForbiddenException({ message: 'Аккаунт сотрудника поставщика удаляется через владельца кабинета или поддержку' });
     }
     const active = await this.prisma.shipment.count({
       where: {

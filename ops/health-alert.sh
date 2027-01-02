@@ -41,7 +41,7 @@ if (( ${#problems[@]} )); then
   if (( fails == 2 )) || (( fails > 2 && now - last >= REPEAT_MIN * 60 )); then
     send "🔴 $DOMAIN не отвечает (проверка $fails раз подряд):
 $(printf '%s\n' "${problems[@]}")
-Логи: cd /srv/aesculap && docker compose -f docker-compose.prod.yml ps; … logs --tail 50 api web caddy"
+Логи: cd /srv/aesculap && docker compose -f docker-compose.prod.yml --env-file .env.production ps; … logs --tail 50 api web caddy"
     last="$now"
   fi
 else

@@ -9,6 +9,17 @@ import { Alert, Button, Chip, Field } from '@/components/ui';
 import { api, errorText, isApiError } from '@/lib/api';
 import { SupportSettings } from './SupportSettings';
 
+/** Данные записи журнала: длинные — по нажатию целиком */
+const LogData = ({ text }: { text: string }) =>
+  text.length <= 240 ? (
+    text
+  ) : (
+    <details>
+      <summary style={{ cursor: 'pointer' }}>{text.slice(0, 200)}…</summary>
+      {text}
+    </details>
+  );
+
 type Staff = { id: string; email: string; staffRole: StaffRoleId; activated: boolean; lastActiveAt: string; blocked: boolean; twoFactor: boolean; canResetCode: boolean };
 type Log = { id: string; at: string; actor: string; action: string; entity: string; entityId: string | null; data: unknown };
 type Tab = 'staff' | 'audit' | 'settings';
@@ -252,7 +263,7 @@ export default function AdminSystemPage() {
                       {r.entityId && <div style={{ fontSize: 11 }}>{r.entityId.slice(0, 8)}…</div>}
                     </td>
                     <td className={s.muted} style={{ maxWidth: 360, wordBreak: 'break-word', fontSize: 12 }}>
-                      {r.data ? JSON.stringify(r.data).slice(0, 240) : ''}
+                      {r.data ? <LogData text={JSON.stringify(r.data)} /> : ''}
                     </td>
                   </tr>
                 ))}

@@ -115,8 +115,8 @@ export function PayoutDetails<T extends PayoutState>({ data, onChange }: Props<T
       // Код выключили, пока страница была открыта: окно покажет, где его включить
       if (fail?.code === 'twofa_needed') onChange({ ...data, codeOn: false });
       else {
-        // Пока проверяли, код мог смениться: в поле нужен новый
-        if (fail?.code === 'step_up_failed') setForm((f) => ({ ...f, code: '' }));
+        // Код подходит один раз, и сервер мог его уже принять, даже если отказал потом: в поле нужен новый
+        if (!fail?.errors) setForm((f) => ({ ...f, code: '' }));
         setErrors(fail?.errors ?? {});
         setError(fail?.errors ? null : errorText(err));
       }

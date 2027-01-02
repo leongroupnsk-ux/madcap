@@ -47,6 +47,10 @@ describe('152-ФЗ: выгрузка, удаление, блокировка, с
     const res = await buyer.post('/api/me/delete').set('Origin', ORIGIN).send({ password: PASSWORD });
     expect([res.status, res.body.message]).toEqual([403, 'Аккаунт сотрудника поставщика удаляется через владельца кабинета или поддержку']);
     expect(await prisma.user.findUniqueOrThrow({ where: { id } })).toMatchObject({ email: 'buyer@example.ru', deletedAt: null });
+    // А покупатель, которого позвали на склад по ошибке, удаляется сам
+    await prisma.supplierMember.updateMany({ where: { userId: id }, data: { role: 'warehouse' } });
+    await buyer.post('/api/me/delete').set('Origin', ORIGIN).send({ password: PASSWORD }).expect(200);
+    expect(await prisma.supplierMember.count()).toBe(0);
   });
 
   it('удаление аккаунта: пароль, обезличивание, файлы фото удалены, email свободен', async () => {

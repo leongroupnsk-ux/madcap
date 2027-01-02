@@ -112,6 +112,8 @@ test('сервер не принимает корзину: одна попытк
   await signIn(page);
   await add(page, (await products(page))[0].slug);
   await expect.poll(async () => (await serverCart(page)).length).toBe(1);
+  // Сервер корзину уже сохранил, но браузер ещё разбирает ответ: правка в этот миг ушла бы дважды — с прошлой отправкой и своей
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('cart-unsent'))).toBeNull();
   let puts = 0;
   let broken = true;
   await page.route('**/api/cart', (route) => {

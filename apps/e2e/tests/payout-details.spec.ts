@@ -64,7 +64,15 @@ test('с кодом: заявка ждёт проверки, владелец п
     await dialog.getByRole('button', { name: 'Отправить на проверку' }).click();
     await expect(dialog.getByRole('alert').filter({ hasText: 'Пароль или код не подошли' })).toBeVisible();
 
+    // Сервер принял код, но отказал по другой причине: второй раз этот код не подойдёт, и в поле его нет
+    await page.route('**/api/supplier/payouts/details', (r) => r.fulfill({ status: 400, json: { message: 'Ничего не изменилось: эти реквизиты уже действуют.' } }), { times: 1 });
     await dialog.getByLabel('Пароль', { exact: true }).fill(password);
+    await dialog.getByLabel('Код из приложения').fill(appCode(secret));
+    await page.keyboard.press('Enter');
+    await expect(dialog.getByRole('alert').filter({ hasText: 'Ничего не изменилось' })).toBeVisible();
+    await expect(dialog.getByLabel('Код из приложения')).toHaveValue('');
+    await expect(dialog.getByLabel('Расчётный счёт')).toHaveValue('40702810900000000002');
+
     await dialog.getByLabel('Код из приложения').fill(appCode(secret));
     await page.keyboard.press('Enter');
     await expect(dialog).toHaveCount(0);
