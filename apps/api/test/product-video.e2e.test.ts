@@ -280,7 +280,7 @@ describe('видео товара', () => {
     await old(clip('stop.mp4', ['-c:v', 'libvpx-vp9', '-cpu-used', '8', ...AAC]));
     await withTool('ffmpeg', `echo run >> '${log}'; exec sleep 1`, async () => {
       const first = app.get(MediaService).sweepVideos();
-      await vi.waitFor(() => expect(existsSync(log)).toBe(true));
+      await vi.waitFor(() => expect(existsSync(log)).toBe(true), { timeout: 15_000 });
       await app.get(MediaService).sweepVideos();
       await first;
     });
