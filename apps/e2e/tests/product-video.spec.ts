@@ -67,11 +67,13 @@ test('поставщик: убранные из формы ролик и фот�
   const count = (what: string, n: number) => expect(page.getByText(`${what} · ${n}`, { exact: true })).toBeVisible();
 
   // Сервер помнит всё, что ему загрузили: убранное в форме уйдёт с него, только когда товар сохранят
-  const [bad, good] = [video('00000000-0000-4000-8000-00000000000a', 'failed'), video('00000000-0000-4000-8000-00000000000b', 'processing')];
   const stored: object[] = [];
   const card = async () => (await (await page.request.get(`/api/supplier/products/${product.id}`)).json()) as { media: object[] };
   await page.route(`**/api/supplier/products/${product.id}/media`, async (r) => {
-    stored.push(stored.length ? good : bad);
+    // Номер файлу даёт форма, сервер записывает под ним
+    const id = r.request().postDataBuffer()?.toString('latin1').match(/name="id"\r\n\r\n([0-9a-f-]{36})/)?.[1];
+    expect(id, 'форма прислала номер файла').toBeTruthy();
+    stored.push(video(id!, stored.length ? 'processing' : 'failed'));
     const now = await card();
     await r.fulfill({ status: 201, json: { ...now, media: [...now.media, ...stored] } });
   });
