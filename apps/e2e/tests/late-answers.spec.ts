@@ -532,30 +532,40 @@ test.describe('новый заказ по премиум-заявке', () => {
   });
 });
 
-/** Поля города у покупателя: как до них дойти и что видно, когда город выбран */
 const PRODUCT = '/product/kostyum-hirurg-1';
-const CITY_FIELDS: Record<string, { open: (page: Page) => Promise<Locator>; list: string; picked: (page: Page) => Promise<unknown> }> = {
+async function checkout(page: Page, delivery: RegExp) {
+  await signIn(page);
+  await page.goto(PRODUCT);
+  await page.getByRole('button', { name: 'Добавить в корзину' }).click();
+  await expect(page.getByRole('link', { name: /Добавлено в корзину/ })).toBeVisible();
+  await page.goto('/checkout');
+  await page.getByRole('button', { name: delivery }).click();
+}
+/** Поля города у покупателя: как до них дойти и что видно, когда город выбран */
+const CITY_FIELDS: Record<string, { open: (page: Page) => Promise<Locator>; picked: (page: Page) => Promise<unknown> }> = {
   'на странице товара': {
     open: async (page) => {
       await page.goto(PRODUCT);
       await page.getByRole('button', { name: /^Город доставки: / }).click();
       return page.getByLabel('Город доставки', { exact: true });
     },
-    list: 'Города',
     picked: (page) => expect(page.getByRole('button', { name: 'Город доставки: Казань. Изменить' })).toBeVisible(),
   },
-  'при оформлении': {
+  'в адресе курьеру': {
     open: async (page) => {
-      await signIn(page);
-      await page.goto(PRODUCT);
-      await page.getByRole('button', { name: 'Добавить в корзину' }).click();
-      await expect(page.getByRole('link', { name: /Добавлено в корзину/ })).toBeVisible();
-      await page.goto('/checkout');
-      await page.getByRole('button', { name: /^Курьер СДЭК · \d/ }).click();
+      await checkout(page, /^Курьер СДЭК · \d/);
       return page.getByRole('dialog', { name: 'Адрес доставки' }).getByLabel('Город', { exact: true });
     },
-    list: '',
     picked: (page) => expect(page.getByRole('dialog', { name: 'Адрес доставки' }).getByLabel('Город', { exact: true })).toHaveValue('Казань'),
+  },
+  'в пунктах выдачи': {
+    open: async (page) => {
+      await checkout(page, /^Пункт выдачи СДЭК · \d/);
+      const shops = page.getByRole('dialog', { name: 'Пункты выдачи' });
+      await shops.getByRole('button', { name: /^Город: / }).click();
+      return shops.getByLabel('Город', { exact: true });
+    },
+    picked: (page) => expect(page.getByRole('button', { name: 'Город: Казань. Изменить' })).toBeVisible(),
   },
 };
 
@@ -569,7 +579,7 @@ for (const [name, place] of Object.entries(CITY_FIELDS))
         await field.fill(text);
         await asked;
       };
-      return { ...cities, field, type, options: page.getByRole('listbox', { name: place.list }).getByRole('option') };
+      return { ...cities, field, type, options: field.locator('..').getByRole('option') };
     };
 
     for (const late of ['ответ', 'отказ'] as const)

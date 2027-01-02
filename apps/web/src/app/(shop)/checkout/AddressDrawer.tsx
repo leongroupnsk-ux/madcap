@@ -42,13 +42,12 @@ const addressErrors = (a: AddressInput): Record<string, string> => {
   return r.success ? {} : Object.fromEntries(r.error.issues.map((i) => [String(i.path[0]), i.message]));
 };
 
-/** Поле «Город» с подсказками СДЭК: код города нужен для тарифа и ПВЗ. */
-function CityInput({ value, onPick, autoFocus }: { value: City | null; onPick: (c: City) => void; autoFocus?: boolean }) {
-  const [q, setQ] = useState(value?.city ?? '');
-  const { data: list, error: failed } = useCities(q, value?.city);
+/** Поле «Город» с подсказками СДЭК: код города нужен для тарифа и ПВЗ. text — что набрано, picked — название уже выбранного города */
+function CityInput({ text, picked, onText, onPick, autoFocus }: { text: string; picked?: string; onText: (v: string) => void; onPick: (c: City) => void; autoFocus?: boolean }) {
+  const { data: list, error: failed } = useCities(text, picked);
   return (
     <>
-      <input className={c.formInput} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Начните вводить: Казань" aria-label="Город" autoComplete="address-level2" autoFocus={autoFocus} />
+      <input className={c.formInput} value={text} onChange={(e) => onText(e.target.value)} placeholder="Начните вводить: Казань" aria-label="Город" autoComplete="address-level2" autoFocus={autoFocus} />
       {failed && (
         <span className={c.fieldError} role="status">
           СДЭК не ответил — измените запрос или попробуйте через минуту
@@ -57,16 +56,7 @@ function CityInput({ value, onPick, autoFocus }: { value: City | null; onPick: (
       {list && list.length > 0 && (
         <div className={c.suggest} role="listbox">
           {list.map((x) => (
-            <button
-              key={x.code}
-              type="button"
-              role="option"
-              aria-selected={false}
-              onClick={() => {
-                onPick(x);
-                setQ(x.city);
-              }}
-            >
+            <button key={x.code} type="button" role="option" aria-selected={false} onClick={() => onPick(x)}>
               {x.city}
               {x.region && x.region !== x.city && <small>{x.region}</small>}
             </button>
@@ -385,7 +375,14 @@ function CourierForm({
   onBack: () => void;
   onSave: (a: AddressInput) => Promise<void>;
 }) {
-  const [city, setCity] = useState<City | null>(initial ? { code: initial.cityCode, city: initial.city } : fallbackCity);
+  const [picked, setPicked] = useState<City>(initial ? { code: initial.cityCode, city: initial.city } : fallbackCity);
+  const [cityText, setCityText] = useState(picked.city);
+  /** В поле уже другое название, а подсказку не нажали — города нет: иначе адрес молча сохранился бы с прежним */
+  const city = cityText.trim() && cityText.trim() === picked.city.trim() ? picked : null;
+  const pickCity = (x: City) => {
+    setPicked(x);
+    setCityText(x.city);
+  };
   const [form, setForm] = useState<Form>(
     initial
       ? { street: initial.street ?? '', flat: initial.flat ?? '', intercom: initial.intercom ?? '', entrance: initial.entrance ?? '', floor: initial.floor ?? '', comment: initial.comment ?? '' }
@@ -418,8 +415,8 @@ function CourierForm({
       <div className={c.form}>
         <div className={c.formField}>
           <span>Город *</span>
-          <CityInput value={city} onPick={setCity} />
-          {errors.city && <span className={c.fieldError}>{errors.city}</span>}
+          <CityInput text={cityText} picked={city?.city} onText={setCityText} onPick={pickCity} />
+          {errors.city && !city && <span className={c.fieldError}>{errors.city}</span>}
         </div>
         <div className={c.formField}>
           <span>Улица и дом *</span>
@@ -430,8 +427,9 @@ function CourierForm({
             onChange={(street) => setForm((f) => ({ ...f, street }))}
             onPick={(x) => {
               setForm((f) => ({ ...f, street: x.street }));
-              // Адрес в другом городе — переключаем город, если удалось сопоставить код СДЭК
-              if (x.cityCode && x.cityCode !== city?.code) setCity({ code: x.cityCode, city: x.city });
+              // Адрес в другом городе — переключаем и город. Код СДЭК сопоставить не удалось — его выберут из подсказок
+              if (x.cityCode && x.cityCode !== city?.code) pickCity({ code: x.cityCode, city: x.city });
+              else if (!x.cityCode) setCityText(x.city);
             }}
           />
           {errors.street && <span className={c.fieldError}>{errors.street}</span>}
@@ -485,7 +483,8 @@ function PointPicker({
   const [mapFailed, setMapFailed] = useState(false);
   const withMap = Boolean(mapKey) && !mapFailed;
   const [city, setCity] = useState<City>(start.city);
-  const [cityOpen, setCityOpen] = useState(false);
+  /** Что набрано в поле города. null — поле закрыто */
+  const [cityText, setCityText] = useState<string | null>(null);
   const [points, setPoints] = useState<Point[] | null>(null);
   // undefined — считается, null — СДЭК сюда не доставляет, 'failed' — не ответил
   const [quote, setQuote] = useState<Quote | null | undefined | 'failed'>(undefined);
@@ -548,21 +547,22 @@ function PointPicker({
         )}
         <div className={c.mapTop}>
           <div className={c.cityBox}>
-            {cityOpen ? (
+            {cityText !== null ? (
               <div className={c.formField}>
                 <CityInput
-                  value={null}
+                  text={cityText}
                   autoFocus
+                  onText={setCityText}
                   onPick={(x) => {
                     setCity(x);
                     setOpen(null);
-                    setCityOpen(false);
+                    setCityText(null);
                   }}
                 />
               </div>
             ) : (
               <div style={{ display: 'flex' }}>
-                <button type="button" className={c.cityBtn} onClick={() => setCityOpen(true)} aria-label={`Город: ${city.city}. Изменить`}>
+                <button type="button" className={c.cityBtn} onClick={() => setCityText('')} aria-label={`Город: ${city.city}. Изменить`}>
                   {city.city} ▼
                 </button>
               </div>
