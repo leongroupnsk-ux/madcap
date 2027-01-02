@@ -469,7 +469,7 @@ describe('поставщики в админке: список, карточка
     expect(app1).not.toHaveProperty('ip');
   });
 
-  it('сотрудники поставщика: истёкшее приглашение отправляют ещё раз, прежняя ссылка перестаёт работать', async () => {
+  it('сотрудники поставщика: истёкшее приглашение отправляют ещё раз, действует ссылка из нового письма', async () => {
     await post(t.supA.agent, '/api/supplier/members', { email: 'new@sup.ru', role: 'warehouse' }).expect(201);
     const user = await t.prisma.user.findUniqueOrThrow({ where: { email: 'new@sup.ru' } });
     const old = tokenFrom(t.mailsTo('new@sup.ru').at(-1)!.text);

@@ -6,16 +6,19 @@ import { useState } from 'react';
 import { forgotPasswordSchema, PASSWORD_MIN, resetPasswordSchema } from '@aesculap/shared';
 import s from '@/components/auth/auth.module.css';
 import { AuthCard } from '@/components/auth/AuthCard';
-import { AuthField } from '@/components/auth/AuthField';
+import { AuthField, CodeField } from '@/components/auth/AuthField';
 import { useCaptcha } from '@/components/auth/Captcha';
-import { useForm } from '@/components/auth/useForm';
+import { outOfTries, useForm } from '@/components/auth/useForm';
 import { Alert, Button } from '@/components/ui';
 import { api, isApiError } from '@/lib/api';
+
+/** Письма запрашивали слишком часто — может быть, и не сам человек. Ссылки из них работают, новая не нужна */
+const LINKS_WORK = 'Если письмо уже пришло, откройте ссылку из него: она действует час.';
 
 /** Шаг 1 (кадр .Auth-Forget-password-1) и шаг 2 «Проверьте почту» (.Auth-Forget-password-2). */
 export function ForgotFlow() {
   const [sentTo, setSentTo] = useState<string | null>(null);
-  const { errors, formError, pending, submit, captcha } = useForm(forgotPasswordSchema, async (data, { headers }) => {
+  const { errors, formError, limited, pending, submit, captcha } = useForm(forgotPasswordSchema, async (data, { headers }) => {
     await api('/auth/forgot-password', data, undefined, headers);
     setSentTo(data.email);
   });
@@ -32,7 +35,11 @@ export function ForgotFlow() {
           void submit({ email: new FormData(e.currentTarget).get('email') });
         }}
       >
-        {formError && <Alert tone="error">{formError}</Alert>}
+        {formError && (
+          <Alert tone="error">
+            {formError} {limited && LINKS_WORK}
+          </Alert>
+        )}
         <AuthField label="Email" name="email" type="email" autoComplete="email" placeholder="name@example.ru" error={errors.email} />
         {captcha}
         <div className={`${s.actions} ${s.actionsWide}`}>
@@ -62,7 +69,7 @@ function SentCard({ email }: { email: string }) {
       setState('sent');
     } catch (e) {
       if (isApiError(e) && e.code === 'captcha_required') captcha.require();
-      setError(isApiError(e) ? e.message : 'Нет связи с сервером. Проверьте интернет и попробуйте ещё раз.');
+      setError(isApiError(e) ? `${e.message}${outOfTries(e) ? ` ${LINKS_WORK}` : ''}` : 'Нет связи с сервером. Проверьте интернет и попробуйте ещё раз.');
       setState('error');
     }
   }
@@ -99,16 +106,8 @@ function SentCard({ email }: { email: string }) {
 /** Новый пароль по ссылке из письма — в макете не нарисован, оформлен в стиле кадров .Auth. */
 export function NewPasswordForm({ token }: { token: string }) {
   const router = useRouter();
-  // Новая ссылка заблокированному не поможет — только поддержка
-  const [blocked, setBlocked] = useState(false);
-  const { errors, formError, pending, submit } = useForm(resetPasswordSchema, async (data) => {
-    let role = '';
-    try {
-      role = (await api<{ user: { role: string } }>('/auth/reset-password', data)).user.role;
-    } catch (e) {
-      setBlocked(isApiError(e) && e.code === 'blocked');
-      throw e;
-    }
+  const { errors, formError, status, needCode, pending, submit } = useForm(resetPasswordSchema, async (data) => {
+    const { role } = (await api<{ user: { role: string } }>('/auth/reset-password', data)).user;
     router.replace(role === 'admin' ? '/admin' : role === 'supplier_staff' ? '/supplier' : '/account');
     router.refresh();
   });
@@ -121,12 +120,13 @@ export function NewPasswordForm({ token }: { token: string }) {
         onSubmit={(e) => {
           e.preventDefault();
           const f = new FormData(e.currentTarget);
-          void submit({ token, password: f.get('password'), passwordRepeat: f.get('passwordRepeat') });
+          void submit({ token, password: f.get('password'), passwordRepeat: f.get('passwordRepeat'), totp: needCode ? f.get('totp') : undefined });
         }}
       >
-        {formError && (
+        {(formError || errors.token) && (
           <Alert tone="error">
-            {formError} {!blocked && <Link href="/reset-password">Запросить ссылку</Link>}
+            {/* Новая ссылка нужна, только когда не годится эта: заблокированному или без кода она не поможет */}
+            {formError ?? 'Ссылка неполная: откройте её из письма ещё раз или запросите новую.'} {(status === 400 || errors.token) && <Link href="/reset-password">Запросить ссылку</Link>}
           </Alert>
         )}
         <AuthField
@@ -138,6 +138,7 @@ export function NewPasswordForm({ token }: { token: string }) {
           error={errors.password}
         />
         <AuthField label="Повторите пароль" name="passwordRepeat" type="password" autoComplete="new-password" placeholder="••••••••" error={errors.passwordRepeat} />
+        {needCode && <CodeField error={errors.totp} />}
         <div className={`${s.actions} ${s.actionsWide}`}>
           <Button type="submit" className={s.submit} disabled={pending}>
             {pending ? 'Сохраняем…' : 'Сохранить и войти'}

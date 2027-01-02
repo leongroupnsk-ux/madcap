@@ -64,7 +64,7 @@ describe('интеграции по ключам: капча, подсказки
       expect((await agent(app).get('/api/auth/captcha-config')).body).toEqual({ siteKey: 'client-key-for-tests' });
 
       const a = agent(app);
-      // Лимит входа по email — 5, капча нужна начиная с 5-й попытки (порог 4)
+      // Лимит входа с одного адреса — 5, капча нужна начиная с 5-й попытки (порог 4)
       for (let i = 0; i < 4; i++) expect((await login(a, 'wrong-password')).status).toBe(401);
       const need = await login(a, 'wrong-password');
       expect(need.status).toBe(429);
@@ -77,7 +77,7 @@ describe('интеграции по ключам: капча, подсказки
       expect(bad.status).toBe(429);
       expect(bad.body.code).toBe('captcha_required');
 
-      // Верный токен: капча пройдена, дальше обычная проверка пароля; validate вызван один раз на оба счётчика
+      // Верный токен: капча пройдена, дальше обычная проверка пароля; validate вызван один раз на все счётчики
       fetchMock.mockClear();
       fetchMock.mockImplementation(async () => json({ status: 'ok', message: '', host: 'localhost' }));
       expect((await login(a, 'wrong-password', 'good-token')).status).toBe(401);
@@ -93,6 +93,16 @@ describe('интеграции по ключам: капча, подсказки
       const ok = await login(a, PASSWORD, 'good-token-2');
       expect(ok.status).toBe(200);
       expect((await a.get('/api/auth/me')).status).toBe(200);
+    });
+
+    it('с ключом: из своего браузера владелец входит без капчи, сколько бы попыток ни сделали с других адресов', async () => {
+      const owner = await makeUser(app, 'elena@example.ru');
+      enableCaptcha();
+      // Общий предел для незнакомых браузеров — 30, капча начиная с 25-й попытки
+      for (let i = 0; i < 24; i++) expect((await login(agent(app), 'wrong-password').set('X-Forwarded-For', `10.30.0.${i + 1}`)).status).toBe(401);
+      expect((await login(agent(app), PASSWORD).set('X-Forwarded-For', '10.30.0.99')).body.code).toBe('captcha_required');
+      expect((await login(owner, PASSWORD)).status).toBe(200);
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('сервис капчи недоступен или отвечает 5xx — не пускаем, но и не падаем (429 captcha_required, не 500)', async () => {
@@ -117,7 +127,7 @@ describe('интеграции по ключам: капча, подсказки
     it('капча и на сбросе пароля, регистрации и заявке поставщика', async () => {
       enableCaptcha();
       const a = agent(app);
-      // Сброс: лимит 3 на email → капча с 3-й попытки
+      // Сброс: лимит 3 на email с одного адреса → капча с 3-й попытки
       const forgot = (token?: string) => {
         const r = a.post('/api/auth/forgot-password').set('Origin', ORIGIN);
         if (token) r.set('X-Captcha-Token', token);

@@ -1,8 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
+import type { User } from '@prisma/client';
 import type { Request, Response } from 'express';
 import { PrismaService } from '../common/prisma.service';
 import { newToken, sha256 } from '../common/crypto';
 import { config } from '../config';
+import { rememberBrowser } from './known-browser';
 
 const DAY_MS = 86_400_000;
 
@@ -10,17 +12,23 @@ const DAY_MS = 86_400_000;
 export class SessionService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async create(userId: string, req: Request, res: Response): Promise<void> {
+  /** user — каким его прочитали, проверяя пароль */
+  async create(user: User, req: Request, res: Response): Promise<void> {
     const token = newToken();
     const expiresAt = new Date(Date.now() + config.session.ttlDays * DAY_MS);
-    await this.prisma.session.create({
-      data: {
-        userId,
-        tokenHash: sha256(token),
-        expiresAt,
-        userAgent: req.headers['user-agent']?.slice(0, 300),
-        ip: req.ip,
-      },
+    await this.prisma.$transaction(async (tx) => {
+      // Пока проверяли прежний пароль, его могли сменить и закрыть все входы: этот появился бы уже после и остался
+      const { count } = await tx.user.updateMany({ where: { id: user.id, passwordHash: user.passwordHash }, data: { lastActiveAt: new Date() } });
+      if (!count) throw new UnauthorizedException({ message: 'Пароль только что изменили. Войдите с новым.' });
+      await tx.session.create({
+        data: {
+          userId: user.id,
+          tokenHash: sha256(token),
+          expiresAt,
+          userAgent: req.headers['user-agent']?.slice(0, 300),
+          ip: req.ip,
+        },
+      });
     });
     res.cookie(config.session.cookieName, token, {
       httpOnly: true,
@@ -29,6 +37,7 @@ export class SessionService {
       path: '/',
       expires: expiresAt,
     });
+    rememberBrowser(req, res, user);
   }
 
   /** cookie-parser разбирает значения вида j:{…} в объекты — это не наш токен */
@@ -48,9 +57,10 @@ export class SessionService {
     if (!session || session.expiresAt < new Date() || session.user.deletedAt || session.user.blockedAt) return null;
     if (Date.now() - session.lastSeenAt.getTime() > 600_000) {
       const now = new Date();
+      // Сначала аккаунт, как при смене пароля: иначе запросы ждали бы друг друга. Сессию в это время могли уже закрыть
       await this.prisma.$transaction([
-        this.prisma.session.update({ where: { id: session.id }, data: { lastSeenAt: now } }),
         this.prisma.user.update({ where: { id: session.userId }, data: { lastActiveAt: now } }),
+        this.prisma.session.updateMany({ where: { id: session.id }, data: { lastSeenAt: now } }),
       ]);
     }
     return { session, user: session.user };

@@ -1,11 +1,13 @@
 import type { INestApplication } from '@nestjs/common';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { totpCode } from '../src/auth/totp';
 import { PrismaService } from '../src/common/prisma.service';
+import { NotificationsService } from '../src/notifications/notifications.service';
 import { ORIGIN, PASSWORD, agent, bootApp, dictionaries, jpeg, mails, makeSupplier, makeUser, resetDb, tokenFrom, type Agent } from './helpers';
 
 describe('поставщики, товары, модерация', () => {
@@ -82,21 +84,66 @@ describe('поставщики, товары, модерация', () => {
       if (!before) {
         for (let i = 0; i < 3; i++) await stranger.post('/api/auth/resend-verification').set('Origin', ORIGIN).expect(204);
         expect(mails(app).filter((m) => m.to === email).at(-1)!.text).toContain('/reset-password?token=');
-        // Дальше — отказ: каждая такая ссылка гасит приглашение сотрудника
+        // Дальше — отказ: каждая ссылка уходит письмом на чужую почту
         expect((await stranger.post('/api/auth/resend-verification').set('Origin', ORIGIN)).status).toBe(429);
       }
       expect((await stranger.get(path)).status).toBe(403);
-      // Новая ссылка на пароль отменяет прежнюю (у сотрудника это и есть приглашение), а приглашение поставщика живёт отдельно
-      const open = path.includes('supplier') ? letter : mails(app).filter((m) => m.to === email).at(-1)!;
+      // Ссылки, которые запросил посторонний, приглашение не погасили: работает первое же письмо
       const password = 'vladelec-pochty-1';
       const real = agent(app);
-      await real.post(open.text.includes('/supplier/invite') ? '/api/auth/accept-invite' : '/api/auth/reset-password').set('Origin', ORIGIN).send({ token: tokenFrom(open.text), password, passwordRepeat: password }).expect(200);
+      await real.post(letter.text.includes('/supplier/invite') ? '/api/auth/accept-invite' : '/api/auth/reset-password').set('Origin', ORIGIN).send({ token: tokenFrom(letter.text), password, passwordRepeat: password }).expect(200);
       // Код входа включал посторонний — владельца почты он не останавливает
       await real.post('/api/auth/login').set('Origin', ORIGIN).send({ email, password }).expect(200);
       expect((await real.get(path)).status).toBe(200);
       expect((await stranger.get('/api/auth/me')).status).toBe(401);
       expect((await agent(app).post('/api/auth/login').set('Origin', ORIGIN).send({ email, password: PASSWORD })).status).toBe(401);
     }
+  });
+
+  it('доступ открывает новый пароль: прежние Telegram, настройки, ключи API и ссылки из писем не действуют', async () => {
+    const { supplierId } = await makeSupplier(app, admin, 'owner@sup.ru', '7707083893');
+    const user = await prisma.user.findUniqueOrThrow({ where: { email: 'owner@sup.ru' } });
+    const told = vi.spyOn(app.get(NotificationsService).telegram, 'later').mockResolvedValue(undefined);
+    const key = `ak_${'k'.repeat(32)}`;
+    await prisma.notificationSetting.create({ data: { userId: user.id, supplierId, telegramChatId: '77', mutedEvents: ['order_paid'] } });
+    await prisma.partnerApiKey.create({ data: { supplierId, name: '1С', prefix: 'ak_kkkk', hash: createHash('sha256').update(key).digest('hex'), createdById: user.id } });
+    const notify = () => app.get(NotificationsService).notify(supplierId, 'moderation', { title: 'Товар опубликован' });
+    const orders = async () => (await agent(app).get('/api/partner/v1/orders').set('Authorization', `Bearer ${key}`)).status;
+    await notify();
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(await orders()).toBe(200);
+
+    // Кабинет открыли на почту, которую владелец ещё не подтвердил новым паролем
+    await prisma.user.update({ where: { id: user.id }, data: { accessPendingAt: new Date() } });
+    const letters = () => mails(app).filter((m) => m.to === 'owner@sup.ru');
+    const before = letters().length;
+    await notify();
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(letters()).toHaveLength(before + 1);
+
+    const links: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      await agent(app).post('/api/auth/forgot-password').set('Origin', ORIGIN).send({ email: 'owner@sup.ru' }).expect(204);
+      links.push(tokenFrom(letters().at(-1)!.text));
+    }
+    const reset = (token: string) => agent(app).post('/api/auth/reset-password').set('Origin', ORIGIN).send({ token, password: 'vladelec-pochty-1', passwordRepeat: 'vladelec-pochty-1' });
+    await reset(links[1]!).expect(200);
+    expect((await reset(links[0]!)).status).toBe(400);
+    expect(await prisma.notificationSetting.count({ where: { userId: user.id } })).toBe(0);
+    expect(await orders()).toBe(401);
+    expect(await prisma.auditLog.count({ where: { action: 'partner_key.revoke', actorId: user.id } })).toBe(1);
+    await notify();
+    expect(told).toHaveBeenCalledTimes(1);
+
+    // Доступ уже открыт: следующий новый пароль настройки и ключи не трогает
+    await prisma.notificationSetting.create({ data: { userId: user.id, supplierId, telegramChatId: '78' } });
+    await prisma.partnerApiKey.updateMany({ data: { revokedAt: null } });
+    await agent(app).post('/api/auth/forgot-password').set('Origin', ORIGIN).send({ email: 'owner@sup.ru' }).expect(204);
+    await reset(tokenFrom(letters().at(-1)!.text)).expect(200);
+    await notify();
+    expect(told).toHaveBeenLastCalledWith('78', expect.stringContaining('Товар опубликован'));
+    expect(await orders()).toBe(200);
+    told.mockRestore();
   });
 
   it('покупателя пригласили в кабинет по ошибке: почта остаётся подтверждённой, вход прежний, а кабинет закрыт до нового пароля', async () => {
@@ -146,8 +193,12 @@ describe('поставщики, товары, модерация', () => {
     expect((await wh.get('/api/supplier/products')).status).toBe(403);
     expect((await wh.get('/api/supplier/members')).status).toBe(403);
     const whId = invited.body.find((m: { email: string }) => m.email === 'wh@sup.ru').userId;
+    await wh.put('/api/supplier/notifications/settings').set('Origin', ORIGIN).send({ email: false, mutedEvents: [] }).expect(200);
     expect((await owner.agent.delete(`/api/supplier/members/${whId}`).set('Origin', ORIGIN)).body).toHaveLength(1);
     expect((await wh.get('/api/supplier/me')).status).toBe(403);
+    // Добавили снова — настройки уведомлений начинаются заново
+    await owner.agent.post('/api/supplier/members').set('Origin', ORIGIN).send({ email: 'wh@sup.ru', role: 'warehouse' }).expect(201);
+    expect(await prisma.notificationSetting.count({ where: { userId: whId } })).toBe(0);
   });
 
   it('товар: черновик → проверка требований → модерация → публикация', async () => {

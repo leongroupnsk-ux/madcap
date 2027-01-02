@@ -2,20 +2,26 @@
 
 import { useRef, useState } from 'react';
 import type { ZodType, z } from 'zod';
-import { isApiError } from '@/lib/api';
+import { isApiError, type ApiError } from '@/lib/api';
 import { useCaptcha } from './Captcha';
 
 /** Заголовки для запроса формы: X-Captcha-Token, если пользователь только что решил капчу */
 export type FormContext = { headers?: Record<string, string> };
 
+/** Попытки кончились: помогут только время или другой путь, капча уже не поможет */
+export const outOfTries = (e: unknown) => isApiError(e) && e.status === 429 && e.code !== 'captcha_required';
+
 /**
  * Клиентская валидация той же zod-схемой, что и на сервере, + ошибки сервера по полям.
  * Если сервер попросил капчу (captcha_required), в форме появляется виджет — его надо вывести через `captcha`;
  * после решения запрос повторяется сам с последними введёнными значениями.
+ * needCode — сервер спросил код входа: форма показывает CodeField, остальные поля остаются заполненными.
  */
 export function useForm<S extends ZodType>(schema: S, onValid: (data: z.infer<S>, ctx: FormContext) => Promise<void>) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<ApiError | null>(null);
+  const [needCode, setNeedCode] = useState(false);
   const [pending, setPending] = useState(false);
   const last = useRef<{ values: unknown } | null>(null);
   const submitRef = useRef<(values: unknown) => Promise<void>>(async () => {});
@@ -25,6 +31,7 @@ export function useForm<S extends ZodType>(schema: S, onValid: (data: z.infer<S>
 
   async function submit(values: unknown) {
     setFormError(null);
+    setFailure(null);
     const parsed = schema.safeParse(values);
     if (!parsed.success) {
       const next: Record<string, string> = {};
@@ -40,6 +47,8 @@ export function useForm<S extends ZodType>(schema: S, onValid: (data: z.infer<S>
     } catch (e) {
       if (isApiError(e)) {
         if (e.code === 'captcha_required') captcha.require();
+        if (e.code === 'totp_required') setNeedCode(true);
+        setFailure(e);
         if (e.errors) setErrors(e.errors);
         setFormError(e.errors ? null : e.message);
       } else {
@@ -51,5 +60,5 @@ export function useForm<S extends ZodType>(schema: S, onValid: (data: z.infer<S>
   }
   submitRef.current = submit;
 
-  return { errors, formError, pending, submit, captcha: captcha.element };
+  return { errors, formError, status: failure?.status, limited: outOfTries(failure), needCode, pending, submit, captcha: captcha.element };
 }

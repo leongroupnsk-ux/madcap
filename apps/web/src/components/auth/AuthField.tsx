@@ -1,7 +1,7 @@
 'use client';
 
 import { useId, useState, type InputHTMLAttributes, type ReactNode } from 'react';
-import { SupportText } from '@/components/support/Support';
+import { SupportHint, SupportText } from '@/components/support/Support';
 import s from './auth.module.css';
 
 type Props = InputHTMLAttributes<HTMLInputElement> & { label: string; error?: string };
@@ -42,6 +42,16 @@ export function AuthField({ label, error, type, ...rest }: Props) {
           <SupportText>{error}</SupportText>
         </span>
       )}
+    </div>
+  );
+}
+
+/** Код входа: поле появляется, когда сервер его спросил (needCode в useForm) */
+export function CodeField({ error }: { error?: string }) {
+  return (
+    <div>
+      <AuthField label="Код из приложения" name="totp" inputMode="numeric" autoComplete="one-time-code" placeholder="6 цифр" error={error} autoFocus />
+      <SupportHint>Потеряли телефон с приложением? Напишите в поддержку.</SupportHint>
     </div>
   );
 }

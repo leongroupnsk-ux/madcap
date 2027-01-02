@@ -310,7 +310,7 @@ export class AdminSuppliersService {
     return this.card(id, admin);
   }
 
-  /** Приглашение живёт 7 дней; новое отменяет прежнюю ссылку */
+  /** Приглашение живёт 7 дней; прежняя ссылка тоже действует до своего срока, а новый пароль гасит обе */
   async resendInvite(id: string, userId: string, admin: User) {
     const m = await this.prisma.supplierMember.findUnique({ where: { supplierId_userId: { supplierId: id, userId } }, include: { user: true, supplier: true } });
     if (!m) throw new NotFoundException({ message: 'Сотрудник не найден' });

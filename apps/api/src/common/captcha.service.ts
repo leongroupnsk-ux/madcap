@@ -11,7 +11,7 @@ export const captchaToken = (req: Request): string | undefined => {
 export type CaptchaVerdict = 'ok' | 'invalid' | 'unavailable';
 
 /**
- * Проверка капчи в рамках одного запроса. Вход проверяет два счётчика (по IP и по email) —
+ * Проверка капчи в рамках одного запроса. Вход проверяет несколько счётчиков (см. AuthService.login) —
  * токен SmartCaptcha одноразовый, поэтому результат проверки запоминается и сервис вызывается один раз.
  */
 export interface CaptchaGate {
